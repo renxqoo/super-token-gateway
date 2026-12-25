@@ -1,11 +1,25 @@
 import { type Dimension } from '@gateway/ai/values'
 import {
+  currencyDecimalsFor,
+  formatPerMillionRate,
+  formatPerUnitRate,
+  parseRatePerMillionNumber,
+  toCurrencyMap,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import {
+  compareRational,
   formatDecimalRational,
+  formatRational,
+  multiplyRational,
   parseRational,
   perMillionRateToAtomRational,
   perUnitRateToAtomRational,
   reduceRational,
+  UNIT_RATIONAL,
   type CurrencyDecimalsMap,
+  type ExactRational,
+  type ModifierLayer,
   type Rational,
   type SettlementCurrency,
 } from '@gateway/kernel'
@@ -15,14 +29,6 @@ import {
   type PublicRateCardView,
   type PublicTimeWindowModifierView,
 } from '@/api/marketplace'
-import {
-  currencyDecimalsFor,
-  formatPerMillionRate,
-  formatPerUnitRate,
-  parseRatePerMillionNumber,
-  toCurrencyMap,
-  type CurrencyCatalog,
-} from '@/lib/money'
 import {
   formatAtomRationalRate,
   isPerMillionDimension,
@@ -88,6 +94,65 @@ export function modifierAppliesToCard(
     return false
   }
   return true
+}
+
+function combineLayerMultiplier(
+  mods: readonly PublicTimeWindowModifierView[],
+  layer: ModifierLayer
+): ExactRational {
+  const layerMods = mods.filter((mod) => mod.layer === layer)
+  let bestExclusive: { priority: number; factor: ExactRational } | null = null
+  for (const mod of layerMods) {
+    if (mod.stacking !== 'EXCLUSIVE') continue
+    const factor = parseRational({
+      numerator: mod.multiplier_numerator!,
+      denominator: mod.multiplier_denominator!,
+    })
+    if (!bestExclusive || mod.priority < bestExclusive.priority) {
+      bestExclusive = { priority: mod.priority, factor }
+    }
+  }
+  if (bestExclusive) return bestExclusive.factor
+
+  let bestCustomer: ExactRational | null = null
+  let total = UNIT_RATIONAL
+  for (const mod of layerMods) {
+    const factor = parseRational({
+      numerator: mod.multiplier_numerator!,
+      denominator: mod.multiplier_denominator!,
+    })
+    if (mod.stacking === 'BEST_FOR_CUSTOMER') {
+      if (!bestCustomer || compareRational(factor, bestCustomer) < 0) {
+        bestCustomer = factor
+      }
+    } else {
+      total = multiplyRational(total, factor)
+    }
+  }
+  return bestCustomer ? multiplyRational(total, bestCustomer) : total
+}
+
+export function resolveActiveCardMultiplier(
+  modifiers: readonly PublicTimeWindowModifierView[] | undefined,
+  card: Pick<PublicRateCardView, 'operation' | 'currency'>
+): Rational | null {
+  if (!modifiers?.length) return null
+  const matching = modifiers.filter(
+    (mod) =>
+      mod.active_now &&
+      mod.kind === 'MULTIPLIER' &&
+      Boolean(mod.multiplier_numerator && mod.multiplier_denominator) &&
+      mod.match.execution_mode !== 'BATCH' &&
+      (!mod.match.attrs || Object.keys(mod.match.attrs).length === 0) &&
+      modifierAppliesToCard(mod, card)
+  )
+  if (matching.length === 0) return null
+  const combined = multiplyRational(
+    combineLayerMultiplier(matching, 'PRODUCT'),
+    combineLayerMultiplier(matching, 'COMMERCIAL')
+  )
+  if (combined.numerator === combined.denominator) return null
+  return formatRational(combined)
 }
 
 export function sortRateCards(

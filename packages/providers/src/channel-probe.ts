@@ -1,4 +1,9 @@
-import type { AuthSchemeConfig, DeclarativeProviderConfig } from "@gateway/ai";
+import {
+  joinBase,
+  sanitizeProviderHeaders,
+  type AuthSchemeConfig,
+  type DeclarativeProviderConfig,
+} from "@gateway/ai";
 import { GatewayError, readBounded, UpstreamPreDispatchError } from "@gateway/contracts";
 import { safeFetch } from "@gateway/runtime";
 import { resolveChannelProvider, type ChannelProviderConfig } from "./resolve.ts";
@@ -44,22 +49,38 @@ export type ProbeRequestSpec = {
   readonly providerFamily: string;
 };
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function redactProbeErrorMessage(
+  message: string,
+  auth: AuthSchemeConfig,
+  secret: string,
+): string {
+  if (auth.scheme !== "query" || secret.length === 0) return message;
+  const rawParam = escapeRegExp(auth.param_name);
+  const encodedParam = escapeRegExp(encodeURIComponent(auth.param_name));
+  const paramPattern = rawParam === encodedParam ? rawParam : `(?:${rawParam}|${encodedParam})`;
+  const queryParamRe = new RegExp(`([?&])(${paramPattern})=[^&\\s"'<>#]*`, "g");
+  let redacted = message.replace(queryParamRe, "$1$2=[REDACTED]");
+  const searchEncoded = new URLSearchParams([["k", secret]]).toString().slice(2);
+  const candidates = new Set([secret, encodeURIComponent(secret), searchEncoded]);
+  for (const candidate of candidates) {
+    if (candidate.length >= 4) {
+      redacted = redacted.replaceAll(candidate, "[REDACTED]");
+    }
+  }
+  return redacted;
+}
+
 export function joinProviderUrl(baseUrl: string, relPath: string, originRelative = false): URL {
-  let base: URL;
   try {
-    base = new URL(baseUrl);
-  } catch {
-    throw new UpstreamPreDispatchError("unsafe_upstream", "Invalid upstream URL");
+    return joinBase(baseUrl, relPath, { originRelative });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Invalid upstream URL";
+    throw new UpstreamPreDispatchError("unsafe_upstream", message, error);
   }
-  if (originRelative) {
-    return new URL(relPath, base.origin);
-  }
-  const normalizedBase = base.pathname.replace(/\/+$/, "");
-  const normalizedRel = relPath.startsWith("/") ? relPath : `/${relPath}`;
-  if (normalizedBase && normalizedRel.startsWith(`${normalizedBase}/`)) {
-    return new URL(normalizedRel, base.origin);
-  }
-  return new URL(`${normalizedBase}${normalizedRel}`, base.origin);
 }
 
 export function applyProbeAuth(
@@ -94,6 +115,17 @@ export function applyProbeAuth(
   }
 }
 
+function finalizeDerivedModelListPath(
+  config: DeclarativeProviderConfig,
+  derivedPath: string,
+): string {
+  if (!derivedPath.includes("${")) return derivedPath;
+  if (config.auth.scheme === "azure_key" || derivedPath.startsWith("/openai/")) {
+    return "/openai/models";
+  }
+  return "/v1/models";
+}
+
 function deriveModelListPath(config: DeclarativeProviderConfig): {
   path: string;
   originRelative: boolean;
@@ -109,21 +141,31 @@ function deriveModelListPath(config: DeclarativeProviderConfig): {
       config.endpoints.default?.path ?? "/v1beta/models/${encoded_model}:generateContent";
     const idx = defaultPath.indexOf("/models/");
     if (idx >= 0) {
-      return { path: `${defaultPath.slice(0, idx)}/models`, originRelative: false };
+      return {
+        path: finalizeDerivedModelListPath(config, `${defaultPath.slice(0, idx)}/models`),
+        originRelative: false,
+      };
     }
     return { path: "/v1beta/models", originRelative: false };
   }
   const chatPath = config.endpoints.chat?.path ?? config.endpoints.default?.path ?? "";
   if (chatPath.endsWith("/chat/completions")) {
     return {
-      path: `${chatPath.slice(0, -"/chat/completions".length)}/models`,
+      path: finalizeDerivedModelListPath(
+        config,
+        `${chatPath.slice(0, -"/chat/completions".length)}/models`,
+      ),
       originRelative: false,
     };
   }
   return { path: "/v1/models", originRelative: false };
 }
 
-export function buildChannelProbeSpec(input: ChannelProbeInput): ProbeRequestSpec | null {
+type ChannelProbeContext = ProbeRequestSpec & {
+  readonly auth: AuthSchemeConfig;
+};
+
+function buildChannelProbeContext(input: ChannelProbeInput): ChannelProbeContext | null {
   const resolved = resolveChannelProvider(input.providerPreset, {
     base_url: input.baseUrl,
     routing_policy: input.routingPolicy,
@@ -134,13 +176,23 @@ export function buildChannelProbeSpec(input: ChannelProbeInput): ProbeRequestSpe
   const url = joinProviderUrl(resolved.baseUrl, derived.path, derived.originRelative);
   const headers: Record<string, string> = {
     accept: "application/json",
-    ...config.extra_headers,
+    ...sanitizeProviderHeaders(config.extra_headers),
   };
   const auth = config.model_list_probe?.auth ?? config.auth;
   if (!applyProbeAuth(url, headers, auth, input.secret)) {
     return null;
   }
-  return { url, headers, providerFamily: resolved.preset.key };
+  return { url, headers, providerFamily: resolved.preset.key, auth };
+}
+
+export function buildChannelProbeSpec(input: ChannelProbeInput): ProbeRequestSpec | null {
+  const context = buildChannelProbeContext(input);
+  if (!context) return null;
+  return {
+    url: context.url,
+    headers: context.headers,
+    providerFamily: context.providerFamily,
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -301,7 +353,7 @@ export async function testChannelConnection(
   input: ChannelProbeInput,
 ): Promise<ChannelConnectionTestResult> {
   const testedAt = new Date().toISOString();
-  const target = buildChannelProbeSpec(input);
+  const target = buildChannelProbeContext(input);
   if (!target) {
     return {
       ok: false,
@@ -333,9 +385,7 @@ export async function testChannelConnection(
       input.privateUpstreamCidrs ?? [],
       send ? (url, init) => send(url, init) : fetch,
     );
-    const bytes = await readBounded(response.body, MAX_PROBE_BODY_BYTES, controller.signal).catch(
-      () => new Uint8Array(0),
-    );
+    const bytes = await readBounded(response.body, MAX_PROBE_BODY_BYTES, controller.signal);
     const latencyMs = Math.max(1, Math.ceil(performance.now() - startedAt));
     const text = bytes.byteLength > 0 ? utf8Decoder.decode(bytes) : "";
     let parsed: unknown;
@@ -357,13 +407,17 @@ export async function testChannelConnection(
       };
     }
 
+    const rawErrorMessage =
+      extractUpstreamErrorMessage(parsed, text) ?? `Upstream returned HTTP ${response.status}`;
     return {
       ok: false,
       http_status: response.status,
       latency_ms: latencyMs,
       error_code: `upstream_http_${response.status}`,
-      error_message:
-        extractUpstreamErrorMessage(parsed, text) ?? `Upstream returned HTTP ${response.status}`,
+      error_message: redactProbeErrorMessage(rawErrorMessage, target.auth, input.secret).slice(
+        0,
+        1000,
+      ),
       models_count: null,
       tested_at: testedAt,
     };
@@ -372,18 +426,18 @@ export async function testChannelConnection(
       throw error;
     }
     const latencyMs = Math.max(1, Math.ceil(performance.now() - startedAt));
-    const code =
-      error instanceof UpstreamPreDispatchError
+    const code = controller.signal.aborted
+      ? "probe_timeout"
+      : error instanceof GatewayError
         ? error.code
-        : controller.signal.aborted
-          ? "probe_timeout"
-          : "probe_network_error";
+        : "probe_network_error";
+    const rawMessage = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
       http_status: null,
       latency_ms: latencyMs,
       error_code: code,
-      error_message: (error instanceof Error ? error.message : String(error)).slice(0, 1000),
+      error_message: redactProbeErrorMessage(rawMessage, target.auth, input.secret).slice(0, 1000),
       models_count: null,
       tested_at: testedAt,
     };
@@ -395,7 +449,7 @@ export async function testChannelConnection(
 export async function discoverChannelModels(
   input: ChannelProbeInput,
 ): Promise<DiscoveredChannelModel[]> {
-  const target = buildChannelProbeSpec(input);
+  const target = buildChannelProbeContext(input);
   if (!target) {
     throw new GatewayError(
       400,
@@ -431,11 +485,13 @@ export async function discoverChannelModels(
       } catch {
         parsedErr = null;
       }
+      const rawErrorMessage =
+        extractUpstreamErrorMessage(parsedErr, text) ??
+        `Upstream model discovery failed with HTTP ${response.status}`;
       throw new GatewayError(
         502,
         "upstream_discovery_failed",
-        extractUpstreamErrorMessage(parsedErr, text) ??
-          `Upstream model discovery failed with HTTP ${response.status}`,
+        redactProbeErrorMessage(rawErrorMessage, target.auth, input.secret),
       );
     }
     let parsed: unknown;
@@ -454,10 +510,11 @@ export async function discoverChannelModels(
       throw error;
     }
     if (error instanceof GatewayError) throw error;
+    const rawMessage = error instanceof Error ? error.message : String(error);
     throw new GatewayError(
       502,
       "upstream_discovery_failed",
-      error instanceof Error ? error.message : String(error),
+      redactProbeErrorMessage(rawMessage, target.auth, input.secret),
     );
   } finally {
     clearTimeout(timer);

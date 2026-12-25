@@ -32,6 +32,12 @@ export default defineConfig({
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
     },
+    dedupe: [
+      'react',
+      'react-dom',
+      '@tanstack/react-query',
+      '@tanstack/react-router',
+    ],
   },
   build: {
     rolldownOptions: {
@@ -83,8 +89,6 @@ export default defineConfig({
     },
     coverage: {
       exclude: [
-        'src/components/ui/**',
-        'src/assets/**',
         'src/tanstack-table.d.ts',
         'src/routeTree.gen.ts',
         'src/test-utils/**',

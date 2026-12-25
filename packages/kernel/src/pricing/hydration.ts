@@ -1,6 +1,7 @@
 import type { AttrValue, Dimension, Operation } from "@gateway/ai/values";
 import type { CurrencyCode } from "../money.ts";
 import type { CompiledRatingPlan } from "./compiler.ts";
+import { cardSpecificity, isModifierActiveAt } from "./modifier-match.ts";
 import type {
   ExecutionMode,
   ModifierMatch,
@@ -27,6 +28,7 @@ export type HydratablePriceVersionRow = {
   readonly rates: Partial<Record<Dimension, Rational>> | string;
   readonly ceilings: Partial<Record<Dimension, string>> | string;
   readonly pricing_spec: PricingSpec | string;
+  readonly source_digest?: string | null | undefined;
 };
 
 const CONTEXT_CEILING_DIMS: ReadonlySet<Dimension> = new Set<Dimension>([
@@ -246,24 +248,12 @@ export function orgOverridePriority(modelId: string | null, operation: string): 
   return -100;
 }
 
-function rateCardSpecificity(card: RateCard, model: string, operation: Operation): number {
-  const exactModel = card.model === model;
-  const wildModel = !card.model || card.model === "*";
-  if (!exactModel && !wildModel) return 99;
-  const exactOp = card.operation === operation;
-  const wildOp = !card.operation || card.operation === "*";
-  if (!exactOp && !wildOp) return 99;
-  if (exactModel && exactOp) return 1;
-  if (exactModel && wildOp) return 2;
-  if (wildModel && exactOp) return 3;
-  return 4;
-}
-
 export function resolveNativeSupplierCurrency(
   plan: CompiledRatingPlan,
   modelPublicId: string,
   operation: Operation,
   channelId?: string,
+  ratedAtMs?: number,
 ): CurrencyCode {
   if (channelId) {
     const channelLower = channelId.toLowerCase();
@@ -277,6 +267,7 @@ export function resolveNativeSupplierCurrency(
       if (!list) continue;
       for (const mod of list) {
         if (mod.raw.kind !== "EXACT_RATE_CARD" || !mod.raw.rate_card) continue;
+        if (ratedAtMs !== undefined && !isModifierActiveAt(mod, ratedAtMs)) continue;
         const m = mod.raw.match;
         if (m.channel_id?.toLowerCase() !== channelLower) continue;
         if (m.operation !== undefined && m.operation !== "*" && m.operation !== operation) continue;
@@ -294,7 +285,7 @@ export function resolveNativeSupplierCurrency(
   const inspect = (cards: readonly RateCard[] | undefined) => {
     if (!cards) return;
     for (const card of cards) {
-      const spec = rateCardSpecificity(card, modelPublicId, operation);
+      const spec = cardSpecificity(card, modelPublicId, operation);
       if (spec === 99) continue;
       if (spec < bestSpec) {
         bestSpec = spec;

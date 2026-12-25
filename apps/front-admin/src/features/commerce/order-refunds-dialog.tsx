@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { opsApi } from '@/api'
-import { type PaymentOrder } from '@/api/billing'
-import { formatDateTime } from '@/lib/datetime'
-import { formatFiatCents } from '@/lib/money'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { formatFiatCents } from '@gateway/console-ui/lib/money'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -13,7 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
+} from '@gateway/console-ui/ui/dialog'
 import {
   Table,
   TableBody,
@@ -21,12 +23,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
+} from '@gateway/console-ui/ui/table'
+import { type PaymentOrder } from '@/api/billing'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { StatusBadge } from '@/components/display/status-badge'
-import { EmptyState } from '@/components/page/empty-state'
-import { QueryContent } from '@/components/page/query-content'
 
 export function OrderRefundsDialog({
   order,

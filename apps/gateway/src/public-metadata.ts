@@ -20,15 +20,31 @@ type KeyMetricsRow = {
   member_spent_atoms: string | null;
 };
 
-type CreditsRow = {
+const CREDITS_TOTALS_CACHE_TTL_MS = 5_000;
+const CREDITS_TOTALS_CACHE_MAX_ORGS = 2_048;
+
+type CreditsWalletRow = {
   organization_id: string;
   currency: SettlementCurrency;
   cash_atoms: string;
+  balance_version?: string | null;
   frozen_debt: boolean;
   grant_remaining_atoms: string;
   subscription_remaining_atoms: string;
+  total_credits_atoms?: string | null;
+  total_usage_atoms?: string | null;
+};
+
+type CreditsTotalsRow = {
   total_credits_atoms: string;
   total_usage_atoms: string;
+};
+
+type CachedCreditTotals = {
+  readonly balanceVersion: string;
+  readonly expiresAtMs: number;
+  readonly totalCreditsAtoms: string;
+  readonly totalUsageAtoms: string;
 };
 
 type GenerationRow = {
@@ -264,7 +280,19 @@ export function registerPublicMetadataRoutes(app: Hono<GatewayHonoEnv>, deps: Ga
   });
 
   const inflightKeyMetrics = new Map<string, Promise<KeyMetricsRow | undefined>>();
-  const inflightCredits = new Map<string, Promise<CreditsRow | undefined>>();
+  const inflightCreditsWallet = new Map<string, Promise<CreditsWalletRow | undefined>>();
+  const inflightCreditsTotals = new Map<string, Promise<CreditsTotalsRow>>();
+  const creditsTotalsCache = new Map<string, CachedCreditTotals>();
+
+  function putCreditsTotalsCache(orgId: string, entry: CachedCreditTotals): void {
+    if (creditsTotalsCache.has(orgId)) {
+      creditsTotalsCache.delete(orgId);
+    } else if (creditsTotalsCache.size >= CREDITS_TOTALS_CACHE_MAX_ORGS) {
+      const oldest = creditsTotalsCache.keys().next().value;
+      if (oldest !== undefined) creditsTotalsCache.delete(oldest);
+    }
+    creditsTotalsCache.set(orgId, entry);
+  }
 
   function coalesceInFlight<T>(
     inflight: Map<string, Promise<T>>,
@@ -406,69 +434,109 @@ export function registerPublicMetadataRoutes(app: Hono<GatewayHonoEnv>, deps: Ga
           "Organization credits are restricted to organization owners and administrators",
         );
       }
-      const row = await coalesceInFlight(inflightCredits, apiKey.organizationId, async () => {
-        const [loaded] = await db<CreditsRow[]>`
-          SELECT
-            w.organization_id,
-            w.currency,
-            w.cash_atoms::text,
-            w.frozen_debt,
-            coalesce(g.grant_remaining_atoms, 0)::text AS grant_remaining_atoms,
-            coalesce(s.subscription_remaining_atoms, 0)::text AS subscription_remaining_atoms,
-            coalesce(t.total_credits_atoms, 0)::text AS total_credits_atoms,
-            coalesce(t.total_usage_atoms, 0)::text AS total_usage_atoms
-          FROM public.wallets w
-          LEFT JOIN LATERAL (
-            SELECT coalesce(sum(wg.remaining_atoms), 0)::bigint AS grant_remaining_atoms
-            FROM public.wallet_grants wg
-            WHERE wg.organization_id = w.organization_id
-              AND wg.remaining_atoms > 0
-              AND (wg.expires_at IS NULL OR wg.expires_at > now())
-          ) g ON true
-          LEFT JOIN LATERAL (
-            SELECT coalesce(sum(sub.remaining_atoms), 0)::bigint AS subscription_remaining_atoms
-            FROM public.subscriptions sub
-            WHERE sub.organization_id = w.organization_id
-              AND sub.status = 'ACTIVE'
-              AND sub.remaining_atoms > 0
-              AND sub.period_end > now()
-          ) s ON true
-          LEFT JOIN LATERAL (
+      const walletRow = await coalesceInFlight(
+        inflightCreditsWallet,
+        apiKey.organizationId,
+        async () => {
+          const [loaded] = await db<CreditsWalletRow[]>`
             SELECT
-              coalesce(
-                sum(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms)
-                  FILTER (WHERE wt.kind NOT IN ('USAGE_BATCH', 'CHARGE_REFUND')),
-                0
-              )::bigint AS total_credits_atoms,
-              coalesce(
-                sum(-(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms))
-                  FILTER (WHERE wt.kind IN ('USAGE_BATCH', 'CHARGE_REFUND')),
-                0
-              )::bigint AS total_usage_atoms
-            FROM public.wallet_transactions wt
-            WHERE wt.organization_id = w.organization_id
-          ) t ON true
-          WHERE w.organization_id = ${apiKey.organizationId}::uuid
-        `;
-        return loaded;
-      });
-      if (!row) {
+              w.organization_id,
+              w.currency,
+              w.cash_atoms::text,
+              w.balance_version::text,
+              w.frozen_debt,
+              coalesce(g.grant_remaining_atoms, 0)::text AS grant_remaining_atoms,
+              coalesce(s.subscription_remaining_atoms, 0)::text AS subscription_remaining_atoms
+            FROM public.wallets w
+            LEFT JOIN LATERAL (
+              SELECT coalesce(sum(wg.remaining_atoms), 0)::bigint AS grant_remaining_atoms
+              FROM public.wallet_grants wg
+              WHERE wg.organization_id = w.organization_id
+                AND wg.remaining_atoms > 0
+                AND (wg.expires_at IS NULL OR wg.expires_at > now())
+            ) g ON true
+            LEFT JOIN LATERAL (
+              SELECT coalesce(sum(sub.remaining_atoms), 0)::bigint AS subscription_remaining_atoms
+              FROM public.subscriptions sub
+              WHERE sub.organization_id = w.organization_id
+                AND sub.status = 'ACTIVE'
+                AND sub.remaining_atoms > 0
+                AND sub.period_end > now()
+            ) s ON true
+            WHERE w.organization_id = ${apiKey.organizationId}::uuid
+          `;
+          return loaded;
+        },
+      );
+      if (!walletRow) {
         throw new GatewayError(404, "wallet_not_found", "Organization wallet not found");
       }
-      const cashAtoms = BigInt(row.cash_atoms);
-      const grantRemainingAtoms = BigInt(row.grant_remaining_atoms);
-      const subscriptionRemainingAtoms = BigInt(row.subscription_remaining_atoms);
-      const frozenDebt = row.frozen_debt || cashAtoms < 0n;
+
+      let totalCreditsStr: string;
+      let totalUsageStr: string;
+      const balanceVersion = walletRow.balance_version ?? null;
+      if (balanceVersion === null) {
+        totalCreditsStr = walletRow.total_credits_atoms ?? "0";
+        totalUsageStr = walletRow.total_usage_atoms ?? "0";
+      } else {
+        const currentMs = nowMs();
+        const cached = creditsTotalsCache.get(apiKey.organizationId);
+        if (cached && cached.balanceVersion === balanceVersion && cached.expiresAtMs > currentMs) {
+          totalCreditsStr = cached.totalCreditsAtoms;
+          totalUsageStr = cached.totalUsageAtoms;
+        } else {
+          const totalsKey = `${apiKey.organizationId}:${balanceVersion}`;
+          const loadedTotals = await coalesceInFlight(
+            inflightCreditsTotals,
+            totalsKey,
+            async () => {
+              const [totals] = await db<CreditsTotalsRow[]>`
+                SELECT
+                  coalesce(
+                    sum(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms)
+                      FILTER (WHERE wt.kind NOT IN ('USAGE_BATCH', 'CHARGE_REFUND')),
+                    0
+                  )::bigint::text AS total_credits_atoms,
+                  coalesce(
+                    sum(-(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms))
+                      FILTER (WHERE wt.kind IN ('USAGE_BATCH', 'CHARGE_REFUND')),
+                    0
+                  )::bigint::text AS total_usage_atoms
+                FROM public.wallet_transactions wt
+                WHERE wt.organization_id = ${apiKey.organizationId}::uuid
+              `;
+              return {
+                total_credits_atoms:
+                  totals?.total_credits_atoms ?? walletRow.total_credits_atoms ?? "0",
+                total_usage_atoms: totals?.total_usage_atoms ?? walletRow.total_usage_atoms ?? "0",
+              };
+            },
+          );
+          totalCreditsStr = loadedTotals.total_credits_atoms;
+          totalUsageStr = loadedTotals.total_usage_atoms;
+          putCreditsTotalsCache(apiKey.organizationId, {
+            balanceVersion,
+            expiresAtMs: nowMs() + CREDITS_TOTALS_CACHE_TTL_MS,
+            totalCreditsAtoms: totalCreditsStr,
+            totalUsageAtoms: totalUsageStr,
+          });
+        }
+      }
+
+      const cashAtoms = BigInt(walletRow.cash_atoms);
+      const grantRemainingAtoms = BigInt(walletRow.grant_remaining_atoms);
+      const subscriptionRemainingAtoms = BigInt(walletRow.subscription_remaining_atoms);
+      const frozenDebt = walletRow.frozen_debt || cashAtoms < 0n;
       const availableAtoms = frozenDebt
         ? 0n
         : cashAtoms + grantRemainingAtoms + subscriptionRemainingAtoms;
-      const totalCreditsRaw = BigInt(row.total_credits_atoms);
-      const totalUsageRaw = BigInt(row.total_usage_atoms);
+      const totalCreditsRaw = BigInt(totalCreditsStr);
+      const totalUsageRaw = BigInt(totalUsageStr);
 
       return c.json({
         data: {
-          organization_id: row.organization_id,
-          currency: row.currency,
+          organization_id: walletRow.organization_id,
+          currency: walletRow.currency,
           total_credits_atoms: (totalCreditsRaw > 0n ? totalCreditsRaw : 0n).toString(),
           total_usage_atoms: (totalUsageRaw > 0n ? totalUsageRaw : 0n).toString(),
           available_atoms: availableAtoms.toString(),

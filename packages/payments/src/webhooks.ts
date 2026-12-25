@@ -9,8 +9,14 @@ import {
   singleGrantBreakdown,
   toBigInt,
 } from "@gateway/billing";
-import type { PaymentOrderStatus, PlanResetInterval, SubscriptionStatus } from "@gateway/db";
+import type {
+  FiatCurrency,
+  PaymentOrderStatus,
+  PlanResetInterval,
+  SubscriptionStatus,
+} from "@gateway/db";
 import type { SQL } from "bun";
+import { sanitizeHttpUrl } from "./adapters/http.ts";
 import { convertReferralRewardAtomsWithFx, readCommerceSettings } from "./currency.ts";
 import { RelockRetryError, UUID_PATTERN, withLockedWallets } from "./db-locks.ts";
 import { creditReferralRewardInTx, isEligibleReferralPairInTx } from "./growth.ts";
@@ -46,10 +52,13 @@ type SubscriptionPlanRow = {
 
 type LockedRenewalSubscriptionRow = {
   id: string;
+  plan_id: string;
   status: SubscriptionStatus;
   remaining_atoms: string;
   plan_allowance_atoms: string;
   reset_interval: PlanResetInterval;
+  price_fiat_cents: number;
+  price_fiat_currency: FiatCurrency;
 };
 
 function expireRemainingSubscriptionInTx(
@@ -315,6 +324,7 @@ async function processSubscriptionRenewed(
   db: SQL,
   quotaGuard: QuotaGuard | null,
   event: Extract<VerifiedWebhookEvent, { type: "subscription.renewed" }>,
+  options?: WebhookFulfillOptions,
 ) {
   const probe = await findSubscriptionByExternalId(db, event.externalSubscriptionId);
   const idempotencyKey = `sub_renew:${event.provider}:${event.externalInvoiceId}`;
@@ -332,7 +342,7 @@ async function processSubscriptionRenewed(
         await tx`SELECT id FROM public.wallet_transactions WHERE idempotency_key = ${idempotencyKey}`;
       if (existingTx) return noopOutcome;
       const [currentSub]: LockedRenewalSubscriptionRow[] =
-        await tx`SELECT s.id, s.status, s.remaining_atoms::text, p.allowance_atoms::text AS plan_allowance_atoms, p.reset_interval FROM public.subscriptions s JOIN public.plans p ON p.id = s.plan_id WHERE s.id = ${probe.id}::uuid FOR UPDATE OF s`;
+        await tx`SELECT s.id, s.plan_id, s.status, s.remaining_atoms::text, p.allowance_atoms::text AS plan_allowance_atoms, p.reset_interval, p.price_fiat_cents, p.price_fiat_currency FROM public.subscriptions s JOIN public.plans p ON p.id = s.plan_id WHERE s.id = ${probe.id}::uuid FOR UPDATE OF s`;
       if (!currentSub || currentSub.status === "CANCELLED" || currentSub.status === "EXPIRED") {
         return noopOutcome;
       }
@@ -363,8 +373,48 @@ async function processSubscriptionRenewed(
         [allowanceAtoms, 0n, 0n],
         { subscriptionId: currentSub.id, reference: ["subscription", currentSub.id] },
       );
+      let renewalOrderId: string | undefined;
+      let invoiceId: string | null = null;
+      if (currentSub.price_fiat_cents > 0) {
+        const candidateOrderId = crypto.randomUUID();
+        const [insertedOrder]: { id: string; yyyymm: string }[] =
+          await tx`INSERT INTO public.payment_orders (id, organization_id, kind, plan_id, provider, external_id, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, status, paid_at) VALUES (${candidateOrderId}::uuid, ${wallet.organizationId}::uuid, 'SUBSCRIPTION', ${currentSub.plan_id}::uuid, ${event.provider}, ${event.externalInvoiceId}, ${currentSub.price_fiat_currency}, ${currentSub.price_fiat_cents}, ${wallet.currency}, 0, 0, 'PAID', now()) ON CONFLICT (provider, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id, to_char(paid_at AT TIME ZONE 'UTC', 'YYYYMM') AS yyyymm`;
+        if (insertedOrder) {
+          renewalOrderId = insertedOrder.id;
+          invoiceId = await issueInvoiceInTx(
+            tx,
+            {
+              id: insertedOrder.id,
+              organization_id: wallet.organizationId,
+              fiat_currency: currentSub.price_fiat_currency,
+              fiat_amount_cents: currentSub.price_fiat_cents,
+            },
+            insertedOrder.yyyymm,
+            options?.billingProfile ?? {},
+            event.externalInvoicePdfUrl,
+          );
+        } else {
+          const [existingOrder]: { id: string }[] =
+            await tx`SELECT id FROM public.payment_orders WHERE provider = ${event.provider} AND external_id = ${event.externalInvoiceId}`;
+          if (existingOrder) {
+            renewalOrderId = existingOrder.id;
+            const safePdfUrl = sanitizeHttpUrl(event.externalInvoicePdfUrl);
+            if (safePdfUrl) {
+              await tx`UPDATE public.invoices SET external_pdf_url = COALESCE(external_pdf_url, ${safePdfUrl}) WHERE payment_order_id = ${existingOrder.id}::uuid`;
+            }
+            const [existingInv]: { id: string }[] =
+              await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${existingOrder.id}::uuid`;
+            invoiceId = existingInv?.id ?? null;
+          }
+        }
+      }
       return {
-        value: { applied: true, subscriptionId: currentSub.id },
+        value: {
+          applied: true,
+          subscriptionId: currentSub.id,
+          ...(renewalOrderId ? { orderId: renewalOrderId } : {}),
+          invoiceId,
+        },
         touchedOrgIds: [wallet.organizationId],
       };
     },
@@ -405,7 +455,10 @@ export async function handlePaymentWebhook(
     case "order.chargeback":
       return { ...baseResult, ...(await applyWebhookOrderRefund(db, quotaGuard, event)) };
     case "subscription.renewed":
-      return { ...baseResult, ...(await processSubscriptionRenewed(db, quotaGuard, event)) };
+      return {
+        ...baseResult,
+        ...(await processSubscriptionRenewed(db, quotaGuard, event, options)),
+      };
     case "subscription.cancelled": {
       const subscription = await findSubscriptionByExternalId(db, event.externalSubscriptionId);
       const idempotencyKey = `sub_cancel:${event.provider}:${event.eventId}`;

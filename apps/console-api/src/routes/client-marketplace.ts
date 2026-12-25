@@ -1,23 +1,23 @@
 import {
   capabilitiesForOperations,
-  modelCapabilities,
-  operations as allOperations,
+  normalizeModelCapabilities,
   type Dimension,
   type Operation,
 } from "@gateway/ai/values";
 import {
   currencySchema,
+  GatewayError,
   type CurrencyView,
   type PricingModifierMatchContract,
   type PricingSpecContract,
   type TimeWindowContract,
 } from "@gateway/contracts";
+import { loadCurrencyDecimalsMap } from "@gateway/db";
 import {
   compareRational,
   compileFormulaSpec,
   compileTimeWindow,
   currencyDecimals as resolveCurrencyDecimals,
-  DEFAULT_CURRENCY_DECIMALS,
   evaluateCompiledFormula,
   matchesCompiledTimeWindow,
   multiplyRational,
@@ -34,19 +34,10 @@ import {
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { parseJsonField, TS_ISO_FMT } from "../http.ts";
+import { readDefaultSettlementCurrency } from "../org-provisioning.ts";
 import { atomRationalToDisplayRateString, type ActiveFxRow } from "../pricing-compiler.ts";
 
-const OPERATION_SET = new Set<string>(allOperations);
-const CAPABILITY_SET = new Set<string>(modelCapabilities);
-
-export function normalizeModelCapabilities(raw: readonly string[] | null): string[] {
-  if (!raw || raw.length === 0) return capabilitiesForOperations(["chat"]);
-  const directCaps = raw.filter((item) => CAPABILITY_SET.has(item));
-  const ops = raw.filter((item): item is Operation => OPERATION_SET.has(item));
-  const derived = ops.length > 0 ? capabilitiesForOperations(ops) : [];
-  const combined = new Set([...directCaps, ...derived]);
-  return combined.size > 0 ? [...combined] : [...raw];
-}
+export { normalizeModelCapabilities };
 
 type MarketplaceModelRow = {
   id: string;
@@ -54,6 +45,7 @@ type MarketplaceModelRow = {
   display_name: string;
   provider_family: string;
   capabilities: string[] | null;
+  allowed_operations?: string[] | null | undefined;
   context_window: number;
   max_output_tokens: number;
   enabled: boolean;
@@ -63,7 +55,7 @@ type MarketplaceModelRow = {
 
 type MarketplacePriceRow = {
   id: string;
-  model_id: string;
+  model_id: string | null;
   operation: string;
   currency: string;
   basis: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
@@ -87,10 +79,23 @@ type MarketplaceModifierRow = {
   multiplier_denominator: string | null;
 };
 
+type ParsedMarketplaceRateCard = {
+  id: string;
+  operation: string;
+  currency: string;
+  basis: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
+  rates: Partial<Record<Dimension, Rational>>;
+  ceilings: Partial<Record<Dimension, string>>;
+  pricing_spec: PricingSpecContract;
+  version: number;
+  effective_from: string;
+};
+
 export type MarketplaceDisplayRates = {
   currency: string;
   source_currency: string;
   fx_applied: boolean;
+  fx_atom_rate?: { numerator: string; denominator: string };
   operation: string;
   basis: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
   pricing_mode: "STANDARD" | "FORMULA";
@@ -273,6 +278,14 @@ export function buildMarketplaceDisplayRates(
     currency: resolvedCurrency,
     source_currency: selected.currency,
     fx_applied: resolvedCurrency !== selected.currency,
+    ...(fxAtomRate
+      ? {
+          fx_atom_rate: {
+            numerator: fxAtomRate.numerator.toString(),
+            denominator: fxAtomRate.denominator.toString(),
+          },
+        }
+      : {}),
     operation: selected.operation,
     basis: selected.basis,
     pricing_mode: isFormula ? "FORMULA" : "STANDARD",
@@ -355,16 +368,50 @@ export function buildMarketplaceDisplayRates(
   return out;
 }
 
+function modifierMatchesModelOperation(
+  matchOperation: Operation | "*" | undefined,
+  allowedOperations: readonly string[],
+  capabilities: readonly string[],
+  rateCards: readonly ParsedMarketplaceRateCard[],
+): boolean {
+  if (!matchOperation || matchOperation === "*") return true;
+  if (allowedOperations.length > 0 && !allowedOperations.includes(matchOperation)) {
+    return false;
+  }
+  const hasExactCard = rateCards.some((card) => card.operation === matchOperation);
+  if (hasExactCard) return true;
+  const hasWildcardCard = rateCards.some((card) => card.operation === "*");
+  if (!hasWildcardCard) return false;
+  const requiredCaps = capabilitiesForOperations([matchOperation]);
+  return requiredCaps.length === 0 || requiredCaps.some((cap) => capabilities.includes(cap));
+}
+
 export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   app.get("/api/v1/models", async (c) => {
     const capabilityFilter = c.req.query("capability")?.trim();
     const requestedCurrencyRaw = c.req.query("currency")?.trim().toUpperCase();
-    const requestedCurrency =
-      requestedCurrencyRaw && currencySchema.safeParse(requestedCurrencyRaw).success
-        ? requestedCurrencyRaw
-        : null;
+    let requestedCurrency: string | null = null;
+    if (requestedCurrencyRaw) {
+      const parsed = currencySchema.safeParse(requestedCurrencyRaw);
+      if (!parsed.success) {
+        throw new GatewayError(
+          400,
+          "currency_not_found",
+          `Currency not found: ${requestedCurrencyRaw}`,
+        );
+      }
+      requestedCurrency = parsed.data;
+    }
 
-    const [modelRows, priceRows, modifierRows, currencyRows, activeFxRows] = await Promise.all([
+    const [
+      modelRows,
+      priceRows,
+      modifierRows,
+      currencyRows,
+      activeFxRows,
+      decimalsMap,
+      defaultCurrency,
+    ] = await Promise.all([
       deps.db<MarketplaceModelRow[]>`
         SELECT
           m.id,
@@ -372,6 +419,7 @@ export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: Con
           m.display_name,
           m.provider_family,
           m.capabilities,
+          m.allowed_operations,
           m.context_window,
           m.max_output_tokens,
           m.enabled,
@@ -414,19 +462,10 @@ export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: Con
             effective_to
           FROM public.price_versions
           WHERE side = 'CUSTOMER'
-            AND model_id IS NOT NULL
             AND cancelled_at IS NULL
+            AND is_dedicated = false
             AND effective_from <= now()
-            AND id NOT IN (
-              SELECT rate_card_price_version_id
-              FROM public.pricing_modifiers
-              WHERE rate_card_price_version_id IS NOT NULL
-              UNION
-              SELECT price_version_id
-              FROM public.org_pricing_overrides
-              WHERE price_version_id IS NOT NULL
-            )
-          ORDER BY model_id, operation, currency, effective_from DESC, version DESC, id DESC
+          ORDER BY model_id NULLS FIRST, operation, currency, effective_from DESC, version DESC, id DESC
         ) latest
         WHERE latest.effective_to IS NULL OR latest.effective_to > now()
       `,
@@ -480,33 +519,34 @@ export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: Con
           AND (effective_to IS NULL OR effective_to > now())
         ORDER BY effective_from DESC, id ASC
       `,
+      loadCurrencyDecimalsMap(deps.db),
+      requestedCurrency ? Promise.resolve(null) : readDefaultSettlementCurrency(deps.db),
     ]);
 
-    const decimalsMutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
-    for (const cur of currencyRows) decimalsMutable[cur.code] = Number(cur.decimals);
-    const decimalsMap: CurrencyDecimalsMap = decimalsMutable;
-    const displayCurrency =
-      requestedCurrency && Object.hasOwn(decimalsMap, requestedCurrency)
-        ? requestedCurrency
-        : "USD";
+    let displayCurrency: string;
+    if (requestedCurrency) {
+      const inEnabledCurrencies = currencyRows.some((cur) => cur.code === requestedCurrency);
+      if (!inEnabledCurrencies) {
+        const [existsRow] = await deps.db<{ code: string }[]>`
+          SELECT code FROM public.currencies WHERE code = ${requestedCurrency}
+        `;
+        if (!existsRow) {
+          throw new GatewayError(
+            400,
+            "currency_not_found",
+            `Currency not found: ${requestedCurrency}`,
+          );
+        }
+      }
+      displayCurrency = requestedCurrency;
+    } else {
+      displayCurrency = defaultCurrency ?? "USD";
+    }
 
-    const cardsByModelId = new Map<
-      string,
-      {
-        id: string;
-        operation: string;
-        currency: string;
-        basis: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
-        rates: Partial<Record<Dimension, Rational>>;
-        ceilings: Partial<Record<Dimension, string>>;
-        pricing_spec: PricingSpecContract;
-        version: number;
-        effective_from: string;
-      }[]
-    >();
+    const cardsByModelId = new Map<string, ParsedMarketplaceRateCard[]>();
+    const wildcardCards: ParsedMarketplaceRateCard[] = [];
     for (const row of priceRows) {
-      const list = cardsByModelId.get(row.model_id) ?? [];
-      list.push({
+      const card: ParsedMarketplaceRateCard = {
         id: row.id,
         operation: row.operation,
         currency: row.currency,
@@ -516,8 +556,14 @@ export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: Con
         pricing_spec: parseJsonField(row.pricing_spec, {}),
         version: row.version,
         effective_from: row.effective_from,
-      });
-      cardsByModelId.set(row.model_id, list);
+      };
+      if (row.model_id === null) {
+        wildcardCards.push(card);
+      } else {
+        const list = cardsByModelId.get(row.model_id) ?? [];
+        list.push(card);
+        cardsByModelId.set(row.model_id, list);
+      }
     }
 
     const nowMs = Date.now();
@@ -552,22 +598,52 @@ export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: Con
 
     const items = modelRows
       .map((row) => {
-        const rateCards = cardsByModelId.get(row.id) ?? [];
-        const timeWindowModifiers = parsedModifiers.filter(
-          (mod) => !mod.match.model || mod.match.model === "*" || mod.match.model === row.public_id,
-        );
+        const modelCards = cardsByModelId.get(row.id) ?? [];
+        const rateCards = modelCards.length > 0 ? modelCards : wildcardCards;
+        const capabilities = normalizeModelCapabilities(row.capabilities);
+        const allowedOperations = Array.isArray(row.allowed_operations)
+          ? row.allowed_operations
+          : [];
         const customerRates = buildMarketplaceDisplayRates(
           rateCards,
           displayCurrency,
           activeFxRows,
           decimalsMap,
         );
+        const effectiveCurrency = customerRates?.currency ?? displayCurrency;
+        const timeWindowModifiers = parsedModifiers.filter(
+          (mod) =>
+            (!mod.match.model || mod.match.model === "*" || mod.match.model === row.public_id) &&
+            (!mod.match.currency || mod.match.currency === effectiveCurrency) &&
+            modifierMatchesModelOperation(
+              mod.match.operation,
+              allowedOperations,
+              capabilities,
+              rateCards,
+            ),
+        );
+        const fxAtomRates: Record<string, { numerator: string; denominator: string }> = {};
+        for (const card of rateCards) {
+          if (fxAtomRates[card.currency]) continue;
+          const fx = findMarketplaceAtomFx(
+            card.currency,
+            displayCurrency,
+            activeFxRows,
+            decimalsMap,
+          );
+          if (fx) {
+            fxAtomRates[card.currency] = {
+              numerator: fx.numerator.toString(),
+              denominator: fx.denominator.toString(),
+            };
+          }
+        }
         return {
           id: row.id,
           public_id: row.public_id,
           display_name: row.display_name,
           provider_family: row.provider_family,
-          capabilities: normalizeModelCapabilities(row.capabilities),
+          capabilities,
           context_window: row.context_window,
           max_output_tokens: row.max_output_tokens,
           enabled: row.enabled,
@@ -579,6 +655,7 @@ export function registerClientMarketplaceRoutes(app: Hono<ConsoleEnv>, deps: Con
                   display_currency: displayCurrency,
                   customer_rates: customerRates,
                   rate_cards: rateCards,
+                  fx_atom_rates: fxAtomRates,
                   time_window_modifiers: timeWindowModifiers,
                 }
               : null,

@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react'
 import { z } from 'zod'
 import { enterpriseApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { Loader2 } from 'lucide-react'
-import { type MemberAllocation } from '@/api/enterprise'
-import { type OrgMember } from '@/api/orgs'
-import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { FormDialog, SelectField, TextField } from '@gateway/console-ui/form'
+import { useApiMutation } from '@gateway/console-ui/hooks/use-api-mutation'
+import {
+  isoToLocalInput,
+  localInputToIso,
+} from '@gateway/console-ui/lib/datetime'
 import {
   atomsToDecimal,
   currencyUnitLabel,
@@ -13,16 +15,15 @@ import {
   isValidCurrencyAmount,
   resolveCurrencyMetadata,
   type CurrencyCatalog,
-} from '@/lib/money'
+} from '@gateway/console-ui/lib/money'
 import {
   currencyAmount,
   optionalDateTime,
   optionalText,
   uuidSchema,
-} from '@/lib/validation'
-import { useApiMutation } from '@/hooks/use-api-mutation'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+} from '@gateway/console-ui/lib/validation'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -30,11 +31,13 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { ErrorAlert } from '@/components/display/error-alert'
-import { FormDialog, SelectField, TextField } from '@/components/form'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { Loader2 } from 'lucide-react'
+import { type MemberAllocation } from '@/api/enterprise'
+import { type OrgMember } from '@/api/orgs'
 
 export function AllocationDialog({
   orgId,
@@ -365,6 +368,7 @@ export function BatchAllocationDialog({
               <Input
                 id='batch-expires-at'
                 type='datetime-local'
+                step={1}
                 value={expiresAt}
                 onChange={(event) => setExpiresAt(event.target.value)}
               />

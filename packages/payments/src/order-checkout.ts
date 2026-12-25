@@ -11,7 +11,12 @@ import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
 import { assertSafeUrl } from "./adapters/http.ts";
 import { fiatCentsToCreditAtomsWithFx } from "./currency.ts";
-import { type CreateCheckoutInput, type PaymentAdapter, failPayment } from "./types.ts";
+import {
+  type CreateCheckoutInput,
+  type CreateCheckoutResult,
+  type PaymentAdapter,
+  failPayment,
+} from "./types.ts";
 
 export type OrderRow = PaymentOrderView;
 export type PlanRow = Omit<PlanView, "created_at">;
@@ -20,6 +25,7 @@ export type CheckoutUrlParams = {
   returnUrl?: string | undefined;
   cancelUrl?: string | undefined;
   notifyUrl?: string | undefined;
+  payerClientIp?: string | undefined;
 };
 
 type OrgWalletRow = {
@@ -116,22 +122,24 @@ async function finalizeCheckout(
   adapter: PaymentAdapter,
   checkout: CreateCheckoutInput,
 ): Promise<{ order: OrderRow; checkoutUrl: string }> {
+  let providerResult: CreateCheckoutResult;
   try {
-    const providerResult = await adapter.createCheckout(checkout);
-    assertSafeUrl(providerResult.checkoutUrl, true);
-    const query = `UPDATE public.payment_orders SET external_id = $1, checkout_url = $2 WHERE id = $3::uuid RETURNING ${ORDER_SELECT_ISO}`;
-    const [orderRow]: OrderRow[] = await db.unsafe(query, [
-      providerResult.externalId,
-      providerResult.checkoutUrl,
-      checkout.orderId,
-    ]);
-    return { order: { ...orderRow! }, checkoutUrl: providerResult.checkoutUrl };
+    providerResult = await adapter.createCheckout(checkout);
   } catch (error) {
     await db`UPDATE public.payment_orders SET status = 'FAILED' WHERE id = ${checkout.orderId}::uuid AND status = 'PENDING'`.catch(
       () => undefined,
     );
     throw error;
   }
+  assertSafeUrl(providerResult.checkoutUrl, true);
+  const query = `UPDATE public.payment_orders SET external_id = $1, checkout_url = $2 WHERE id = $3::uuid RETURNING ${ORDER_SELECT_ISO}`;
+  const [orderRow]: OrderRow[] = await db.unsafe(query, [
+    providerResult.externalId,
+    providerResult.checkoutUrl,
+    checkout.orderId,
+  ]);
+  if (!orderRow) failPayment("ORDER_NOT_FOUND", "Payment order not found", 404);
+  return { order: { ...orderRow }, checkoutUrl: providerResult.checkoutUrl };
 }
 
 export type CreateTopupOrderParams = CheckoutUrlParams & {

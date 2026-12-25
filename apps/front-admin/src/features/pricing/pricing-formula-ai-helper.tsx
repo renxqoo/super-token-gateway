@@ -1,9 +1,5 @@
 import { useMemo, useState } from 'react'
-import { type PricingSide } from '@gateway/kernel'
-import { Check, Copy, Sparkles } from 'lucide-react'
-import { toast } from 'sonner'
-import { type PricingOperation } from '@/api/pricing'
-import { Button } from '@/components/ui/button'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -11,9 +7,13 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
+} from '@gateway/console-ui/ui/dialog'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { type PricingSide } from '@gateway/kernel'
+import { Check, Copy, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+import { type PricingOperation } from '@/api/pricing'
 import { buildFormulaAiPrompt } from './pricing-formula-prompt'
 
 type Props = {

@@ -1,11 +1,11 @@
 import { Link } from '@tanstack/react-router'
-import { LogOut, ShieldCheck } from 'lucide-react'
-import { type AdminUser } from '@/stores/auth-store'
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-} from '@/components/ui/dropdown-menu'
+} from '@gateway/console-ui/ui/dropdown-menu'
+import { LogOut, ShieldCheck } from 'lucide-react'
+import { type AdminUser } from '@/stores/auth-store'
 
 type UserMenuContentProps = { user: AdminUser; onSignOut: () => void }
 

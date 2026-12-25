@@ -1,27 +1,28 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createRedisQuotaGuard } from "@gateway/billing";
 import { createDbPool, fastUuidV7, migrateDatabase } from "@gateway/db";
 import { verifier } from "@gateway/runtime";
+import { createConsoleApps, type ConsoleAppsInstance } from "../../apps/console-api/src/index.ts";
 import {
-  createConsoleApps,
-  loadConsoleConfig,
-  type ConsoleAppsInstance,
-} from "../../apps/console-api/src/index.ts";
-import { createGatewayApp, loadGatewayConfig } from "../../apps/gateway/src/index.ts";
+  BOOT_TOKEN,
+  bootPayload,
+  consoleCfg,
+  createAdminAuditFixture,
+  KEY_PEPPER,
+  local,
+  req,
+  ROOT_EMAIL,
+  ROOT_PASS,
+  serve,
+  type AuditMethod,
+  type IdRow,
+} from "./v6-admin-audit-fixture.ts";
 import { expectJson, extractCookie } from "./v6-console-test-harness.ts";
-import { sendHttp } from "./v6-customer-domain-fixture.ts";
-import { findFreePort, startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
+import { findFreePort, waitFor } from "./v6-test-infra.ts";
 
-const ENC_KEYS = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const KEY_PEPPER = "v6-admin-audit-regressions-pepper";
-const ROOT_EMAIL = "audit-root@example.com";
-const ROOT_PASS = "AuditRootPassword123!";
-const BOOT_TOKEN = "v6-bootstrap-secret-token-99";
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = AuditMethod;
 type ErrBody = { error: { code: string } };
-type IdRow = { id: string };
 type KeyState = { enabled: boolean; revoked_at: string | null };
 type CursorPage<T> = {
   items: T[];
@@ -29,29 +30,7 @@ type CursorPage<T> = {
   total: number;
 };
 
-let f!: Awaited<ReturnType<typeof createFixture>>;
-
-const local = (port: number) => `http://127.0.0.1:${port}`;
-const serve = (
-  port: number,
-  fetch: (r: Request, env?: { peerIp?: string | undefined }) => Response | Promise<Response>,
-) =>
-  Bun.serve({
-    hostname: "127.0.0.1",
-    port,
-    fetch: (req, srv) => fetch(req, { peerIp: srv.requestIP(req)?.address }),
-  });
-
-const req = (
-  url: string,
-  method: Method,
-  body?: unknown,
-  cookie?: string | null,
-  headers?: Record<string, string>,
-) => {
-  const u = new URL(url);
-  return sendHttp(u.origin, method, `${u.pathname}${u.search}`, cookie, body, headers);
-};
+let f!: Awaited<ReturnType<typeof createAdminAuditFixture>>;
 
 async function expectErr(res: Response, status: number, code: string) {
   expect(res.status).toBe(status);
@@ -93,50 +72,6 @@ async function adminLogin(email: string, password: string, ip: string) {
   await res.arrayBuffer();
   return cookie;
 }
-
-const consoleCfg = (
-  dbUrl: string,
-  redisUrl: string,
-  prefix: string,
-  origins: readonly [string, string, string],
-  token?: string,
-) =>
-  loadConsoleConfig({
-    DATABASE_URL: dbUrl,
-    REDIS_URL: redisUrl,
-    REDIS_KEY_PREFIX: prefix,
-    ENCRYPTION_KEYS: ENC_KEYS,
-    KEY_PEPPER,
-    INSECURE_LOCAL_DEV: "1",
-    ALLOW_PRIVATE_UPSTREAM: "1",
-    CLIENT_ORIGIN: origins[0],
-    ADMIN_ORIGIN: origins[1],
-    GATEWAY_BASE_URL: origins[2],
-    TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
-    ...(token ? { ADMIN_BOOTSTRAP_TOKEN: token } : {}),
-  });
-
-const bootPayload = (
-  baseUrl: string,
-  channel: string,
-  models: string[],
-  extra?: { email?: string; pass?: string; currency?: string },
-) => ({
-  ...(extra?.email ? { admin_email: extra.email } : {}),
-  ...(extra?.pass ? { admin_password: extra.pass, admin_name: "Audit Admin" } : {}),
-  ...(extra?.currency ? { default_settlement_currency: extra.currency } : {}),
-  channel_name: channel,
-  provider_preset: "openai",
-  base_url: baseUrl,
-  api_key: `sk-${channel}`,
-  models: models.map((id) => ({
-    public_id: id,
-    upstream_model_id: id,
-    supplier_rates_usd: { input: "1", output: "2" },
-    customer_rates_usd: { input: "2", output: "4" },
-  })),
-  create_demo_api_key: false,
-});
 
 async function expectChat(
   rawKey: string,
@@ -267,121 +202,8 @@ async function runSuperAdminRace(
   };
 }
 
-async function createFixture() {
-  const infra = await startIsolatedPgRedis({
-    prefix: "/tmp/stg-v6-audit-reg-",
-    pgUser: "stg_audit",
-    dbName: "stg_audit",
-  });
-  const prefix = "stg_v6_audit";
-  const quotaGuard = createRedisQuotaGuard(infra.redisUrl, {
-    keyPrefix: prefix,
-    defaultGwId: "gw-audit-1",
-  });
-  await waitFor(async () => ((await quotaGuard.ping()) ? true : null), 3_000);
-
-  const upstreamBodies: Record<string, unknown>[] = [];
-  const upstreamSrv = serve(0, async (r) => {
-    const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-    upstreamBodies.push(body);
-    return Response.json({
-      id: `chatcmpl-audit-${upstreamBodies.length}`,
-      object: "chat.completion",
-      created: 1700000000,
-      model: body.model ?? "model-alpha",
-      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-    });
-  });
-  const upstreamOrigin = local(upstreamSrv.port!);
-  const gateway = createGatewayApp({
-    db: infra.db,
-    quotaGuard,
-    config: loadGatewayConfig({
-      DATABASE_URL: infra.databaseUrl,
-      REDIS_URL: infra.redisUrl,
-      REDIS_KEY_PREFIX: prefix,
-      ENCRYPTION_KEYS: ENC_KEYS,
-      KEY_PEPPER,
-      ALLOW_PRIVATE_UPSTREAM: "1",
-      ADAPTIVE_LOW_FLUSH_MS: "1",
-      ADAPTIVE_HIGH_FLUSH_MS: "2",
-    }),
-  });
-  await gateway.start();
-  const gatewaySrv = serve(0, gateway.app.fetch);
-  const gatewayOrigin = local(gatewaySrv.port!);
-  const [cPort, aPort] = await Promise.all([findFreePort(), findFreePort()]);
-  const [clientOrigin, adminOrigin] = [local(cPort), local(aPort)];
-  const consoleApps = createConsoleApps({
-    db: infra.db,
-    quotaGuard,
-    config: consoleCfg(infra.databaseUrl, infra.redisUrl, prefix, [
-      clientOrigin,
-      adminOrigin,
-      gatewayOrigin,
-    ]),
-  });
-  await consoleApps.start();
-  const servers = [
-    serve(cPort, consoleApps.clientApp.fetch),
-    serve(aPort, consoleApps.adminApp.fetch),
-    gatewaySrv,
-    upstreamSrv,
-  ];
-
-  const bootRes = await req(
-    `${adminOrigin}/admin/v1/quickstart/bootstrap`,
-    "POST",
-    bootPayload(upstreamOrigin, "audit-upstream", ["model-alpha", "model-capped", "model-beta"], {
-      email: ROOT_EMAIL,
-      pass: ROOT_PASS,
-    }),
-  );
-  const adminCookie = extractCookie(bootRes, "stg_admin_session");
-  const boot = await expectJson<{ models: IdRow[]; organization_id: string; admin_user: IdRow }>(
-    bootRes,
-    201,
-  );
-  await expectJson(
-    await req(
-      `${adminOrigin}/admin/v1/models/${boot.models[1]!.id}`,
-      "PATCH",
-      { max_output_tokens: 4096 },
-      adminCookie,
-    ),
-    200,
-  );
-  await gateway.deps.snapshotStore.reload();
-
-  return {
-    db: infra.db,
-    databaseUrl: infra.databaseUrl,
-    redisUrl: infra.redisUrl,
-    quotaGuard,
-    gateway,
-    gatewayOrigin,
-    upstreamOrigin,
-    clientOrigin,
-    adminOrigin,
-    adminCookie,
-    rootAdminId: boot.admin_user.id,
-    rootOrgId: boot.organization_id,
-    modelAId: boot.models[0]!.id,
-    modelBId: boot.models[2]!.id,
-    upstreamBodies,
-    async stop() {
-      await Promise.allSettled(servers.map((s) => s.stop(true)));
-      await consoleApps.close().catch(() => undefined);
-      await gateway.close().catch(() => undefined);
-      await quotaGuard.close().catch(() => undefined);
-      await infra.stop().catch(() => undefined);
-    },
-  };
-}
-
 beforeAll(async () => {
-  f = await createFixture();
+  f = await createAdminAuditFixture();
 });
 afterAll(async () => {
   await f?.stop();
@@ -546,7 +368,12 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
   });
 
   test("P2-2: api_keys.last_used_at transitions from null to ISO timestamp after real Gateway inference and flushApiKeyUsage", async () => {
-    const { orgId, key } = await fundedKey("p2-2-usage@example.com", "USD", "20000000000", "p2-2");
+    const { orgId, key } = await fundedKey(
+      "p2-2-usage@example.com",
+      "USD",
+      "20000000000",
+      "p2-2-usage",
+    );
     const readLastUsed = () =>
       aGet<{ items: { id: string; last_used_at: string | null }[] }>(
         `/admin/v1/api-keys?organization_id=${orgId}`,
@@ -759,11 +586,26 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
   });
 
   test("P2-7: cross-model rate cards are rejected for EXACT_RATE_CARD modifiers and EXACT_PRICE org overrides", async () => {
-    const cardId = (
-      await aGet<{ items: IdRow[] }>(
-        `/admin/v1/pricing/versions?model_id=${f.modelBId}&side=CUSTOMER&currency=USD`,
-      )
-    ).items[0]!.id;
+    const { price_version: dedicatedCard } = await aJson<{ price_version: IdRow }>(
+      "POST",
+      "/admin/v1/pricing/versions",
+      201,
+      {
+        model_id: f.modelBId,
+        operation: "*",
+        side: "CUSTOMER",
+        currency: "USD",
+        basis: "PROVIDER_USAGE",
+        is_dedicated: true,
+        rates: {
+          input_tokens: { numerator: "2000", denominator: "1" },
+          output_tokens: { numerator: "4000", denominator: "1" },
+        },
+        ceilings: {},
+        pricing_spec: {},
+      },
+    );
+    const cardId = dedicatedCard.id;
     const mod = (name: string, model: string) => ({
       name,
       layer: "COMMERCIAL",

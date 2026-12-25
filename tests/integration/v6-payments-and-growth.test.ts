@@ -172,6 +172,8 @@ function buildService() {
         secretKey: "sk_test_live",
         webhookSecret: STRIPE_WHSEC,
         apiBaseUrl: mockBaseUrl,
+        returnUrl: "https://app.example.com/billing?stripe=success",
+        cancelUrl: "https://app.example.com/billing?stripe=cancel",
         http,
       }),
       alipay: createAlipayAdapter({
@@ -237,7 +239,8 @@ beforeAll(async () => {
           return Response.json({ object: "list", data });
         }
         stripeRefundCalls += 1;
-        if (stripeRefundMode === "fail") return new Response("upstream failure", { status: 500 });
+        if (stripeRefundMode === "fail")
+          return new Response("invalid refund request", { status: 400 });
         if (stripeRefundMode === "slow_succeeded") await Bun.sleep(60);
         const st = stripeRefundMode === "pending" ? "pending" : "succeeded";
         return Response.json({ id: `re_live_${stripeRefundCalls}`, status: st });
@@ -382,7 +385,7 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     expect(await listInvoices(db, { organizationId: orgId })).toHaveLength(4);
     expect(
       (await getInvoice(db, { invoiceId: sRes.invoiceId!, organizationId: orgId })).invoice_number,
-    ).toMatch(/^INV-\d{6}-[0-9A-F]{8}$/);
+    ).toMatch(/^INV-\d{6}-[0-9A-F]{16}$/);
     const csv = await exportInvoicesCsv(db, { organizationId: orgId });
     expect(csv).toContain(`"'=CMD|"" /C calc""!A0"`);
     expect(csv).toContain("https://pay.stripe.com/e3_stripe.pdf");

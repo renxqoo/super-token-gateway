@@ -3,41 +3,45 @@ import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { authApi, orgsApi } from '@/api'
-import { Logo } from '@/assets/logo'
-import { toClientSession } from '@/api/auth'
-import { useAuthStore } from '@/stores/auth-store'
-import { useWorkspaceStore } from '@/stores/workspace-store'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { currencySelectLabel } from '@/lib/money'
-import { safeRedirect } from '@/lib/safe-redirect'
+import { Logo } from '@gateway/console-ui/chrome/logo'
+import { ThemeSwitch } from '@gateway/console-ui/chrome/theme-switch'
+import {
+  ApiForm,
+  PasswordField,
+  SelectField,
+  TextField,
+} from '@gateway/console-ui/form'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { currencySelectLabel } from '@gateway/console-ui/lib/money'
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import {
   currencyCodeSchema,
   emailSchema,
   newPasswordSchema,
   requiredText,
-} from '@/lib/validation'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+} from '@gateway/console-ui/lib/validation'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/card'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { toClientSession } from '@/api/auth'
+import { useAuthStore } from '@/stores/auth-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { StatusBadge } from '@/components/display/status-badge'
-import {
-  ApiForm,
-  PasswordField,
-  SelectField,
-  TextField,
-} from '@/components/form'
-import { ThemeSwitch } from '@/components/theme-switch'
 import { OAuthButtons } from './oauth-buttons'
 
 function AuthShell({

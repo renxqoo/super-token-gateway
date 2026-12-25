@@ -55,6 +55,7 @@ export type CreateCheckoutInput = {
   returnUrl?: string | undefined;
   cancelUrl?: string | undefined;
   notifyUrl?: string | undefined;
+  payerClientIp?: string | undefined;
   kind: PaymentOrderKind;
   fiatCurrency: FiatCurrency;
   fiatAmountCents: number;
@@ -106,9 +107,16 @@ export type VerifiedWebhookEvent =
       orderId?: string | undefined;
       externalOrderId?: string | undefined;
       externalRefundId: string;
+      refundRequestId?: string | undefined;
       fiatCents: number;
       fiatCurrency: FiatCurrency;
-      refundItems?: readonly { externalRefundId: string; fiatCents: number }[] | undefined;
+      refundItems?:
+        | readonly {
+            externalRefundId: string;
+            fiatCents: number;
+            refundRequestId?: string | undefined;
+          }[]
+        | undefined;
     }
   | {
       type: "subscription.renewed";
@@ -139,6 +147,8 @@ export type StripeAdapterConfig = {
   secretKey: string;
   webhookSecret: string;
   apiBaseUrl?: string | undefined;
+  returnUrl?: string | undefined;
+  cancelUrl?: string | undefined;
   http?: HttpClientOptions | undefined;
   toleranceSec?: number | undefined;
   nowSec?: (() => number) | undefined;
@@ -167,6 +177,7 @@ export type WechatAdapterConfig = {
   apiBaseUrl?: string | undefined;
   notifyUrl?: string | undefined;
   tradeType?: "native" | "h5" | undefined;
+  defaultPayerClientIp?: string | undefined;
   http?: HttpClientOptions | undefined;
   toleranceSec?: number | undefined;
   nowSec?: (() => number) | undefined;

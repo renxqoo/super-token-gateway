@@ -3,6 +3,21 @@ import { QueryClientContext, useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { catalogApi, opsApi } from '@/api'
 import {
+  type BrandPreset,
+  useTheme,
+} from '@gateway/console-ui/context/theme-provider'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import {
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from '@gateway/console-ui/ui/command'
+import { ScrollArea } from '@gateway/console-ui/ui/scroll-area'
+import {
   ArrowRight,
   Building2,
   ChevronRight,
@@ -13,19 +28,7 @@ import {
   Sun,
 } from 'lucide-react'
 import { useSearch } from '@/context/search-provider'
-import { type BrandPreset, useTheme } from '@/context/theme-provider'
-import { Badge } from '@/components/ui/badge'
-import {
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from '@/components/ui/command'
 import { navGroups } from './layout/data/nav-groups'
-import { ScrollArea } from './ui/scroll-area'
 
 const BRAND_COMMANDS: readonly { key: BrandPreset; label: string }[] = [
   { key: 'indigo', label: '珍珠靛紫 (Indigo)' },
@@ -43,7 +46,7 @@ function CommandMenuEntities({
   onNavigateOrg: (name: string) => void
 }) {
   const modelsQuery = useQuery({
-    queryKey: ['command-menu-models'],
+    queryKey: ['admin-models'],
     queryFn: () => catalogApi.listModels(),
     enabled: open,
     staleTime: 30_000,

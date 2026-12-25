@@ -6,6 +6,7 @@ import {
   isConversationalOperation,
   type PlaygroundOperation,
 } from '@gateway/ai/values'
+import { useRevokeObjectUrl } from '@gateway/console-ui/lib/playground-utils'
 import { toast } from 'sonner'
 import { describeError } from '@/lib/api-error'
 import { useCurrencies } from '@/hooks/use-currencies'
@@ -14,7 +15,6 @@ import { PageLayout } from '@/components/page/page-layout'
 import {
   invalidatePlaygroundQueries,
   scheduleSettledChargeHydration,
-  useRevokeObjectUrl,
 } from './playground-charge-lookup'
 import { PlaygroundCompareView } from './playground-compare-view'
 import { PlaygroundConversationView } from './playground-conversation-view'
@@ -288,6 +288,8 @@ function OrgPlayground({
       scopeLabel,
       apiKey,
       targetModel: targetA,
+      compareMode: compareMode && canStream,
+      targetModelB: targetB,
       userPrompt,
     })
     if (validationError) {

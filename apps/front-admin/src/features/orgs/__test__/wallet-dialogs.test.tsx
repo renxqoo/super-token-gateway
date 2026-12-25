@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { adminServer, testSession } from '@/test-utils/admin-server'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/money'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { type AdminOrg } from '@/api/ops'
 import { useAuthStore } from '@/stores/auth-store'
-import { resetCurrencyRegistry } from '@/lib/money'
 import { WalletAdjustDialog, WalletGrantDialog } from '../org-dialogs'
 
 vi.mock('@/api/client', async () => {
@@ -17,8 +17,9 @@ const datetimeState = {
   forceInvalidExpiry: false,
 }
 
-vi.mock('@/lib/datetime', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/datetime')>()
+vi.mock('@gateway/console-ui/lib/datetime', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@gateway/console-ui/lib/datetime')>()
   return {
     ...actual,
     localInputToIso: (value: string, original?: string | null) =>

@@ -16,59 +16,16 @@ import {
   createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
-  parseJsonField,
   requireUuid,
-  TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  CHANNEL_COLUMNS,
+  CHANNEL_KEY_COLUMNS,
+  mapChannel,
+  type RawChannelRow,
+} from "../lib/catalog-queries.ts";
 import { createSessionMiddleware, maskSecret } from "../security.ts";
-
-type RawChannelRow = Omit<ChannelView, "routing_policy" | "upstream_balance_snapshot"> & {
-  routing_policy: ChannelView["routing_policy"] | string;
-  upstream_balance_snapshot: ChannelView["upstream_balance_snapshot"] | string | null;
-};
-
-const CHANNEL_COLUMNS = `
-  id,
-  name,
-  provider_preset,
-  base_url,
-  routing_policy,
-  cost_multiplier_bps,
-  soft_budget_usd_atoms::text,
-  soft_budget_currency,
-  soft_budget_window,
-  upstream_balance_snapshot,
-  priority,
-  weight,
-  enabled,
-  auto_disabled_reason,
-  to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-`;
-
-const CHANNEL_KEY_COLUMNS = `
-  id,
-  channel_id,
-  label,
-  secret_hint,
-  weight,
-  enabled,
-  to_char(cooldown_until AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS cooldown_until,
-  consecutive_failures,
-  last_error_code,
-  to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-`;
-
-function mapChannel(row: RawChannelRow): ChannelView {
-  return {
-    ...row,
-    routing_policy: parseJsonField(row.routing_policy, {}),
-    upstream_balance_snapshot:
-      row.upstream_balance_snapshot === null || row.upstream_balance_snapshot === undefined
-        ? null
-        : parseJsonField(row.upstream_balance_snapshot, null),
-  };
-}
 
 export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
@@ -258,6 +215,10 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
 
   app.get("/admin/v1/channels/:channelId/keys", requireAdmin, async (c) => {
     const channelId = requireUuid(c.req.param("channelId"), "channelId");
+    const [ch] = await deps.db<{ id: string }[]>`
+      SELECT id FROM public.channels WHERE id = ${channelId}::uuid
+    `;
+    if (!ch) throw new GatewayError(404, "channel_not_found", "Channel not found");
     const rows = await deps.db.unsafe<ChannelKeyView[]>(
       `SELECT ${CHANNEL_KEY_COLUMNS}
        FROM public.channel_keys

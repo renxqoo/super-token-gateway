@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
-import { type AnalyticsTimeseriesPoint } from '@/api/ops'
+import { buildMonotonePath } from '@gateway/console-ui/display/svg-path'
 import {
   atomsToDecimal,
   currencySymbolFor,
   type CurrencyRegistry,
-} from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { buildMonotonePath } from '@/components/display/svg-path'
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { type AnalyticsTimeseriesPoint } from '@/api/ops'
 
 type BucketPoint = {
   label: string

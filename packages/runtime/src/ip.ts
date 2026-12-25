@@ -1,8 +1,50 @@
 import { BlockList, isIP } from "node:net";
 import { GatewayError } from "@gateway/contracts";
+
+const IPV4_MAPPED_PREFIX = 0xffffn;
+
+function parseIpv4ToBigInt(address: string): bigint {
+  let out = 0n;
+  for (const part of address.split(".")) {
+    out = (out << 8n) | BigInt(Number(part));
+  }
+  return out;
+}
+
+function parseIpv6ToBigInt(address: string): bigint {
+  let normalized = address;
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+    const v4 = parseIpv4ToBigInt(normalized.slice(lastColon + 1));
+    const hi = Number((v4 >> 16n) & 0xffffn).toString(16);
+    const lo = Number(v4 & 0xffffn).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = normalized.split("::");
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
+  const groups = [...left, ...Array<string>(Math.max(0, missing)).fill("0"), ...right];
+  let out = 0n;
+  for (const group of groups) {
+    out = (out << 16n) | BigInt(Number.parseInt(group, 16));
+  }
+  return out;
+}
+
+function formatIpv4FromBigInt(value: bigint): string {
+  const n = Number(value & 0xffffffffn);
+  return `${(n >>> 24) & 0xff}.${(n >>> 16) & 0xff}.${(n >>> 8) & 0xff}.${n & 0xff}`;
+}
+
 export function normalizeAddress(address: string): string {
   const trimmed = address.trim();
-  return trimmed.startsWith("::ffff:") && isIP(trimmed.slice(7)) === 4 ? trimmed.slice(7) : trimmed;
+  if (trimmed.includes("%") || isIP(trimmed) !== 6) return trimmed;
+  const value = parseIpv6ToBigInt(trimmed);
+  if (value >> 32n === IPV4_MAPPED_PREFIX) {
+    return formatIpv4FromBigInt(value);
+  }
+  return trimmed;
 }
 export function validateCidr(value: string): string {
   const trimmed = value.trim();
@@ -131,35 +173,6 @@ for (const [address, prefix] of [
 
 const globalV6 = new BlockList();
 globalV6.addSubnet("2000::", 3, "ipv6");
-
-function parseIpv4ToBigInt(address: string): bigint {
-  let out = 0n;
-  for (const part of address.split(".")) {
-    out = (out << 8n) | BigInt(Number(part));
-  }
-  return out;
-}
-
-function parseIpv6ToBigInt(address: string): bigint {
-  let normalized = address;
-  const lastColon = normalized.lastIndexOf(":");
-  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
-    const v4 = parseIpv4ToBigInt(normalized.slice(lastColon + 1));
-    const hi = Number((v4 >> 16n) & 0xffffn).toString(16);
-    const lo = Number(v4 & 0xffffn).toString(16);
-    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
-  }
-  const halves = normalized.split("::");
-  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
-  const right = halves[1] ? halves[1].split(":").filter(Boolean) : [];
-  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
-  const groups = [...left, ...Array<string>(Math.max(0, missing)).fill("0"), ...right];
-  let out = 0n;
-  for (const group of groups) {
-    out = (out << 16n) | BigInt(Number.parseInt(group, 16));
-  }
-  return out;
-}
 
 function parseCidrBounds(cidr: string): {
   readonly family: 4 | 6;

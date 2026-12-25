@@ -32,6 +32,7 @@ export const currencies = pgTable(
     check("currencies_code_check", sql`${t.code} ~ '^[A-Z]{3,8}$'`),
     check("currencies_decimals_check", sql`${t.decimals} BETWEEN 0 AND 9`),
     check("currencies_minor_digits_check", sql`${t.minorDigits} BETWEEN 0 AND 4`),
+    check("currencies_minor_digits_le_decimals_check", sql`${t.minorDigits} <= ${t.decimals}`),
     check("currencies_kind_check", sql`${t.kind} IN ('FIAT', 'VIRTUAL')`),
     check(
       "currencies_virtual_payment_check",

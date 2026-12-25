@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import {
+  resetCurrencyRegistry,
+  setCurrencyRegistry,
+} from '@gateway/console-ui/lib/currency-registry'
 import {
   atomsToDecimal,
   currencyDecimalsFor,
@@ -9,11 +12,12 @@ import {
   formatCurrencyAtoms,
   formatFiatCents,
   formatPerMillionRate,
+  formatRateMagnitude,
   isValidCurrencyAmount,
   parseFiatToCents,
-  resetCurrencyRegistry,
-  syncCurrencyRegistry,
-} from '../money'
+  parseRatePerMillionNumber,
+} from '@gateway/console-ui/lib/money'
+import { afterEach, describe, expect, it } from 'vitest'
 
 describe('dynamic multi-currency money formatting', () => {
   afterEach(() => {
@@ -48,7 +52,7 @@ describe('dynamic multi-currency money formatting', () => {
     expect(atomsToDecimal('1250000000', 'USD')).toBe('1.25')
     expect(atomsToDecimal('1500500000', 'POINTS')).toBe('1500.5')
 
-    syncCurrencyRegistry([
+    setCurrencyRegistry([
       {
         code: 'EUR',
         name: 'Euro',
@@ -100,12 +104,16 @@ describe('dynamic multi-currency money formatting', () => {
     )
   })
 
-  it('formats fiat cents, bps multipliers, and per-million token rates', () => {
+  it('formats fiat cents, bps multipliers, and per-million token rates including rounding and malformed rationals', () => {
     expect(formatFiatCents(2000, 'USD')).toBe('$20.00')
     expect(formatFiatCents(19999, 'CNY')).toBe('¥199.99')
     expect(parseFiatToCents('25.50')).toBe(2550)
     expect(parseFiatToCents('0')).toBeNull()
     expect(parseFiatToCents('1.234')).toBeNull()
+    expect(formatRateMagnitude(0.99999)).toBe('1.00')
+    expect(formatPerMillionRate('0.99999', 'USD')).toBe('$1.00 / 1M')
+    expect(parseRatePerMillionNumber('1/2/3')).toBeNull()
+    expect(formatPerMillionRate('1/2/3', 'USD')).toBe('—')
     expect(formatPerMillionRate('0.15', 'USD')).toBe('$0.15 / 1M')
     expect(formatPerMillionRate('0.3', 'USD')).toBe('$0.30 / 1M')
     expect(formatPerMillionRate('0.006', 'USD')).toBe('$0.006 / 1M')

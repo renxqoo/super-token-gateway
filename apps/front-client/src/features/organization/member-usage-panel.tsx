@@ -2,24 +2,24 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi } from '@/api'
-import { Download } from 'lucide-react'
-import { type OrgMemberUsageItem } from '@/api/enterprise'
-import { atomsToDecimal } from '@/lib/money'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { StatCard } from '@gateway/console-ui/display/stat-card'
+import { atomsToDecimal } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Amount } from '@/components/display/amount'
-import { StatCard } from '@/components/display/stat-card'
+} from '@gateway/console-ui/ui/select'
+import { Download } from 'lucide-react'
+import { type OrgMemberUsageItem } from '@/api/enterprise'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
-import { DataGrid } from '@/components/resource-table'
 
 function csvEscapeCell(raw: string): string {
   const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw

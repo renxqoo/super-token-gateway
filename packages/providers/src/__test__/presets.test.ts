@@ -134,6 +134,12 @@ describe("built-in declarative provider presets", () => {
     );
     expect(getProviderPreset("cohere")?.config.endpoints.rerank?.path).toBe("/v2/rerank");
     expect(getProviderPreset("perplexity")?.config.endpoints.chat?.path).toBe("/chat/completions");
+    expect(getProviderPreset("openai")?.config.endpoints.batches?.path).toBe("/v1/batches");
+    expect(getProviderPreset("openai")?.config.endpoints.files?.path).toBe("/v1/files");
+    expect(getProviderPreset("openai_compatible")?.config.endpoints.batches?.path).toBe(
+      "/v1/batches",
+    );
+    expect(getProviderPreset("openai_compatible")?.config.endpoints.files?.path).toBe("/v1/files");
   });
 
   test("resolveProvider round-trips all 28 presets through @gateway/ai prepareUpstreamRequest", async () => {

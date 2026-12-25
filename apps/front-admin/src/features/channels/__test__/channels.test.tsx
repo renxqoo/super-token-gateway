@@ -348,4 +348,102 @@ describe('Channels & Multi-Key Pool management', () => {
     await expect.element(screen.getByText(/首尾脱敏掩码/)).toBeVisible()
     expect(screen.getByText(/仅展示末 4 位掩码/).query()).toBeNull()
   })
+
+  it('symptom: concurrent channel probes clobber single testingChannelId instead of tracking in-flight IDs independently', async () => {
+    const channelAId = '11111111-1111-4111-8111-1111111111d1'
+    const channelBId = '11111111-1111-4111-8111-1111111111d2'
+    let resolveProbeA!: () => void
+    const probeAPromise = new Promise<void>((resolve) => {
+      resolveProbeA = resolve
+    })
+
+    adminServer.on('GET /providers/presets', () => ({
+      body: { items: [], total: 0 },
+    }))
+    adminServer.on('GET /channels', () => ({
+      body: {
+        items: [
+          {
+            id: channelAId,
+            name: 'Slow Probe Channel',
+            provider_preset: 'openai',
+            base_url: 'https://slow.example.com',
+            routing_policy: {},
+            cost_multiplier_bps: 10000,
+            soft_budget_usd_atoms: null,
+            soft_budget_window: null,
+            priority: 100,
+            weight: 100,
+            enabled: true,
+            auto_disabled_reason: null,
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+          {
+            id: channelBId,
+            name: 'Fast Probe Channel',
+            provider_preset: 'openai',
+            base_url: 'https://fast.example.com',
+            routing_policy: {},
+            cost_multiplier_bps: 10000,
+            soft_budget_usd_atoms: null,
+            soft_budget_window: null,
+            priority: 100,
+            weight: 100,
+            enabled: true,
+            auto_disabled_reason: null,
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on(`POST /channels/${channelAId}/test`, async () => {
+      await probeAPromise
+      return {
+        body: {
+          ok: true,
+          http_status: 200,
+          latency_ms: 420,
+          error_code: null,
+          error_message: null,
+          models_count: 3,
+          tested_at: '2026-12-22T09:00:00.000Z',
+        },
+      }
+    })
+    adminServer.on(`POST /channels/${channelBId}/test`, () => ({
+      body: {
+        ok: true,
+        http_status: 200,
+        latency_ms: 55,
+        error_code: null,
+        error_message: null,
+        models_count: 2,
+        tested_at: '2026-12-22T09:00:00.000Z',
+      },
+    }))
+
+    const { screen } = await renderApp('/channels')
+    const rowA = screen.getByRole('row', { name: /Slow Probe Channel/ })
+    const rowB = screen.getByRole('row', { name: /Fast Probe Channel/ })
+
+    await userEvent.click(rowA.getByRole('button', { name: '测活' }))
+    await expect
+      .element(rowA.getByRole('button', { name: '测试中…' }))
+      .toBeDisabled()
+
+    await userEvent.click(rowB.getByRole('button', { name: '测活' }))
+    await expect.element(rowB.getByText(/55ms/)).toBeVisible()
+    await expect
+      .element(rowB.getByRole('button', { name: '测活' }))
+      .toBeEnabled()
+    await expect
+      .element(rowA.getByRole('button', { name: '测试中…' }))
+      .toBeDisabled()
+
+    resolveProbeA()
+    await expect.element(rowA.getByText(/420ms/)).toBeVisible()
+    await expect
+      .element(rowA.getByRole('button', { name: '测活' }))
+      .toBeEnabled()
+  })
 })

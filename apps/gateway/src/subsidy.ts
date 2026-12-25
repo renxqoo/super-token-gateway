@@ -211,17 +211,19 @@ export function createSubsidyBudgetTracker(nowMs: () => number): SubsidyBudgetTr
         pendingByKey.delete(token.budgetKey);
       }
       if (!token.policy.enabled || actualSubsidyAtoms <= 0n) return 0n;
-      if (actualSubsidyAtoms > token.policy.maxSubsidyPerRequestAtoms) return 0n;
       const currentMs = atMs ?? nowMs();
       const { entries, used } = pruneAndSum(token.budgetKey, currentMs);
-      if (
-        used + sumPending(token.budgetKey) + actualSubsidyAtoms >
-        token.policy.maxSubsidyPerHourAtoms
-      ) {
-        return 0n;
-      }
-      appendSettled(token.budgetKey, entries, currentMs, actualSubsidyAtoms);
-      return actualSubsidyAtoms;
+      const hourlyHeadroom =
+        token.policy.maxSubsidyPerHourAtoms - used - sumPending(token.budgetKey);
+      if (hourlyHeadroom <= 0n) return 0n;
+      const maxAllowed =
+        token.policy.maxSubsidyPerRequestAtoms < hourlyHeadroom
+          ? token.policy.maxSubsidyPerRequestAtoms
+          : hourlyHeadroom;
+      const granted = actualSubsidyAtoms < maxAllowed ? actualSubsidyAtoms : maxAllowed;
+      if (granted <= 0n) return 0n;
+      appendSettled(token.budgetKey, entries, currentMs, granted);
+      return granted;
     },
 
     tryConsume(
@@ -231,12 +233,18 @@ export function createSubsidyBudgetTracker(nowMs: () => number): SubsidyBudgetTr
       atMs?: number,
     ): bigint {
       if (!policy.enabled || diffAtoms <= 0n) return 0n;
-      if (diffAtoms > policy.maxSubsidyPerRequestAtoms) return 0n;
       const currentMs = atMs ?? nowMs();
       const { entries, used } = pruneAndSum(budgetKey, currentMs);
-      if (used + sumPending(budgetKey) + diffAtoms > policy.maxSubsidyPerHourAtoms) return 0n;
-      appendSettled(budgetKey, entries, currentMs, diffAtoms);
-      return diffAtoms;
+      const hourlyHeadroom = policy.maxSubsidyPerHourAtoms - used - sumPending(budgetKey);
+      if (hourlyHeadroom <= 0n) return 0n;
+      const maxAllowed =
+        policy.maxSubsidyPerRequestAtoms < hourlyHeadroom
+          ? policy.maxSubsidyPerRequestAtoms
+          : hourlyHeadroom;
+      const granted = diffAtoms < maxAllowed ? diffAtoms : maxAllowed;
+      if (granted <= 0n) return 0n;
+      appendSettled(budgetKey, entries, currentMs, granted);
+      return granted;
     },
 
     clear(): void {

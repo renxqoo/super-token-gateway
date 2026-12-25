@@ -1,5 +1,8 @@
+import {
+  isWechatPayUri,
+  safeExternalHttpUrl,
+} from '@gateway/console-ui/lib/safe-url'
 import { describe, expect, it } from 'vitest'
-import { isWechatPayUri, safeExternalHttpUrl } from '../safe-url'
 
 describe('safeExternalHttpUrl', () => {
   it('permits valid http and https URLs', () => {

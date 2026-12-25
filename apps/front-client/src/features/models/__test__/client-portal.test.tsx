@@ -1,10 +1,13 @@
 import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
+import {
+  DEFAULT_CURRENCIES,
+  resetCurrencyRegistry,
+} from '@gateway/console-ui/lib/currency-registry'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
-import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -16,46 +19,17 @@ const orgId = '20000000-0000-4000-8000-000000000001'
 const modelId = '30000000-0000-4000-8000-000000000001'
 
 const portalCurrencies = [
-  {
-    code: 'CNY',
-    name: 'Chinese Yuan',
-    symbol: '¥',
-    decimals: 9,
-    minor_digits: 2,
-    kind: 'FIAT',
-    settlement_enabled: true,
-    fiat_payment_enabled: true,
+  ...DEFAULT_CURRENCIES.map((item) => ({
+    ...item,
     created_at: '2026-12-01T00:00:00.000Z',
-  },
+  })),
   {
     code: 'EUR',
     name: 'Euro',
     symbol: '€',
     decimals: 9,
     minor_digits: 2,
-    kind: 'FIAT',
-    settlement_enabled: true,
-    fiat_payment_enabled: true,
-    created_at: '2026-12-01T00:00:00.000Z',
-  },
-  {
-    code: 'POINTS',
-    name: 'Service Points',
-    symbol: 'pts',
-    decimals: 6,
-    minor_digits: 0,
-    kind: 'VIRTUAL',
-    settlement_enabled: true,
-    fiat_payment_enabled: false,
-    created_at: '2026-12-01T00:00:00.000Z',
-  },
-  {
-    code: 'USD',
-    name: 'US Dollar',
-    symbol: '$',
-    decimals: 9,
-    minor_digits: 2,
-    kind: 'FIAT',
+    kind: 'FIAT' as const,
     settlement_enabled: true,
     fiat_payment_enabled: true,
     created_at: '2026-12-01T00:00:00.000Z',
@@ -126,7 +100,7 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
-  useCurrencyStore.getState().reset()
+  resetCurrencyRegistry()
 })
 
 describe('front-client v6 core portal flows', () => {
@@ -610,7 +584,7 @@ describe('front-client v6 core portal flows', () => {
     await expect
       .element(
         lockedDialog.getByText(
-          '该组织已产生账务流水、订单或订阅记录，结算币种已锁定无法修改'
+          '该组织已产生账务流水、订单或订阅记录，结算币种已锁定，不可修改'
         )
       )
       .toBeVisible()

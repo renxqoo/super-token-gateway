@@ -46,6 +46,33 @@ export type ConversationReadableStreamInput = {
   readonly geminiStreamJsonArray?: boolean | undefined;
 };
 
+type TerminalStreamError = {
+  readonly httpStatus: number;
+  readonly errorCode: string;
+  readonly errorMessage: string;
+};
+
+function classifyMidStreamError(error: unknown): TerminalStreamError {
+  const httpStatus =
+    error instanceof BillingError
+      ? error.httpStatus
+      : error instanceof ModelError
+        ? error.code === "stream_idle_timeout"
+          ? 504
+          : error.status
+        : 502;
+  const errorCode =
+    error instanceof BillingError
+      ? error.code
+      : error instanceof UpstreamStreamError && typeof error.provider.code === "string"
+        ? error.provider.code
+        : error instanceof ModelError
+          ? error.code
+          : "upstream_stream_error";
+  const errorMessage = error instanceof Error ? error.message : "Upstream stream error";
+  return { httpStatus, errorCode, errorMessage };
+}
+
 export function createConversationReadableStream(input: ConversationReadableStreamInput): Response {
   const {
     deps,
@@ -176,16 +203,35 @@ export function createConversationReadableStream(input: ConversationReadableStre
   const onDrainAbort = () => {
     void (async () => {
       emitDrainErrorFrame();
-      await finalizeDetached();
+      await finalizeDetached({
+        httpStatus: 503,
+        errorCode: "gateway_draining",
+        errorMessage: "Gateway is shutting down",
+      });
       closeController();
     })();
   };
 
-  const finalizeDetached = (): Promise<void> => {
+  const finalizeDetached = (terminalError?: TerminalStreamError): Promise<void> => {
     if (finalizePromise) return finalizePromise;
     streamClosed = true;
     const work = (async () => {
       let settledUsage: Usage | null = null;
+      const effectiveError: TerminalStreamError | null =
+        terminalError ??
+        (!completedCleanly && abortedByClient
+          ? {
+              httpStatus: 499,
+              errorCode: "client_aborted",
+              errorMessage: "Client disconnected mid-stream",
+            }
+          : !completedCleanly && drainSignal.aborted
+            ? {
+                httpStatus: 503,
+                errorCode: "gateway_draining",
+                errorMessage: "Gateway is shutting down",
+              }
+            : null);
       try {
         readGuard.dispose();
         await reader.cancel().catch(() => undefined);
@@ -197,8 +243,6 @@ export function createConversationReadableStream(input: ConversationReadableStre
         }
         const latencyMs = performance.now() - attemptStartedAtMs;
         if (deliveredBytes || providerStream.hasTargetOutput) {
-          const partialAbortErrorCode =
-            !completedCleanly && abortedByClient ? "client_aborted" : null;
           const usage = resolveStreamUsage({
             providerStream,
             estimatedInputTokens,
@@ -213,46 +257,74 @@ export function createConversationReadableStream(input: ConversationReadableStre
             latencyMs,
             ttftMs,
             responseId: responseId.value,
-            ...(partialAbortErrorCode ? { errorCode: partialAbortErrorCode } : {}),
+            ...(effectiveError ? { errorCode: effectiveError.errorCode } : {}),
           });
           const outTokens = Number(usage.output_tokens ?? 0);
-          deps.router.recordChannelSuccess(candidate.route.channelId, ttftMs, outTokens, latencyMs);
+          if (!effectiveError || effectiveError.httpStatus < 500) {
+            deps.router.recordChannelSuccess(
+              candidate.route.channelId,
+              ttftMs,
+              outTokens,
+              latencyMs,
+            );
+          } else if (effectiveError.errorCode !== "gateway_draining") {
+            deps.router.recordChannelFailure(candidate.route.channelId);
+          }
+          const finalStatus = effectiveError ? effectiveError.httpStatus : 200;
           attempts?.push({
             channel_id: candidate.route.channelId,
             channel_key_hint: candidate.channelKey.secretHint,
             upstream_model: candidate.route.upstreamModelId,
-            status: 200,
+            status: finalStatus,
             latency_ms: Math.max(0, Math.trunc(latencyMs)),
             ttft_ms: Math.max(0, Math.trunc(ttftMs)),
             retry_kind: null,
-            error_code: partialAbortErrorCode,
+            error_code: effectiveError ? effectiveError.errorCode : null,
           });
           recordRequestLog?.({
             chargeId: settled.result.chargeId,
             channelId: candidate.route.channelId,
             modelPublicId: candidate.model.publicId,
-            httpStatus: 200,
+            httpStatus: finalStatus,
             durationMs: performance.now() - requestStartedAtMs,
             ttftMs,
-            ...(partialAbortErrorCode
-              ? { errorCode: partialAbortErrorCode, errorMessage: "Client disconnected mid-stream" }
+            ...(effectiveError
+              ? {
+                  errorCode: effectiveError.errorCode,
+                  errorMessage: effectiveError.errorMessage,
+                }
               : {}),
             responseId: responseId.value,
           });
         } else {
+          const noOutputStatus = effectiveError ? effectiveError.httpStatus : 502;
+          const noOutputCode = effectiveError ? effectiveError.errorCode : "stream_no_output";
+          const noOutputMessage = effectiveError
+            ? effectiveError.errorMessage
+            : "Stream terminated without output";
           await accounting.releaseOnFailure({
             candidate,
             latencyMs,
-            errorCode: "stream_no_output",
+            errorCode: noOutputCode,
+          });
+          attempts?.push({
+            channel_id: candidate.route.channelId,
+            channel_key_hint: candidate.channelKey.secretHint,
+            upstream_model: candidate.route.upstreamModelId,
+            status: noOutputStatus,
+            latency_ms: Math.max(0, Math.trunc(latencyMs)),
+            ttft_ms: Math.max(0, Math.trunc(ttftMs)),
+            retry_kind: null,
+            error_code: noOutputCode,
           });
           recordRequestLog?.({
             channelId: candidate.route.channelId,
             modelPublicId: candidate.model.publicId,
-            httpStatus: 502,
+            httpStatus: noOutputStatus,
             durationMs: performance.now() - requestStartedAtMs,
             ttftMs,
-            errorCode: "stream_no_output",
-            errorMessage: "Stream terminated without output",
+            errorCode: noOutputCode,
+            errorMessage: noOutputMessage,
             responseId: responseId.value,
           });
         }
@@ -349,7 +421,6 @@ export function createConversationReadableStream(input: ConversationReadableStre
               throw new ModelError(502, "stream_interrupted", "Upstream stream truncated");
             }
             providerStream.assertComplete();
-            completedCleanly = true;
             const usage = resolveStreamUsage({
               providerStream,
               estimatedInputTokens,
@@ -373,6 +444,7 @@ export function createConversationReadableStream(input: ConversationReadableStre
             } else {
               finalOut = terminalChunks;
             }
+            completedCleanly = true;
             if (streamClosed || controllerClosed || drainErrorEmitted) {
               await finalizeDetached();
               closeController();
@@ -430,34 +502,25 @@ export function createConversationReadableStream(input: ConversationReadableStre
         drainSignal.removeEventListener("abort", onDrainAbort);
         if (drainSignal.aborted && !clientSignal.aborted) {
           emitDrainErrorFrame();
-          await finalizeDetached();
+          await finalizeDetached({
+            httpStatus: 503,
+            errorCode: "gateway_draining",
+            errorMessage: "Gateway is shutting down",
+          });
           closeController();
           return;
         }
         const alreadyClosed = streamClosed || controllerClosed || drainErrorEmitted;
-        await finalizeDetached();
+        const terminalError = classifyMidStreamError(error);
+        await finalizeDetached(terminalError);
         if (!alreadyClosed && !clientSignal.aborted) {
-          const errStatus =
-            error instanceof BillingError
-              ? error.httpStatus
-              : error instanceof ModelError
-                ? error.status
-                : 502;
-          const errCode =
-            error instanceof BillingError
-              ? error.code
-              : error instanceof UpstreamStreamError && typeof error.provider.code === "string"
-                ? error.provider.code
-                : error instanceof ModelError
-                  ? error.code
-                  : "upstream_stream_error";
           try {
             controller.enqueue(
               formatProtocolSseError(
                 operation,
-                errStatus,
-                errCode,
-                error instanceof Error ? error.message : "Upstream stream error",
+                terminalError.httpStatus,
+                terminalError.errorCode,
+                terminalError.errorMessage,
                 requestId,
               ),
             );

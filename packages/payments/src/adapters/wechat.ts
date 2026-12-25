@@ -28,9 +28,11 @@ function decryptWechat(apiV3Key: string, ct: string, nonce: string, aad?: string
 export function createWechatAdapter(cfg: P.WechatAdapterConfig): P.PaymentAdapter {
   const apiBase = (cfg.apiBaseUrl ?? "https://api.mch.weixin.qq.com").replace(/\/+$/, "");
   const [tol, cooldown] = [cfg.toleranceSec ?? 300, cfg.refreshCooldownSec ?? 60];
+  const failureBackoffSec = Math.min(5, cooldown);
   const keyCache = new Map<string, string>(Object.entries(cfg.platformPublicKeys));
   let inflight: Promise<void> | null = null;
   let lastRefreshSec = -Infinity;
+  let lastFailureSec = -Infinity;
   const nowSec = () => (cfg.nowSec ? cfg.nowSec() : Math.floor(Date.now() / 1000));
 
   async function resolveKey(serial: string): Promise<string> {
@@ -38,12 +40,21 @@ export function createWechatAdapter(cfg: P.WechatAdapterConfig): P.PaymentAdapte
     if (hit) return hit;
     if (cfg.refreshPlatformKeys) {
       const now = nowSec();
-      if (!inflight && now - lastRefreshSec >= cooldown) {
-        lastRefreshSec = now;
+      if (
+        !inflight &&
+        now - lastRefreshSec >= cooldown &&
+        now - lastFailureSec >= failureBackoffSec
+      ) {
         inflight = cfg
           .refreshPlatformKeys()
           .then((f) => {
             for (const [k, v] of Object.entries(f)) keyCache.set(k, v);
+            lastRefreshSec = nowSec();
+            lastFailureSec = -Infinity;
+          })
+          .catch((error: unknown) => {
+            lastFailureSec = nowSec();
+            throw error;
           })
           .finally(() => {
             inflight = null;
@@ -75,8 +86,13 @@ export function createWechatAdapter(cfg: P.WechatAdapterConfig): P.PaymentAdapte
       { method: "POST", headers, body },
       cfg.http,
     );
-    const text = await res.text();
-    if (!res.ok) fail("WECHAT_API_ERROR", `WeChat ${path} HTTP ${res.status}`, 502);
+    const text = await H.readBoundedText(res);
+    if (!res.ok)
+      fail(
+        "WECHAT_API_ERROR",
+        `WeChat ${path} HTTP ${res.status}`,
+        H.upstreamErrorStatus(res.status),
+      );
     return H.parseJsonRecord(text, label);
   }
 
@@ -93,9 +109,10 @@ export function createWechatAdapter(cfg: P.WechatAdapterConfig): P.PaymentAdapte
         fail("UNSUPPORTED_FIAT_CURRENCY", "WeChat Pay only supports CNY");
       const [tt, notifyUrl] = [cfg.tradeType ?? "native", i.notifyUrl ?? cfg.notifyUrl];
       if (!notifyUrl) fail("MISSING_NOTIFY_URL", "WeChat Pay requires notifyUrl");
+      const payerClientIp = str(i.payerClientIp) ?? str(cfg.defaultPayerClientIp) ?? "127.0.0.1";
       const h5 =
         tt === "h5"
-          ? { scene_info: { payer_client_ip: "127.0.0.1", h5_info: { type: "Wap" } } }
+          ? { scene_info: { payer_client_ip: payerClientIp, h5_info: { type: "Wap" } } }
           : {};
       const body = {
         appid: cfg.appId,
@@ -167,14 +184,16 @@ export function createWechatAdapter(cfg: P.WechatAdapterConfig): P.PaymentAdapte
         const amt = rec(d.amount);
         if (amt?.currency !== undefined && amt.currency !== "CNY")
           fail("UNSUPPORTED_FIAT_CURRENCY", "WeChat refund currency must be CNY");
+        const outRefundNo = str(d.out_refund_no);
         return {
           type: "order.refunded",
           provider: "wechat",
           orderId: str(d.out_trade_no),
           externalOrderId: str(d.transaction_id),
-          externalRefundId: reqStr(str(d.refund_id) ?? str(d.out_refund_no), "refund_id"),
+          externalRefundId: reqStr(str(d.refund_id) ?? outRefundNo, "refund_id"),
           fiatCents: posInt(amt?.refund, "amount.refund"),
           fiatCurrency: "CNY",
+          ...(outRefundNo ? { refundRequestId: outRefundNo } : {}),
         };
       }
       return null;

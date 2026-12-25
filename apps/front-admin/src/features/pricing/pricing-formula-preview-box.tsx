@@ -1,6 +1,23 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { pricingApi } from '@/api'
+import {
+  formatCurrencyAtoms,
+  formatPerMillionRate,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
 import { type FormulaSpec, type PricingSide } from '@gateway/kernel'
 import {
   AlertTriangle,
@@ -10,23 +27,6 @@ import {
 } from 'lucide-react'
 import { type FormulaPreviewResult, type PricingOperation } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import {
-  formatCurrencyAtoms,
-  formatPerMillionRate,
-  type CurrencyRegistry,
-} from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import {
   guardrailCheckLabel,
   perTokenToPerMillionString,

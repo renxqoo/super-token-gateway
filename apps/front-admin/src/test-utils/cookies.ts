@@ -1,4 +1,4 @@
-import { removeCookie } from '@/lib/cookies'
+import { removeCookie } from '@gateway/console-ui/lib/cookies'
 
 export function clearCookies(filter?: string | RegExp): void {
   if (typeof document === 'undefined') return

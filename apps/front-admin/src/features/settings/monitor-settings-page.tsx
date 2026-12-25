@@ -1,20 +1,20 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import {
+  decimalToAtoms,
+  isValidCurrencyAmount,
+  resolveSettlementCurrency,
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import { Save, ShieldAlert } from 'lucide-react'
 import {
   type PlatformSettingsMap,
   type UpdatePlatformSettingsInput,
 } from '@/api/ops'
-import {
-  decimalToAtoms,
-  isValidCurrencyAmount,
-  resolveSettlementCurrency,
-} from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
 import {
   readAtomsSetting,
   usePlatformSettingsQuery,

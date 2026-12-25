@@ -336,6 +336,8 @@ describe("Stripe payment adapter", () => {
       fiatCurrency: "USD",
       fiatAmountCents: 1500,
       description: "Top-up $15",
+      returnUrl: "https://portal.example.com/billing?status=paid",
+      cancelUrl: "https://portal.example.com/billing?status=cancel",
     });
     expect(ck.externalId).toBe("cs_test_001");
     expect(ck.checkoutUrl).toContain("cs_test_001");
@@ -366,6 +368,8 @@ describe("Stripe payment adapter", () => {
           fiatCurrency: "USD",
           fiatAmountCents: 500,
           description: "blocked",
+          returnUrl: "https://portal.example.com/billing?status=paid",
+          cancelUrl: "https://portal.example.com/billing?status=cancel",
         }),
       "UNSAFE_UPSTREAM_URL",
       400,

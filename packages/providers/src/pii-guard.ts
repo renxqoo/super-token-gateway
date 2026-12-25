@@ -40,6 +40,9 @@ const ALL_BUILTIN_RULES: readonly PiiBuiltinRuleName[] = [
 
 const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/g;
 const PEM_END_RE = /-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----/g;
+const PEM_INLINE_CHUNK_RE = /^[ \t]+([A-Za-z0-9+/=]{16,}|[A-Za-z0-9+/]+=+)/;
+const PEM_BASE64_LINE_RE = /^([ \t]*)([A-Za-z0-9+/=]+)[ \t]*$/;
+const PEM_BASE64_DELIMITED_RE = /^([ \t]*)([A-Za-z0-9+/=]+)["'\\}\])]/;
 const SK_API_KEY_RE = /(?<![A-Za-z0-9_-])sk[-_][A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g;
 const AWS_ACCESS_KEY_RE = /(?<![A-Za-z0-9])(?:AKIA|ASIA|AIDA|AROA)[A-Z0-9]{16}(?![A-Za-z0-9])/g;
 const GH_TOKEN_RE =
@@ -104,6 +107,55 @@ function collectRegexMatches(
   }
 }
 
+function findLineBreak(text: string, from: number, limit: number): number {
+  for (let i = from; i < limit; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 0x0a || ch === 0x0d) return i;
+  }
+  return limit;
+}
+
+function skipLineBreak(text: string, at: number, limit: number): number {
+  if (at >= limit) return limit;
+  if (text.charCodeAt(at) === 0x0d && at + 1 < limit && text.charCodeAt(at + 1) === 0x0a) {
+    return at + 2;
+  }
+  return at + 1;
+}
+
+function advanceTruncatedPemEnd(text: string, headerEnd: number, searchWindowEnd: number): number {
+  let end = headerEnd;
+  let cursor = headerEnd;
+  const headerLineEnd = findLineBreak(text, cursor, searchWindowEnd);
+  while (cursor < headerLineEnd) {
+    const inlineMatch = PEM_INLINE_CHUNK_RE.exec(text.slice(cursor, headerLineEnd));
+    if (!inlineMatch) break;
+    cursor += inlineMatch[0].length;
+    end = cursor;
+  }
+  if (cursor < headerLineEnd && text.slice(cursor, headerLineEnd).trim().length > 0) {
+    return end;
+  }
+  let lineStart = skipLineBreak(text, headerLineEnd, searchWindowEnd);
+  while (lineStart < searchWindowEnd) {
+    const lineEnd = findLineBreak(text, lineStart, searchWindowEnd);
+    const line = text.slice(lineStart, lineEnd);
+    if (line.trim().length === 0) break;
+    const fullMatch = PEM_BASE64_LINE_RE.exec(line);
+    if (fullMatch) {
+      end = lineStart + fullMatch[1]!.length + fullMatch[2]!.length;
+      lineStart = skipLineBreak(text, lineEnd, searchWindowEnd);
+      continue;
+    }
+    const delimitedMatch = PEM_BASE64_DELIMITED_RE.exec(line);
+    if (delimitedMatch) {
+      end = lineStart + delimitedMatch[1]!.length + delimitedMatch[2]!.length;
+    }
+    break;
+  }
+  return end;
+}
+
 function collectPrivateKeyMatches(text: string, out: PiiFinding[]): void {
   PEM_BEGIN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -115,8 +167,10 @@ function collectPrivateKeyMatches(text: string, out: PiiFinding[]): void {
     const endMatch = PEM_END_RE.exec(text.slice(0, searchWindowEnd));
     if (endMatch) {
       end = endMatch.index + endMatch[0].length;
-      PEM_BEGIN_RE.lastIndex = end;
+    } else {
+      end = advanceTruncatedPemEnd(text, end, searchWindowEnd);
     }
+    PEM_BEGIN_RE.lastIndex = end;
     out.push({
       rule: "private_key",
       start,
@@ -161,9 +215,27 @@ function resolveNonOverlapping(raw: PiiFinding[]): PiiFinding[] {
   return merged;
 }
 
-export function scanPii(text: string, options: Omit<PiiGuardOptions, "mode"> = {}): PiiFinding[] {
+type CompiledCustomRule = {
+  readonly name: string;
+  readonly regex: RegExp;
+  readonly replacement: string;
+};
+
+function compileCustomRules(customRules?: readonly PiiCustomRule[]): readonly CompiledCustomRule[] {
+  if (!customRules || customRules.length === 0) return [];
+  return customRules.map((rule) => ({
+    name: rule.name,
+    regex: compileCustomRegex(rule),
+    replacement: rule.replacement ?? `[REDACTED_${rule.name.toUpperCase()}]`,
+  }));
+}
+
+function scanPiiWithCompiled(
+  text: string,
+  enabled: ReadonlySet<PiiBuiltinRuleName>,
+  compiledCustom: readonly CompiledCustomRule[],
+): PiiFinding[] {
   if (text.length === 0) return [];
-  const enabled = new Set<PiiBuiltinRuleName>(options.enabledRules ?? ALL_BUILTIN_RULES);
   const raw: PiiFinding[] = [];
 
   if (enabled.has("private_key")) {
@@ -203,22 +275,22 @@ export function scanPii(text: string, options: Omit<PiiGuardOptions, "mode"> = {
       isValidE164Candidate,
     );
   }
-  if (options.customRules) {
-    for (const custom of options.customRules) {
-      const regex = compileCustomRegex(custom);
-      const replacement = custom.replacement ?? `[REDACTED_${custom.name.toUpperCase()}]`;
-      collectRegexMatches(text, regex, custom.name, replacement, raw);
-    }
+  for (const custom of compiledCustom) {
+    collectRegexMatches(text, custom.regex, custom.name, custom.replacement, raw);
   }
   return resolveNonOverlapping(raw);
 }
 
-export function applyPiiGuard(text: string, options: PiiGuardOptions = {}): PiiGuardResult {
-  const mode = options.mode ?? "redact";
+function applyGuardWithCompiled(
+  text: string,
+  mode: PiiGuardMode,
+  enabled: ReadonlySet<PiiBuiltinRuleName>,
+  compiledCustom: readonly CompiledCustomRule[],
+): PiiGuardResult {
   if (mode === "off" || text.length === 0) {
     return { action: "pass", text, findings: [] };
   }
-  const findings = scanPii(text, options);
+  const findings = scanPiiWithCompiled(text, enabled, compiledCustom);
   if (findings.length === 0) {
     return { action: "pass", text, findings: [] };
   }
@@ -236,51 +308,35 @@ export function applyPiiGuard(text: string, options: PiiGuardOptions = {}): PiiG
   return { action: "redacted", text: output, findings };
 }
 
+export function scanPii(text: string, options: Omit<PiiGuardOptions, "mode"> = {}): PiiFinding[] {
+  if (text.length === 0) return [];
+  const enabled = new Set<PiiBuiltinRuleName>(options.enabledRules ?? ALL_BUILTIN_RULES);
+  const compiledCustom = compileCustomRules(options.customRules);
+  return scanPiiWithCompiled(text, enabled, compiledCustom);
+}
+
+export function applyPiiGuard(text: string, options: PiiGuardOptions = {}): PiiGuardResult {
+  const mode = options.mode ?? "redact";
+  if (mode === "off" || text.length === 0) {
+    return { action: "pass", text, findings: [] };
+  }
+  const enabled = new Set<PiiBuiltinRuleName>(options.enabledRules ?? ALL_BUILTIN_RULES);
+  const compiledCustom = compileCustomRules(options.customRules);
+  return applyGuardWithCompiled(text, mode, enabled, compiledCustom);
+}
+
 export type PiiGuard = {
   inspect(text: string): PiiGuardResult;
 };
 
 export function createPiiGuard(options: PiiGuardOptions = {}): PiiGuard {
   const mode = options.mode ?? "redact";
-  const enabledRules = options.enabledRules ? [...options.enabledRules] : undefined;
-  const compiledCustom = options.customRules?.map((rule) => ({
-    name: rule.name,
-    regex: compileCustomRegex(rule),
-    replacement: rule.replacement ?? `[REDACTED_${rule.name.toUpperCase()}]`,
-  }));
+  const enabled = new Set<PiiBuiltinRuleName>(options.enabledRules ?? ALL_BUILTIN_RULES);
+  const compiledCustom = compileCustomRules(options.customRules);
 
   return {
     inspect(text: string): PiiGuardResult {
-      if (mode === "off" || text.length === 0) {
-        return { action: "pass", text, findings: [] };
-      }
-      const findings = scanPii(text, {
-        ...(enabledRules ? { enabledRules } : {}),
-        ...(compiledCustom
-          ? {
-              customRules: compiledCustom.map((item) => ({
-                name: item.name,
-                pattern: item.regex,
-                replacement: item.replacement,
-              })),
-            }
-          : {}),
-      });
-      if (findings.length === 0) {
-        return { action: "pass", text, findings: [] };
-      }
-      if (mode === "block") {
-        return { action: "blocked", text, findings };
-      }
-      let output = "";
-      let pos = 0;
-      for (const finding of findings) {
-        output += text.slice(pos, finding.start);
-        output += finding.replacement;
-        pos = finding.end;
-      }
-      output += text.slice(pos);
-      return { action: "redacted", text: output, findings };
+      return applyGuardWithCompiled(text, mode, enabled, compiledCustom);
     },
   };
 }

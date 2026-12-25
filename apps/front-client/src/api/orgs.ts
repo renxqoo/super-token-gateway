@@ -191,15 +191,6 @@ export const orgsApi = {
     ),
   listMembers: (orgId: string) =>
     http.get<{ items: OrgMember[] }>(`/orgs/${segment(orgId)}/members`),
-  updateMemberRole: (
-    orgId: string,
-    userId: string,
-    body: { role?: OrgMemberRole; suspended?: boolean }
-  ) =>
-    http.patch<{ member: OrgMember }>(
-      `/orgs/${segment(orgId)}/members/${segment(userId)}`,
-      body
-    ),
   updateMember: (
     orgId: string,
     userId: string,

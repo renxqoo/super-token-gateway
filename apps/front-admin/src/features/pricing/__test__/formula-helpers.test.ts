@@ -145,6 +145,134 @@ describe('Formula UI recipes, variable chips, cliff converter & AI prompt helper
     ).not.toThrow()
   })
 
+  it('symptom: convertSimpleValuesToFormula emits inverted quantizer order, double-counts reasoning_tokens, and ignores cliff driver and reasoning_rate', () => {
+    const quantizedVideo = convertSimpleValuesToFormula({
+      operation: 'videos',
+      textFields: {
+        textInput: '',
+        textOutput: '',
+        textCacheRead: '',
+        textCacheWrite5m: '',
+        textCacheWrite1h: '',
+        textReasoning: '',
+        searchUnitRate: '',
+        minCharge: '',
+        maxCharge: '',
+      },
+      cliffEnabled: false,
+      cliffRows: [],
+      imageBillingMode: 'per_image',
+      imageBaseRate: '',
+      imageInputTokenRate: '',
+      imageOutputTokenRate: '',
+      imageMatrix: [],
+      mediaDim: 'video_seconds',
+      mediaBaseRate: '0.10',
+      quantizerMinUnits: '7',
+      quantizerStep: '5',
+      mediaMatrix: [],
+    })
+    expect(quantizedVideo.expr).toBe(
+      'ceil_step(max(7, video_seconds), 5) * 0.10'
+    )
+    expect(() =>
+      compileFormulaSpec(buildFormulaSpecFromForm(quantizedVideo), 'CUSTOMER')
+    ).not.toThrow()
+
+    const reasoningFlat = convertSimpleValuesToFormula({
+      operation: 'chat',
+      textFields: {
+        textInput: '2',
+        textOutput: '8',
+        textCacheRead: '',
+        textCacheWrite5m: '',
+        textCacheWrite1h: '',
+        textReasoning: '16',
+        searchUnitRate: '',
+        minCharge: '',
+        maxCharge: '',
+      },
+      cliffEnabled: false,
+      cliffRows: [],
+      imageBillingMode: 'per_image',
+      imageBaseRate: '',
+      imageInputTokenRate: '',
+      imageOutputTokenRate: '',
+      imageMatrix: [],
+      mediaDim: 'video_seconds',
+      mediaBaseRate: '',
+      quantizerMinUnits: '',
+      quantizerStep: '',
+      mediaMatrix: [],
+    })
+    expect(reasoningFlat.expr).toBe(
+      'input_tokens / 1e6 * 2 + max(0, output_tokens - reasoning_tokens) / 1e6 * 8 + reasoning_tokens / 1e6 * 16'
+    )
+    expect(() =>
+      compileFormulaSpec(buildFormulaSpecFromForm(reasoningFlat), 'CUSTOMER')
+    ).not.toThrow()
+
+    const cliffWithDriverAndReasoning = convertSimpleValuesToFormula({
+      operation: 'chat',
+      textFields: {
+        textInput: '',
+        textOutput: '',
+        textCacheRead: '',
+        textCacheWrite5m: '',
+        textCacheWrite1h: '',
+        textReasoning: '',
+        searchUnitRate: '',
+        minCharge: '',
+        maxCharge: '',
+      },
+      cliffEnabled: true,
+      cliffDriver: ['input_tokens', 'cached_input_tokens'],
+      cliffRows: [
+        {
+          id: 'c1',
+          minDriver: '0',
+          input: '1.5',
+          output: '6',
+          cacheRead: '0.3',
+          reasoning: '10',
+        },
+        {
+          id: 'c2',
+          minDriver: '128000',
+          input: '3.0',
+          output: '12',
+          cacheRead: '0.6',
+          reasoning: '20',
+        },
+      ],
+      imageBillingMode: 'per_image',
+      imageBaseRate: '',
+      imageInputTokenRate: '',
+      imageOutputTokenRate: '',
+      imageMatrix: [],
+      mediaDim: 'video_seconds',
+      mediaBaseRate: '',
+      quantizerMinUnits: '',
+      quantizerStep: '',
+      mediaMatrix: [],
+    })
+    expect(cliffWithDriverAndReasoning.expr).toContain(
+      'if((input_tokens + cached_input_tokens) >= 128000, 3.0, 1.5)'
+    )
+    expect(cliffWithDriverAndReasoning.expr).toContain(
+      'max(0, output_tokens - reasoning_tokens) / 1e6 * if((input_tokens + cached_input_tokens) >= 128000, 12, 6)'
+    )
+    expect(cliffWithDriverAndReasoning.expr).toContain(
+      'reasoning_tokens / 1e6 * if((input_tokens + cached_input_tokens) >= 128000, 20, 10)'
+    )
+    expect(() =>
+      compileFormulaSpec(
+        buildFormulaSpecFromForm(cliffWithDriverAndReasoning),
+        'CUSTOMER'
+      )
+    ).not.toThrow()
+  })
+
   it('builds AI prompt containing DSL rules, req.* prefix, and user requirement', () => {
     const prompt = buildFormulaAiPrompt({
       operation: 'images',

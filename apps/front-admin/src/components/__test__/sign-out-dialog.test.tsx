@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { adminServer, testSession } from '@/test-utils/admin-server'
+import { Toaster } from '@gateway/console-ui/ui/sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
-import { Toaster } from '@/components/ui/sonner'
 import { SignOutDialog } from '../sign-out-dialog'
 
 vi.mock('@/api/client', async () => {

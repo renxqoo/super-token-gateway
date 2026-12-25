@@ -116,6 +116,7 @@ function createSocketChannel(client: RedisClient, isClosed: () => boolean): Sock
 type PendingReserve = {
   req: B.ReserveRequest;
   n: NormalizedReserve;
+  revGen: number;
   resolve: (r: B.ReserveResult) => void;
   reject: (e: unknown) => void;
 };
@@ -193,6 +194,7 @@ export function createRedisQuotaGuard(
   const runSingleReserve = async (
     req: B.ReserveRequest,
     n: NormalizedReserve,
+    revGen: number,
   ): Promise<B.ReserveResult> => {
     const keys = [...orgK(n.orgId), epK, req.keyHash ? `${p}:key:revoked:${req.keyHash}` : ""];
     const args = [
@@ -225,7 +227,7 @@ export function createRedisQuotaGuard(
       n.keyModelTpmLimit,
     ].map(String);
     const parsed = parseReserveReply(await admitCh.runLua("RESERVE", keys, args), n);
-    escrow?.noteDirectReserveResult(req, parsed);
+    escrow?.noteDirectReserveResult(req, parsed, revGen);
     return parsed;
   };
 
@@ -235,14 +237,14 @@ export function createRedisQuotaGuard(
     pendingReserves.delete(orgId);
     if (list.length === 1) {
       const only = list[0]!;
-      runSingleReserve(only.req, only.n).then(only.resolve, only.reject);
+      runSingleReserve(only.req, only.n, only.revGen).then(only.resolve, only.reject);
       return;
     }
     for (let off = 0; off < list.length; off += RESERVE_BATCH_MAX) {
       const slice = list.slice(off, off + RESERVE_BATCH_MAX);
       if (slice.length === 1) {
         const only = slice[0]!;
-        runSingleReserve(only.req, only.n).then(only.resolve, only.reject);
+        runSingleReserve(only.req, only.n, only.revGen).then(only.resolve, only.reject);
         continue;
       }
       const keys = [...orgK(orgId), epK];
@@ -257,7 +259,7 @@ export function createRedisQuotaGuard(
           for (let i = 0; i < slice.length; i++) {
             try {
               const parsed = parseReserveReply(raw[i], slice[i]!.n);
-              escrow?.noteDirectReserveResult(slice[i]!.req, parsed);
+              escrow?.noteDirectReserveResult(slice[i]!.req, parsed, slice[i]!.revGen);
               slice[i]!.resolve(parsed);
             } catch (e) {
               slice[i]!.reject(e);
@@ -274,16 +276,18 @@ export function createRedisQuotaGuard(
   const enqueueDirectReserve = (
     req: B.ReserveRequest,
     n: NormalizedReserve,
-  ): Promise<B.ReserveResult> =>
-    new Promise<B.ReserveResult>((resolve, reject) => {
+  ): Promise<B.ReserveResult> => {
+    const revGen = escrow?.getKeyRevocationGen() ?? 0;
+    return new Promise<B.ReserveResult>((resolve, reject) => {
       let list = pendingReserves.get(n.orgId);
       if (!list) {
         list = [];
         pendingReserves.set(n.orgId, list);
         queueMicrotask(() => flushOrgReserves(n.orgId));
       }
-      list.push({ req, n, resolve, reject });
+      list.push({ req, n, revGen, resolve, reject });
     });
+  };
 
   const syncBalance = async (s: B.HydratedOrgBalance) => {
     B.assertLuaSafeAtoms(s.exactAvailAtoms, "exactAvailAtoms");
@@ -385,19 +389,9 @@ export function createRedisQuotaGuard(
     async syncSettleBatch(reqs) {
       if (!reqs.length) return [];
       const byOrg = new Map<string, { idx: number; req: B.SyncSettleRequest }[]>();
-      let firstError: unknown = null;
-      let hasError = false;
       for (let i = 0; i < reqs.length; i++) {
         const req = reqs[i]!;
-        try {
-          validateSyncSettleRequest(req);
-        } catch (e) {
-          if (!hasError) {
-            firstError = e;
-            hasError = true;
-          }
-          continue;
-        }
+        validateSyncSettleRequest(req);
         let list = byOrg.get(req.organizationId);
         if (!list) {
           list = [];
@@ -405,6 +399,8 @@ export function createRedisQuotaGuard(
         }
         list.push({ idx: i, req });
       }
+      let firstError: unknown = null;
+      let hasError = false;
       const settled = await Promise.allSettled(
         [...byOrg.entries()].map(async ([orgId, entries]) => {
           escrow?.recordCompleted(orgId, entries.length);

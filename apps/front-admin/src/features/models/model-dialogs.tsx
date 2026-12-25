@@ -2,15 +2,10 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { catalogApi } from '@/api'
 import { type Operation } from '@gateway/ai/values'
-import { Lock, Plus, X } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AdminModel } from '@/api/catalog'
-import { describeError } from '@/lib/api-error'
-import { SIMULATOR_OPERATIONS } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -18,10 +13,15 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import { Lock, Plus, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminModel } from '@/api/catalog'
+import { describeError } from '@/lib/api-error'
+import { SIMULATOR_OPERATIONS } from '@/lib/pricing'
 import { ProviderBadge } from '@/components/display/provider-badge'
 
 export { RouteFormDialog } from './route-form-dialog'

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { grantCredit } from "@gateway/billing";
+import { grantCreditInTx, type HydratedOrgBalance, type QuotaGuard } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { fastUuidV7, type EnterpriseOnboardingMode, type OrganizationKind } from "@gateway/db";
 import {
@@ -137,7 +137,11 @@ async function resolveDefaultMinBalanceAtoms(
     !Object.hasOwn(decimalsMutable, defaultSettlementCurrency) ||
     !Object.hasOwn(decimalsMutable, settlementCurrency)
   ) {
-    return "0";
+    throw new GatewayError(
+      400,
+      "fx_rate_unavailable",
+      `Currency metadata unavailable to convert default_min_balance_atoms from ${defaultSettlementCurrency} to ${settlementCurrency}`,
+    );
   }
   const decimalsMap: CurrencyDecimalsMap = decimalsMutable;
 
@@ -157,7 +161,14 @@ async function resolveDefaultMinBalanceAtoms(
     decimalsMap,
     rounding: "floor",
   });
-  return converted !== null ? converted.toString() : "0";
+  if (converted === null) {
+    throw new GatewayError(
+      400,
+      "fx_rate_unavailable",
+      `No active FX rate available to convert default_min_balance_atoms from ${defaultSettlementCurrency} to ${settlementCurrency}`,
+    );
+  }
+  return converted.toString();
 }
 
 export async function readSignupBonusAtoms(
@@ -275,14 +286,14 @@ export async function createOrgWithWalletInTx(
   return { id, slug, referralCode };
 }
 
-export async function maybeApplySignupBonus(
-  deps: ConsoleDeps,
+export async function maybeApplySignupBonusInTx(
+  tx: SQL,
   organizationId: string,
   currency: SettlementCurrency,
-): Promise<void> {
-  const bonus = await readSignupBonusAtoms(deps.db, currency);
-  if (bonus <= 0n) return;
-  await grantCredit(deps.db, deps.quotaGuard, {
+): Promise<HydratedOrgBalance | null> {
+  const bonus = await readSignupBonusAtoms(tx, currency);
+  if (bonus <= 0n) return null;
+  const granted = await grantCreditInTx(tx, {
     organizationId,
     source: "SIGNUP_BONUS",
     amountAtoms: bonus,
@@ -290,4 +301,35 @@ export async function maybeApplySignupBonus(
     referenceType: "signup_bonus",
     referenceId: organizationId,
   });
+  return granted.syncSnapshot;
+}
+
+export async function syncSignupBonusBalanceBestEffort(
+  quotaGuard: QuotaGuard,
+  snapshot: HydratedOrgBalance | null,
+): Promise<void> {
+  if (!snapshot) return;
+  try {
+    await quotaGuard.syncBalance(snapshot);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        service: "console-api",
+        event: "signup_bonus_sync_failed",
+        organization_id: snapshot.organizationId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}
+
+export async function maybeApplySignupBonus(
+  deps: ConsoleDeps,
+  organizationId: string,
+  currency: SettlementCurrency,
+): Promise<void> {
+  const snapshot = await deps.db.begin("isolation level read committed", (tx) =>
+    maybeApplySignupBonusInTx(tx, organizationId, currency),
+  );
+  await syncSignupBonusBalanceBestEffort(deps.quotaGuard, snapshot);
 }

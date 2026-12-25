@@ -1,5 +1,8 @@
+import {
+  formatCurrencyAtoms,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
 import { type AdminOrg, type AdminOrgBudgetSummary } from '@/api/ops'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
 
 export function parseAtomsBigInt(value: string | null | undefined): bigint {
   if (!value) return 0n
@@ -106,4 +109,13 @@ export function computeAllocationUsage(input: {
     overspentAtoms: overspent.toString(),
     isOverspent: overspent > 0n,
   }
+}
+
+export function resolveCurrencyPrefix(
+  currency: string,
+  currencies: readonly { code: string; symbol: string }[]
+): string | null {
+  const symbol = currencies.find((c) => c.code === currency)?.symbol
+  if (!symbol || symbol.length > 2 || /^[A-Za-z]+$/.test(symbol)) return null
+  return symbol
 }

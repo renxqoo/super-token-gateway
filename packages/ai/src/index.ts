@@ -11,6 +11,7 @@ export { createProviderStream, type ProviderStream } from "./provider/stream.ts"
 export { prepareUpstreamRequest } from "./plan.ts";
 export { isCompatibleBinaryResponse } from "./provider/binary-response.ts";
 export { evaluateErrorRules, UpstreamStreamError } from "./provider/declarative.ts";
+export { joinBase } from "./provider/endpoint-url.ts";
 export {
   assertSafeEndpointTemplate,
   assertSafeFieldPath,

@@ -1,5 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
-import { UpstreamPreDispatchError, hasControlChar } from "@gateway/contracts";
+import {
+  GatewayError,
+  UpstreamPreDispatchError,
+  hasControlChar,
+  readBounded,
+} from "@gateway/contracts";
 import type { FiatCurrency } from "@gateway/db";
 import { isCurrencyCode } from "@gateway/kernel";
 import { safeFetch } from "@gateway/runtime";
@@ -38,12 +43,18 @@ export function buildSignedUrl(base: string, params: Readonly<Record<string, str
   return url.toString();
 }
 
-export function parseFiatDecimalToCents(raw: string): number {
+export function parseNonNegativeFiatDecimalToCents(raw: string): number {
   const m = DECIMAL_RE.exec(raw);
   if (!m) failPayment("INVALID_AMOUNT", `Invalid fiat decimal: ${raw}`);
   const cents = Number(m[1]!) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
-  if (!Number.isSafeInteger(cents) || cents <= 0)
-    failPayment("INVALID_AMOUNT", `Fiat amount must be positive: ${raw}`);
+  if (!Number.isSafeInteger(cents) || cents < 0)
+    failPayment("INVALID_AMOUNT", `Invalid fiat decimal: ${raw}`);
+  return cents;
+}
+
+export function parseFiatDecimalToCents(raw: string): number {
+  const cents = parseNonNegativeFiatDecimalToCents(raw);
+  if (cents <= 0) failPayment("INVALID_AMOUNT", `Fiat amount must be positive: ${raw}`);
   return cents;
 }
 
@@ -107,6 +118,29 @@ export function requirePosInt(v: unknown, f: string): number {
 }
 export const parseUrlEncodedBody = (rawBody: Uint8Array): Record<string, string> =>
   Object.fromEntries(new URLSearchParams(new TextDecoder().decode(rawBody)).entries());
+
+export function upstreamErrorStatus(httpStatus: number): number {
+  return httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 409
+    ? httpStatus
+    : 502;
+}
+
+export async function readBoundedText(response: Response, maxBytes = 1024 * 1024): Promise<string> {
+  try {
+    const bytes = await readBounded(response.body, maxBytes);
+    return new TextDecoder().decode(bytes);
+  } catch (error) {
+    if (error instanceof GatewayError && error.code === "body_too_large") {
+      failPayment(
+        "UPSTREAM_RESPONSE_TOO_LARGE",
+        `Payment provider response exceeds ${maxBytes} bytes`,
+        502,
+        error,
+      );
+    }
+    failPayment("UPSTREAM_REQUEST_FAILED", "Failed to read payment provider response", 502, error);
+  }
+}
 
 export async function paymentFetch(url: URL, init: RequestInit, opts?: HttpClientOptions) {
   const merged = init.signal

@@ -16,10 +16,12 @@ import {
   parseJsonField,
   parseQuery,
   requireUuid,
+  sliceCursorPage,
   TS_ISO_FMT,
   TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
+import { applyConsoleUpstreamAuth } from "../lib/upstream-auth.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
@@ -85,7 +87,12 @@ function mapClientAsyncTask(row: RawClientAsyncTaskRow) {
 
 async function sendBestEffortConsoleUpstreamCancel(
   deps: ConsoleDeps,
-  target: { channelId: string; channelKeyId: string; upstreamTaskId: string },
+  target: {
+    channelId: string;
+    channelKeyId: string;
+    upstreamTaskId: string;
+    operation: "videos" | "batches";
+  },
 ): Promise<void> {
   const [chan] = await deps.db<
     {
@@ -122,23 +129,24 @@ async function sendBestEffortConsoleUpstreamCancel(
     resolved.baseUrl,
     resolved.provider.config,
     target.upstreamTaskId,
+    target.operation,
   );
   if (url.origin !== new URL(resolved.baseUrl).origin) return;
-  const headers: Record<string, string> = {
+  const headers = new Headers({
     accept: "application/json",
     ...resolved.provider.config.extra_headers,
-  };
-  const auth = resolved.provider.config.auth;
-  if (auth.scheme === "bearer" && secret) {
-    headers.authorization = `Bearer ${secret}`;
-  } else if (auth.scheme === "header" && secret) {
-    headers[auth.header_name] = `${auth.prefix ?? ""}${secret}`;
-  } else if (auth.scheme === "query" && secret) {
-    url.searchParams.set(auth.param_name, secret);
-  } else if (auth.scheme === "azure_key" && secret && !secret.startsWith("{")) {
-    headers["api-key"] = secret;
-    if (auth.default_api_version) url.searchParams.set("api-version", auth.default_api_version);
-  } else if (auth.scheme !== "none") {
+  });
+  try {
+    await applyConsoleUpstreamAuth({
+      url,
+      headers,
+      method: "POST",
+      auth: resolved.provider.config.auth,
+      secret,
+      vertexTokens: deps.vertexTokens,
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
     return;
   }
   try {
@@ -206,17 +214,16 @@ export function registerClientAsyncTaskRoutes(app: Hono<ConsoleEnv>, deps: Conso
       LIMIT ${query.limit + 1}
     `;
 
-    const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit);
-    const items = sliced.map(mapClientAsyncTask);
-    const lastRaw = sliced.at(-1);
-    return c.json({
-      items,
-      next_cursor:
-        hasMore && lastRaw
-          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
-          : null,
-    });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (lastRaw) => ({
+        before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at,
+        before_id: lastRaw.id,
+      }),
+      mapClientAsyncTask,
+    );
+    return c.json({ items: page.items, next_cursor: page.nextCursor });
   });
 
   app.post("/api/v1/orgs/:orgId/async-tasks/:taskId/cancel", requireClient, async (c) => {
@@ -316,6 +323,7 @@ export function registerClientAsyncTaskRoutes(app: Hono<ConsoleEnv>, deps: Conso
                 channelId: existing.channel_id,
                 channelKeyId: existing.channel_key_id,
                 upstreamTaskId: existing.upstream_task_id,
+                operation: updated.operation,
               }
             : null,
       };

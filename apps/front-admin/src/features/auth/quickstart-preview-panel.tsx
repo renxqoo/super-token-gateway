@@ -1,8 +1,8 @@
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Button } from '@gateway/console-ui/ui/button'
 import { CheckCircle2, Copy, KeyRound, Terminal } from 'lucide-react'
 import { type QuickstartBootstrapResult } from '@/api/quickstart'
-import { cn } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
-import { CopyableText } from '@/components/display/copyable-text'
 
 type QuickstartPreviewPanelProps = {
   result: QuickstartBootstrapResult | null

@@ -5,9 +5,31 @@ import {
   type OrgInvitationView,
 } from "@gateway/contracts";
 import type { Hono } from "hono";
+import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { getClientIp, parseJsonField, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  getClientIp,
+  parseJsonField,
+  parseQuery,
+  requireUuid,
+  sliceCursorPage,
+  TS_ISO_FMT,
+  TS_ISO_US_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
+import { supersedePendingOrgInviteMailJobsInTx } from "./client-org-invitations.ts";
+
+const redeemCodeClaimsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(200).default(100),
+    before_claimed_at: z.iso.datetime({ offset: true }).optional(),
+    before_organization_id: z.uuid().optional(),
+  })
+  .strict()
+  .refine((q) => (q.before_claimed_at === undefined) === (q.before_organization_id === undefined), {
+    message: "before_claimed_at and before_organization_id must be provided together",
+  });
 
 type ArchivedUsageMonthRow = {
   month_start: string;
@@ -34,6 +56,7 @@ type RedeemCodeClaimRow = {
   grant_atoms: string;
   remaining_atoms: string;
   claimed_at: string;
+  cursor_claimed_at?: string | undefined;
 };
 
 type AdminOrgInvitationRow = OrgInvitationView & {
@@ -72,6 +95,7 @@ export function registerAdminEnterpriseOpsRoutes(app: Hono<ConsoleEnv>, deps: Co
 
   app.get("/admin/v1/redeem-codes/:codeId/claims", requireAdmin, async (c) => {
     const codeId = requireUuid(c.req.param("codeId"), "codeId");
+    const query = parseQuery(c, redeemCodeClaimsQuerySchema);
     const [codeRow] = await deps.db<{ id: string }[]>`
       SELECT id FROM public.redeem_codes WHERE id = ${codeId}::uuid
     `;
@@ -88,14 +112,29 @@ export function registerAdminEnterpriseOpsRoutes(app: Hono<ConsoleEnv>, deps: Co
         wg.currency,
         wg.initial_atoms::text AS grant_atoms,
         wg.remaining_atoms::text,
-        to_char(rc.claimed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS claimed_at
+        to_char(rc.claimed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS claimed_at,
+        to_char(rc.claimed_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_claimed_at
       FROM public.redeem_code_claims rc
       JOIN public.organizations o ON o.id = rc.organization_id
       JOIN public.wallet_grants wg ON wg.id = rc.wallet_grant_id
       WHERE rc.code_id = ${codeId}::uuid
-      ORDER BY rc.claimed_at DESC, rc.organization_id ASC
+        AND (
+          ${query.before_claimed_at ?? null}::timestamptz IS NULL
+          OR (rc.claimed_at, rc.organization_id) < (${query.before_claimed_at ?? null}::timestamptz, ${query.before_organization_id ?? null}::uuid)
+        )
+      ORDER BY rc.claimed_at DESC, rc.organization_id DESC
+      LIMIT ${query.limit + 1}
     `;
-    return c.json({ items: rows });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (last) => ({
+        before_claimed_at: last.cursor_claimed_at ?? last.claimed_at,
+        before_organization_id: last.organization_id,
+      }),
+      ({ cursor_claimed_at: _cursor, ...item }) => item,
+    );
+    return c.json({ items: page.items, next_cursor: page.nextCursor });
   });
 
   app.get("/admin/v1/orgs/:orgId/invitations", requireAdmin, async (c) => {
@@ -152,6 +191,7 @@ export function registerAdminEnterpriseOpsRoutes(app: Hono<ConsoleEnv>, deps: Co
         DELETE FROM public.org_invitations
         WHERE id = ${invitationId}::uuid AND organization_id = ${orgId}::uuid
       `;
+      await supersedePendingOrgInviteMailJobsInTx(tx, invitationId);
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,

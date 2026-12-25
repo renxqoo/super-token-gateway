@@ -5,6 +5,8 @@ import {
   type SimulatePricingResponse,
 } from "@gateway/contracts";
 import {
+  applyCostMultiplierBps,
+  compileFormulaSpec,
   compileSnapshot,
   convertAtomsWithFx,
   currencyDecimals as resolveCurrencyDecimals,
@@ -12,6 +14,7 @@ import {
   evaluateCompiledSnapshotInternal,
   evaluateMargin,
   findActiveFx,
+  normalizeUsageForSnapshot,
   quoteCompiledSnapshotReservation,
   reduceRational,
   resolveNativeSupplierCurrency,
@@ -29,56 +32,23 @@ import {
 import type { SQL } from "bun";
 import { loadCompiledConsolePricing } from "./pricing-compiler.ts";
 
-function normalizeUsageForSnapshot(compiled: CompiledSnapshot, usage: Usage): Usage {
-  const { card } = compiled;
-  const hasSplitCacheWrites =
-    card.activeDimensions.includes("cache_write_5m_tokens") ||
-    card.activeDimensions.includes("cache_write_1h_tokens");
-  const hasAggregateCacheWrite = card.activeDimensions.includes("cache_write_tokens");
-  const hasReasoningRate =
-    card.reasoningRate !== null ||
-    (card.cliff?.tiers.some((tier) => tier.reasoningRate !== null) ?? false);
+export type SimulatedSupplierResult = SimulatePricingResponse["customer"] & {
+  readonly cost_multiplier_bps?: number | undefined;
+};
 
-  let normalized = usage;
-  if (
-    hasSplitCacheWrites &&
-    !hasAggregateCacheWrite &&
-    normalized.cache_write_tokens !== undefined &&
-    normalized.cache_write_5m_tokens === undefined &&
-    normalized.cache_write_1h_tokens === undefined
-  ) {
-    normalized = {
-      ...normalized,
-      cache_write_5m_tokens: normalized.cache_write_tokens,
-      cache_write_1h_tokens: "0",
-    };
-  } else if (
-    !hasSplitCacheWrites &&
-    hasAggregateCacheWrite &&
-    normalized.cache_write_tokens === undefined &&
-    (normalized.cache_write_5m_tokens !== undefined ||
-      normalized.cache_write_1h_tokens !== undefined)
-  ) {
-    const total =
-      BigInt(normalized.cache_write_5m_tokens ?? "0") +
-      BigInt(normalized.cache_write_1h_tokens ?? "0");
-    normalized = { ...normalized, cache_write_tokens: total.toString() };
-  }
-  if (
-    hasReasoningRate &&
-    normalized.output_tokens !== undefined &&
-    normalized.reasoning_tokens === undefined
-  ) {
-    normalized = { ...normalized, reasoning_tokens: "0" };
-  }
-  return normalized;
-}
+export type SimulatedMarginResult = NonNullable<SimulatePricingResponse["margin"]> & {
+  readonly supplier_cost_in_customer_currency_atoms: string | null;
+  readonly supplier_fx_applied: boolean;
+  readonly supplier_fx_rate: { readonly numerator: string; readonly denominator: string } | null;
+};
 
-function applyCostMultiplierBps(atoms: bigint, costMultiplierBps: number): bigint {
-  if (atoms <= 0n || costMultiplierBps === 10_000) return atoms;
-  if (costMultiplierBps <= 0) return 0n;
-  return (atoms * BigInt(costMultiplierBps) + 9_999n) / 10_000n;
-}
+export type ConsoleSimulatePricingResponse = Omit<
+  SimulatePricingResponse,
+  "supplier" | "margin"
+> & {
+  readonly supplier: SimulatedSupplierResult | null;
+  readonly margin: SimulatedMarginResult | null;
+};
 
 function computeSupplierUsdAtoms(input: {
   readonly plan: CompiledRatingPlan;
@@ -111,7 +81,7 @@ function buildSimulatedSideResult(input: {
   readonly costMultiplierBps?: number | undefined;
   readonly reservationMeasurement?: SnapshotReservationMeasurement | undefined;
   readonly reservationOutputBound?: number | "zero" | undefined;
-}): SimulatePricingResponse["customer"] {
+}): SimulatedSupplierResult {
   const normalizedUsage = normalizeUsageForSnapshot(input.compiled, input.usage);
   const breakdown = evaluateCompiledSnapshotInternal(input.compiled, normalizedUsage, {
     inputCharacters: input.inputCharacters,
@@ -123,10 +93,14 @@ function buildSimulatedSideResult(input: {
     collectBreakdown: true,
     requireRatedDimensions: false,
   });
-  const totalAtoms =
-    input.costMultiplierBps !== undefined && input.costMultiplierBps !== 10_000
-      ? applyCostMultiplierBps(breakdown.total_atoms, input.costMultiplierBps)
-      : breakdown.total_atoms;
+
+  const hasBpsScale = input.costMultiplierBps !== undefined && input.costMultiplierBps !== 10_000;
+  const rawAtoms = hasBpsScale
+    ? applyCostMultiplierBps(breakdown.raw_atoms, input.costMultiplierBps!)
+    : breakdown.raw_atoms;
+  const totalAtoms = hasBpsScale
+    ? applyCostMultiplierBps(breakdown.total_atoms, input.costMultiplierBps!)
+    : breakdown.total_atoms;
 
   let reservationAtoms: string | undefined;
   if (input.reservationMeasurement !== undefined && input.reservationOutputBound !== undefined) {
@@ -144,16 +118,18 @@ function buildSimulatedSideResult(input: {
   const snap = input.compiled.snapshot;
   const combinedNum = BigInt(snap.combined_multiplier.numerator);
   const combinedDen = BigInt(snap.combined_multiplier.denominator);
-  const hasBpsScale = input.costMultiplierBps !== undefined && input.costMultiplierBps !== 10_000;
   const effectiveNum = hasBpsScale
     ? combinedNum * BigInt(Math.max(0, input.costMultiplierBps!))
     : combinedNum;
   const effectiveDen = hasBpsScale ? combinedDen * 10_000n : combinedDen;
+  const reducedEffective = hasBpsScale
+    ? reduceRational(effectiveNum, effectiveDen)
+    : { numerator: combinedNum, denominator: combinedDen };
   const scaledComponents = breakdown.components.map((comp) => {
-    if (effectiveNum === effectiveDen) return comp;
+    if (reducedEffective.numerator === reducedEffective.denominator) return comp;
     const scaled = reduceRational(
-      BigInt(comp.numerator) * effectiveNum,
-      BigInt(comp.denominator) * effectiveDen,
+      BigInt(comp.numerator) * reducedEffective.numerator,
+      BigInt(comp.denominator) * reducedEffective.denominator,
     );
     return {
       ...comp,
@@ -170,7 +146,10 @@ function buildSimulatedSideResult(input: {
     fx_version_id: snap.fx_version_id,
     fx_rate: snap.fx_rate,
     atom_fx_rate: snap.atom_fx_rate ?? null,
-    combined_multiplier: snap.combined_multiplier,
+    combined_multiplier: {
+      numerator: reducedEffective.numerator.toString(),
+      denominator: reducedEffective.denominator.toString(),
+    },
     applied_modifiers: snap.applied_modifiers.map((mod) => ({
       id: mod.id,
       ...(input.modifierNamesById.has(mod.id) ? { name: input.modifierNamesById.get(mod.id) } : {}),
@@ -181,22 +160,13 @@ function buildSimulatedSideResult(input: {
       ...(mod.rate_card_id ? { rate_card_id: mod.rate_card_id } : {}),
     })),
     components: scaledComponents,
-    raw_atoms: breakdown.raw_atoms.toString(),
+    raw_atoms: rawAtoms.toString(),
     clamped_by: breakdown.clamped_by,
     total_atoms: totalAtoms.toString(),
     ...(reservationAtoms !== undefined ? { reservation_atoms: reservationAtoms } : {}),
+    ...(hasBpsScale ? { cost_multiplier_bps: input.costMultiplierBps } : {}),
   };
 }
-
-export type SimulatedMarginResult = NonNullable<SimulatePricingResponse["margin"]> & {
-  readonly supplier_cost_in_customer_currency_atoms: string | null;
-  readonly supplier_fx_applied: boolean;
-  readonly supplier_fx_rate: { readonly numerator: string; readonly denominator: string } | null;
-};
-
-export type ConsoleSimulatePricingResponse = Omit<SimulatePricingResponse, "margin"> & {
-  readonly margin: SimulatedMarginResult | null;
-};
 
 export function computeHalfUpMarginBps(
   grossMarginAtoms: bigint,
@@ -217,7 +187,8 @@ export async function simulatePricing(
   input: SimulatePricingInput,
 ): Promise<ConsoleSimulatePricingResponse> {
   const ratedAtIso = input.rated_at ?? new Date().toISOString();
-  const ratedAtMs = Date.parse(ratedAtIso);
+  const parsedRatedAtMs = Date.parse(ratedAtIso);
+  const ratedAtMs = Number.isFinite(parsedRatedAtMs) ? parsedRatedAtMs : Date.now();
 
   const [compiled, [orgRow], routeChannelRow] = await Promise.all([
     loadCompiledConsolePricing(db, ratedAtIso),
@@ -341,6 +312,7 @@ export async function simulatePricing(
     input.model,
     input.operation,
     effectiveChannelId,
+    ratedAtMs,
   );
   try {
     const supplierSnap = resolvePricingSnapshot(compiled.pricingPlan, {
@@ -369,7 +341,7 @@ export async function simulatePricing(
     }
   }
 
-  let supplierResult: SimulatePricingResponse["supplier"] = null;
+  let supplierResult: SimulatedSupplierResult | null = null;
   let marginResult: SimulatedMarginResult | null = null;
   if (supplierCompiled) {
     supplierResult = buildSimulatedSideResult({
@@ -472,7 +444,20 @@ export async function simulatePricing(
   };
 }
 
-function inferProbeOperation(card: RateCard): Operation {
+export function inferProbeOperationFromDimensions(
+  operation: Operation | "*" | undefined,
+  dimensions: Iterable<string>,
+): Operation {
+  if (operation && operation !== "*") return operation;
+  const dims = new Set<string>(dimensions);
+  if (dims.has("images")) return "images";
+  if (dims.has("video_seconds") || dims.has("video_ms")) return "videos";
+  if (dims.has("characters") || dims.has("audio_seconds") || dims.has("audio_ms")) return "speech";
+  if (dims.has("search_units")) return "rerank";
+  return "chat";
+}
+
+export function inferProbeOperation(card: RateCard): Operation {
   if (card.operation && card.operation !== "*") return card.operation;
   const dims = new Set<string>(Object.keys(card.rates));
   if (card.matrix) {
@@ -480,11 +465,16 @@ function inferProbeOperation(card: RateCard): Operation {
       for (const dim of Object.keys(entry.rates)) dims.add(dim);
     }
   }
-  if (dims.has("images")) return "images";
-  if (dims.has("video_seconds") || dims.has("video_ms")) return "videos";
-  if (dims.has("characters") || dims.has("audio_seconds") || dims.has("audio_ms")) return "speech";
-  if (dims.has("search_units")) return "rerank";
-  return "chat";
+  if (card.formula) {
+    try {
+      for (const dim of compileFormulaSpec(card.formula, card.side).expr.referencedDimensions) {
+        dims.add(dim);
+      }
+    } catch {
+      void 0;
+    }
+  }
+  return inferProbeOperationFromDimensions(card.operation ?? "*", dims);
 }
 
 function buildMarginProbeUsage(
@@ -560,7 +550,8 @@ export async function evaluateCandidateCustomerMargin(
   },
 ): Promise<{ evaluation: MarginEvaluation; supplierUsdAtoms: bigint | null } | null> {
   const compiled = await loadCompiledConsolePricing(db, input.effectiveFromIso);
-  const ratedAtMs = Date.parse(input.effectiveFromIso);
+  const parsedRatedAtMs = Date.parse(input.effectiveFromIso);
+  const ratedAtMs = Number.isFinite(parsedRatedAtMs) ? parsedRatedAtMs : Date.now();
   const testOp = inferProbeOperation(input.candidateCard);
   const sampleAttrs = input.candidateCard.matrix?.[0]?.match;
 
@@ -568,6 +559,8 @@ export async function evaluateCandidateCustomerMargin(
     compiled.pricingPlan,
     input.modelPublicId,
     testOp,
+    undefined,
+    ratedAtMs,
   );
   let supplierCompiled: CompiledSnapshot;
   try {

@@ -125,3 +125,18 @@ export function formatMailJobError(error: string | null): string | null {
   }
   return error
 }
+
+export function categoryChipClass(category: MailJobBusinessCategory): string {
+  switch (category) {
+    case 'ACCOUNT_ACTIVATION':
+      return 'border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-on-soft)]'
+    case 'PASSWORD_RESET':
+      return 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
+    case 'ORG_INVITE':
+      return 'border-[var(--status-info-border)] bg-[var(--status-info-bg)] text-[var(--status-info)]'
+    case 'EMAIL_VERIFY':
+      return 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]'
+    case 'ALERT':
+      return 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)]'
+  }
+}

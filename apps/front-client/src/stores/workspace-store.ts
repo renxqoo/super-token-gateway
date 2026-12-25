@@ -4,7 +4,10 @@ const storageKey = 'stg-client-workspace-v6'
 
 type WorkspaceState = {
   orgId: string | null
+  pendingOrgId: string | null
   setOrg: (orgId: string | null) => void
+  syncFallbackOrg: (orgId: string) => void
+  clearPendingOrg: () => void
   reset: () => void
 }
 
@@ -32,12 +35,20 @@ function writeOrgId(orgId: string | null) {
 
 export const useWorkspaceStore = create<WorkspaceState>()((set) => ({
   orgId: readOrgId(),
+  pendingOrgId: null,
   setOrg: (orgId) => {
     writeOrgId(orgId)
-    set({ orgId })
+    set({ orgId, pendingOrgId: orgId })
+  },
+  syncFallbackOrg: (orgId) => {
+    writeOrgId(orgId)
+    set({ orgId, pendingOrgId: null })
+  },
+  clearPendingOrg: () => {
+    set({ pendingOrgId: null })
   },
   reset: () => {
     writeOrgId(null)
-    set({ orgId: null })
+    set({ orgId: null, pendingOrgId: null })
   },
 }))

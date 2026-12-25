@@ -126,11 +126,35 @@ describe("R4 Backend Security & Financial Integrity Integration Regressions (C1-
       cancelUrl: "https://app.example.com/cancel",
     });
     orderRef.id = created.order.id;
-    await f.db`
-      UPDATE public.payment_orders
-      SET credit_currency = 'CNY'
-      WHERE id = ${created.order.id}::uuid
-    `;
+    let updateTrigCode = "";
+    try {
+      await f.db`
+        UPDATE public.payment_orders
+        SET credit_currency = 'CNY'
+        WHERE id = ${created.order.id}::uuid
+      `;
+    } catch (err) {
+      updateTrigCode =
+        (err as { errno?: string; code?: string }).errno ??
+        (err as { code?: string }).code ??
+        String(err);
+    }
+    expect(updateTrigCode).toBe("23514");
+
+    await f.db.unsafe(
+      "ALTER TABLE public.payment_orders DISABLE TRIGGER payment_orders_enforce_credit_currency",
+    );
+    try {
+      await f.db`
+        UPDATE public.payment_orders
+        SET credit_currency = 'CNY'
+        WHERE id = ${created.order.id}::uuid
+      `;
+    } finally {
+      await f.db.unsafe(
+        "ALTER TABLE public.payment_orders ENABLE TRIGGER payment_orders_enforce_credit_currency",
+      );
+    }
 
     let webhookErr: unknown = null;
     try {

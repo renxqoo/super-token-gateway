@@ -6,8 +6,6 @@ import { loadConsoleConfig } from "../config.ts";
 import { buildAuditChanges } from "../http.ts";
 import { loadCompiledConsolePricing } from "../pricing-compiler.ts";
 import { simulatePricing } from "../pricing-simulator.ts";
-import { queryChannelHealthTimeseries } from "../routes/admin-channel-health-metrics.ts";
-import { queryChannelHealthSummary } from "../routes/admin-channel-health-sla.ts";
 import { buildMarketplaceDisplayRates } from "../routes/client-marketplace.ts";
 import { queryOrgMemberUsage } from "../routes/org-member-usage.ts";
 import { hashApiKey, isPublicClientRoute, PUBLIC_CLIENT_ROUTES } from "../security.ts";
@@ -280,9 +278,51 @@ describe("v6 deep-review consistency, pricing, security, and pagination regressi
     const db = createMockSql((q, vals) => {
       const auth = commonAuthRows(q, vals, orgAllowedCidrs);
       if (auth) return auth;
-      if (q.includes("AS wallet_available_atoms")) {
+      if (q.includes("FROM public.organizations o") && q.includes("m.role AS member_role"))
+        return [
+          {
+            id: ORG_ID,
+            name: "Debt Org",
+            slug: "debt-org",
+            kind: "TEAM",
+            settlement_currency: "USD",
+            customer_group_id: null,
+            referral_code: "REF1",
+            referred_by_org_id: null,
+            min_balance_atoms: "0",
+            max_concurrency: 50,
+            allowed_ip_cidrs: orgAllowedCidrs,
+            enforce_ip_allowlist_on_console: false,
+            allow_member_key_creation: true,
+            rpm_limit: null,
+            tpm_limit: null,
+            is_internal: false,
+            disabled: false,
+            created_at: TS_MS,
+            member_role: "OWNER",
+            member_suspended: false,
+            alloc_id: null,
+            alloc_currency: null,
+            alloc_allocated_atoms: null,
+            alloc_spent_atoms: null,
+            alloc_expires_at: null,
+          },
+        ];
+      if (q.includes("FROM public.wallets w CROSS JOIN eff_ts")) {
         orgListSql = q;
-        return [];
+        return [
+          {
+            organization_id: ORG_ID,
+            currency: "USD",
+            cash_atoms: "-200",
+            balance_version: "3",
+            frozen_debt: true,
+            hydrated_as_of_ms: String(Date.now()),
+            grant_atoms: "5000",
+            sub_atoms: "1000",
+            next_expiry_ms: "0",
+          },
+        ];
       }
       if (q.includes("FROM public.org_members m JOIN public.users u")) {
         memberUsageSql = q;
@@ -324,8 +364,11 @@ describe("v6 deep-review consistency, pricing, security, and pagination regressi
       headers: { cookie: "stg_client_session=tok" },
     });
     expect(orgsRes.status).toBe(200);
-    expect(orgListSql).toContain("coalesce(w.frozen_debt, false) OR coalesce(w.cash_atoms, 0) < 0");
-    expect(orgListSql).toContain("AND s.period_end > now()");
+    const orgsBody = (await orgsRes.json()) as {
+      items: { wallet_available_atoms: string | null }[];
+    };
+    expect(orgsBody.items[0]?.wallet_available_atoms).toBe("0");
+    expect(orgListSql).toContain("AND sub.period_end > eff_ts.ts");
 
     await queryOrgMemberUsage(db, {
       organizationId: ORG_ID,
@@ -634,132 +677,6 @@ describe("v6 deep-review consistency, pricing, security, and pagination regressi
       expect(sqlText).toContain("window_key = 'LIFETIME'");
       expect(sqlText).not.toContain("FROM public.usage_charges");
     }
-    await apps.close();
-  });
-
-  test("symptom: channel-health double-counts errors present in both usage_charges and inference_request_logs, and test mode chat_minimal ignores chat probe", async () => {
-    const dedupSqls: string[] = [];
-    const db = createMockSql((q, vals) => {
-      if (q.includes("FROM public.sessions s")) return sessionFor(vals);
-      if (q.includes("FROM public.channels") && q.includes("auto_disabled_reason"))
-        return [
-          {
-            id: CHANNEL_ID,
-            name: "Primary OpenAI",
-            provider_preset: "openai",
-            base_url: "https://api.openai.com",
-            routing_policy: {},
-            enabled: true,
-            auto_disabled_reason: null,
-            soft_budget_usd_atoms: null,
-            soft_budget_currency: "USD",
-            soft_budget_window: null,
-            upstream_balance_snapshot: null,
-            priority: 10,
-            weight: 100,
-          },
-        ];
-      if (q.includes("FROM public.usage_charges uc") && q.includes("NOT EXISTS")) {
-        dedupSqls.push(q);
-        if (q.includes("GROUP BY uc.channel_id, uc.model_id, slot_idx"))
-          return [
-            {
-              channel_id: CHANNEL_ID,
-              model_id: MODEL_ID,
-              slot_idx: 29,
-              settled_count: "8",
-              error_count: "0",
-              error_code: null,
-            },
-          ];
-        return [
-          {
-            bucket: TS_MS,
-            channel_id: CHANNEL_ID,
-            model_id: MODEL_ID,
-            request_count: "10",
-            settled_count: "8",
-            error_count: "2",
-            unlogged_error_count: "0",
-            avg_latency_ms: "100",
-            p50_latency_ms: "90",
-            p95_latency_ms: "150",
-            p99_latency_ms: "160",
-            avg_ttft_ms: "20",
-            p50_ttft_ms: "18",
-            p95_ttft_ms: "30",
-            input_tokens: "1000",
-            cache_read_tokens: "0",
-            supplier_cost_usd_atoms: "5000",
-          },
-        ];
-      }
-      if (q.includes("FROM public.inference_request_logs l") && q.includes("GROUP BY 1"))
-        return [{ bucket: TS_MS, channel_failures: "2", rate_limited_429: "1" }];
-      if (q.includes("FROM public.inference_request_logs l")) {
-        const base = {
-          channel_id: CHANNEL_ID,
-          model_public_id: "gpt-4o",
-          slot_idx: 29,
-          is_failover: false,
-        };
-        return [
-          { ...base, http_status: 502, retry_kind: "upstream_5xx", error_code: "upstream_502" },
-          { ...base, http_status: 429, retry_kind: "rate_limit", error_code: "rate_limit" },
-        ];
-      }
-      if (q.includes("FROM public.model_routes WHERE channel_id ="))
-        return [{ upstream_model_id: "gpt-4o-mini" }];
-      return [];
-    });
-
-    const summary = await queryChannelHealthSummary(db, { window: "1h" });
-    expect(summary.items[0]?.complete_deliveries).toBe(8);
-    expect(summary.items[0]?.channel_failures_total).toBe(2);
-    expect(summary.items[0]?.attempts_total).toBe(10);
-
-    const series = await queryChannelHealthTimeseries(db, { window: "1h", bucket: "hour" });
-    expect(series.items[0]?.channel_failures_total).toBe(2);
-    expect(series.items[0]?.attempts_total).toBe(10);
-    expect(dedupSqls.length).toBeGreaterThanOrEqual(4);
-
-    let probedRequest: { url: string; method: string; body: string } | null = null;
-    const apps = createConsoleApps({
-      config: makeTestConfig(),
-      db,
-      quotaGuard: createMemoryQuotaGuard(),
-      upstreamFetch: Object.assign(
-        async (input: string | URL | Request, init?: RequestInit) => {
-          probedRequest = {
-            url: String(input),
-            method: init?.method ?? "GET",
-            body: typeof init?.body === "string" ? init.body : "",
-          };
-          return new Response(JSON.stringify({ id: "cmpl-1", object: "chat.completion" }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        },
-        { preconnect: fetch.preconnect },
-      ),
-    });
-    const chatProbeRes = await jsonReq(
-      apps.adminApp,
-      "admin",
-      "POST",
-      `/admin/v1/channels/${CHANNEL_ID}/test`,
-      { mode: "chat_minimal", secret: "sk-test-probe" },
-    );
-    expect(chatProbeRes.status).toBe(200);
-    expect(((await chatProbeRes.json()) as { ok: boolean }).ok).toBe(true);
-    expect(probedRequest).not.toBeNull();
-    expect(probedRequest!.method).toBe("POST");
-    expect(probedRequest!.url).toContain("/chat/completions");
-    expect(JSON.parse(probedRequest!.body)).toEqual({
-      model: "gpt-4o-mini",
-      max_tokens: 1,
-      messages: [{ role: "user", content: "ping" }],
-    });
     await apps.close();
   });
 });

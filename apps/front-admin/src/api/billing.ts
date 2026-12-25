@@ -38,6 +38,8 @@ export type PaymentOrder = {
   credit_currency: SettlementCurrency
   credit_atoms: string
   bonus_atoms: string
+  fx_rate_version_id?: string | null
+  fx_rate_snapshot?: string | null
   refunded_fiat_cents: number
   refunded_credit_atoms: string
   status: PaymentOrderStatus

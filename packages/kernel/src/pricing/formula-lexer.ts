@@ -98,7 +98,13 @@ export const CTX_STRING_SET = new Set<string>([
   "execution_mode",
   "model",
 ]);
-const BOOL_ATTR_KEYS = new Set<string>(["has_audio", "audio", "hd", "enable_thinking"]);
+const BOOL_ATTR_KEYS = new Set<string>([
+  "has_audio",
+  "audio",
+  "hd",
+  "enable_thinking",
+  "thinking_mode",
+]);
 const NUM_ATTR_KEYS = new Set<string>([
   "width",
   "height",

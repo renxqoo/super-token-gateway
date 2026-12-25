@@ -1,12 +1,12 @@
+import { type CurrencyRegistry } from '@gateway/console-ui/lib/money'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
 import { type PricingSide } from '@gateway/kernel'
 import { ArrowRight, Info } from 'lucide-react'
 import { type PricingOperation } from '@/api/pricing'
-import { type CurrencyRegistry } from '@/lib/money'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import {
   buildCostPlusFormulaExpr,
   buildFormulaSpecFromCostPlus,

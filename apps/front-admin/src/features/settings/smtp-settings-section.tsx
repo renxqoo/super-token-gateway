@@ -1,10 +1,10 @@
 import { useState } from 'react'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
 import { Eye, EyeOff } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { SectionCard } from '@/components/page/section-card'
 
 type SmtpSettingsSectionProps = {
   smtpPassConfigured: boolean

@@ -1,5 +1,5 @@
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import { describe, expect, it } from 'vitest'
-import { safeRedirect } from '../safe-redirect'
 
 describe('safeRedirect', () => {
   it('keeps an internal path with its search and hash', () => {

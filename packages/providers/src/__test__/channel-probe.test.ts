@@ -1,7 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { UpstreamPreDispatchError } from "@gateway/contracts";
 import { fetchProviderBalance } from "../balance-probe.ts";
-import { discoverChannelModels, testChannelConnection } from "../channel-probe.ts";
+import {
+  buildChannelProbeSpec,
+  discoverChannelModels,
+  joinProviderUrl,
+  redactProbeErrorMessage,
+  testChannelConnection,
+} from "../channel-probe.ts";
+
+function mockFetch(
+  fn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+): typeof fetch {
+  return Object.assign(fn, { preconnect: fetch.preconnect });
+}
 
 describe("channel probe, model discovery, and balance probe", () => {
   test("testChannelConnection blocks private/metadata SSRF addresses by default and succeeds on authorized upstream", async () => {
@@ -252,5 +264,259 @@ describe("channel probe, model discovery, and balance probe", () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test("symptom: balance-probe rejects unsafe custom paths and CRLF user_id before calling fetchImpl", async () => {
+    let fetchCalls = 0;
+    const guardFetch = mockFetch(async () => {
+      fetchCalls += 1;
+      throw new Error("fetchImpl must not be called for unsafe balance probe configs");
+    });
+
+    for (const unsafePath of [
+      "//attacker.com/steal",
+      "http://evil.com/x",
+      "https://evil.com/x",
+      "/api/../secret",
+      "/api\\evil",
+      "/api/user/self\r\nX-Injected: 1",
+    ]) {
+      let caught: unknown;
+      try {
+        await fetchProviderBalance({
+          providerPreset: "openai_compatible",
+          baseUrl: "https://api.example.com/v1",
+          routingPolicy: { balance_probe: { path: unsafePath, format: "oneapi" } },
+          secret: "sk-live-secret",
+          allowPrivateUpstream: false,
+          fetchImpl: guardFetch,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, unsafePath).toBeInstanceOf(UpstreamPreDispatchError);
+      expect((caught as UpstreamPreDispatchError).code, unsafePath).toBe("unsafe_upstream");
+    }
+
+    for (const unsafeUserId of ["42\r\nX-Injected: 1", "42\n", "42\0evil", "\r\n"]) {
+      let caught: unknown;
+      try {
+        await fetchProviderBalance({
+          providerPreset: "openai_compatible",
+          baseUrl: "https://api.example.com/v1",
+          routingPolicy: {
+            balance_probe: { path: "/api/user/self", format: "oneapi", user_id: unsafeUserId },
+          },
+          secret: "sk-live-secret",
+          allowPrivateUpstream: false,
+          fetchImpl: guardFetch,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, JSON.stringify(unsafeUserId)).toBeInstanceOf(UpstreamPreDispatchError);
+      expect((caught as UpstreamPreDispatchError).code, JSON.stringify(unsafeUserId)).toBe(
+        "unsafe_upstream",
+      );
+    }
+
+    expect(fetchCalls).toBe(0);
+
+    const capturedUserHeaders: (string | null)[] = [];
+    const okControl = await fetchProviderBalance({
+      providerPreset: "openai_compatible",
+      baseUrl: "http://127.0.0.1:18080/v1",
+      routingPolicy: {
+        balance_probe: { path: "/api/user/self", format: "oneapi", user_id: "42" },
+      },
+      secret: "sk-live-secret",
+      allowPrivateUpstream: true,
+      fetchImpl: mockFetch(async (_url, init) => {
+        capturedUserHeaders.push(new Headers(init?.headers).get("new-api-user"));
+        return Response.json({ data: { quota: 1_000_000 } });
+      }),
+    });
+    expect(okControl.status).toBe("ok");
+    expect(okControl.balance).toBe("2");
+    expect(capturedUserHeaders).toEqual(["42"]);
+  });
+
+  test("symptom: joinProviderUrl rejects origin escapes, backslashes, schemes, and control characters", () => {
+    for (const unsafePath of [
+      "//attacker.com/steal",
+      "http://evil.com/x",
+      "javascript:alert(1)",
+      "/v1/models\\..\\secret",
+      "/v1/models\r\nX-Injected: 1",
+      "/v1/models\0tail",
+    ]) {
+      expect(
+        () => joinProviderUrl("https://api.example.com/v1", unsafePath, false),
+        unsafePath,
+      ).toThrow(UpstreamPreDispatchError);
+      expect(
+        () => joinProviderUrl("https://api.example.com/v1", unsafePath, true),
+        unsafePath,
+      ).toThrow(UpstreamPreDispatchError);
+    }
+  });
+
+  test("symptom: deepseek balance probe with /v1 base_url resolves origin-relative /user/balance", async () => {
+    const requestedPaths: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        requestedPaths.push(pathname);
+        if (pathname === "/user/balance") {
+          return Response.json({
+            is_available: true,
+            balance_infos: [{ currency: "CNY", total_balance: "99.50" }],
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    try {
+      const result = await fetchProviderBalance({
+        providerPreset: "deepseek",
+        baseUrl: `${server.url.origin}/v1`,
+        secret: "sk-ds",
+        allowPrivateUpstream: true,
+      });
+      expect(requestedPaths).toEqual(["/user/balance"]);
+      expect(result.status).toBe("ok");
+      expect(result.balance).toBe("99.50");
+      expect(result.currency).toBe("CNY");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("symptom: redactProbeErrorMessage strips query-param secrets from error messages", () => {
+    const secret = "sk-query+secret/123 key";
+    const encoded = new URLSearchParams([["api_key", secret]]).toString();
+    const rawMsg = `Fetch failed for https://api.example.com/v1/models?foo=1&${encoded}&bar=2 (key ${secret})`;
+    const redacted = redactProbeErrorMessage(
+      rawMsg,
+      { scheme: "query", param_name: "api_key" },
+      secret,
+    );
+    expect(redacted).not.toContain(secret);
+    expect(redacted).not.toContain(encodeURIComponent(secret));
+    expect(redacted).toContain("api_key=[REDACTED]");
+    expect(redacted).toContain("foo=1");
+    expect(redacted).toContain("bar=2");
+
+    expect(redactProbeErrorMessage(rawMsg, { scheme: "bearer" }, secret)).toBe(rawMsg);
+  });
+
+  test("symptom: Azure buildChannelProbeSpec derives /openai/models instead of literal template path", () => {
+    const spec = buildChannelProbeSpec({
+      providerPreset: "azure",
+      baseUrl: "https://my-resource.openai.azure.com",
+      secret: "az-secret-key",
+    });
+    expect(spec).not.toBeNull();
+    expect(spec!.url.origin).toBe("https://my-resource.openai.azure.com");
+    expect(spec!.url.pathname).toBe("/openai/models");
+    expect(spec!.url.searchParams.get("api-version")).toBe("2024-10-21");
+    expect(spec!.url.href).not.toContain("${");
+    expect(spec!.headers["api-key"]).toBe("az-secret-key");
+
+    const dedupSpec = buildChannelProbeSpec({
+      providerPreset: "azure",
+      baseUrl: "https://my-resource.openai.azure.com/openai",
+      secret: "az-secret-key",
+    });
+    expect(dedupSpec!.url.pathname).toBe("/openai/models");
+  });
+
+  test("symptom: testChannelConnection and fetchProviderBalance fail on truncated 2xx response streams", async () => {
+    const truncatedFetch = mockFetch(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"data":['));
+          controller.error(new Error("truncated_2xx_stream"));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+
+    const probeResult = await testChannelConnection({
+      providerPreset: "openai",
+      baseUrl: "http://127.0.0.1:18080",
+      secret: "sk-test",
+      allowPrivateUpstream: true,
+      fetchImpl: truncatedFetch,
+    });
+    expect(probeResult.ok).toBe(false);
+    expect(probeResult.http_status).toBeNull();
+    expect(probeResult.error_code).toBe("probe_network_error");
+    expect(probeResult.error_message).toContain("truncated_2xx_stream");
+
+    const balanceResult = await fetchProviderBalance({
+      providerPreset: "deepseek",
+      baseUrl: "http://127.0.0.1:18080",
+      secret: "sk-test",
+      allowPrivateUpstream: true,
+      fetchImpl: truncatedFetch,
+    });
+    expect(balanceResult.status).toBe("error");
+    expect(balanceResult.balance).toBeNull();
+    expect(balanceResult.error_message).toContain("truncated_2xx_stream");
+  });
+
+  test("symptom: balance-probe rejects null, empty string, false, and array for openrouter and oneapi instead of coercing to $0", async () => {
+    for (const badCredits of [null, "", false, []]) {
+      const res = await fetchProviderBalance({
+        providerPreset: "openrouter",
+        baseUrl: "http://127.0.0.1:18080",
+        secret: "sk-or",
+        allowPrivateUpstream: true,
+        fetchImpl: mockFetch(async () => Response.json({ data: { total_credits: badCredits } })),
+      });
+      expect(res.status, `openrouter:${JSON.stringify(badCredits)}`).toBe("error");
+      expect(res.balance, `openrouter:${JSON.stringify(badCredits)}`).toBeNull();
+      expect(res.balances, `openrouter:${JSON.stringify(badCredits)}`).toEqual([]);
+    }
+
+    for (const badQuota of ["", null, false, []]) {
+      const res = await fetchProviderBalance({
+        providerPreset: "openai_compatible",
+        baseUrl: "http://127.0.0.1:18080",
+        routingPolicy: { balance_probe: { path: "/api/user/self", format: "oneapi" } },
+        secret: "sk-one",
+        allowPrivateUpstream: true,
+        fetchImpl: mockFetch(async () => Response.json({ data: { quota: badQuota } })),
+      });
+      expect(res.status, `oneapi:${JSON.stringify(badQuota)}`).toBe("error");
+      expect(res.balance, `oneapi:${JSON.stringify(badQuota)}`).toBeNull();
+      expect(res.balances, `oneapi:${JSON.stringify(badQuota)}`).toEqual([]);
+    }
+
+    const zeroOpenRouter = await fetchProviderBalance({
+      providerPreset: "openrouter",
+      baseUrl: "http://127.0.0.1:18080",
+      secret: "sk-or",
+      allowPrivateUpstream: true,
+      fetchImpl: mockFetch(async () =>
+        Response.json({ data: { total_credits: 0, total_usage: 0 } }),
+      ),
+    });
+    expect(zeroOpenRouter.status).toBe("ok");
+    expect(zeroOpenRouter.balance).toBe("0");
+
+    const zeroOneApi = await fetchProviderBalance({
+      providerPreset: "openai_compatible",
+      baseUrl: "http://127.0.0.1:18080",
+      routingPolicy: { balance_probe: { path: "/api/user/self", format: "oneapi" } },
+      secret: "sk-one",
+      allowPrivateUpstream: true,
+      fetchImpl: mockFetch(async () => Response.json({ data: { quota: 0 } })),
+    });
+    expect(zeroOneApi.status).toBe("ok");
+    expect(zeroOneApi.balance).toBe("0");
   });
 });

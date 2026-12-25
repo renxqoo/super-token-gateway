@@ -8,7 +8,7 @@ import tseslint from 'typescript-eslint'
 import stgPlugin from '../../scripts/lint-stg-plugin.mjs'
 
 export default defineConfig(
-  { ignores: ['dist', 'src/components/ui', 'src/routeTree.gen.ts'] },
+  { ignores: ['dist', 'src/routeTree.gen.ts'] },
   {
     extends: [
       js.configs.recommended,
@@ -31,6 +31,10 @@ export default defineConfig(
       'stg/no-direct-security-headers': 'error',
       'stg/no-duplicate-shared-helpers': 'error',
       'stg/no-error-message-sniffing': 'error',
+      'max-lines': [
+        'error',
+        { max: 550, skipBlankLines: false, skipComments: false },
+      ],
       'react-refresh/only-export-components': [
         'warn',
         { allowConstantExport: true },
@@ -58,6 +62,15 @@ export default defineConfig(
         },
       ],
       'no-duplicate-imports': 'error',
+    },
+  },
+  {
+    files: ['**/__test__/**/*.{ts,tsx}', '**/*.test.{ts,tsx}'],
+    rules: {
+      'max-lines': [
+        'error',
+        { max: 800, skipBlankLines: false, skipComments: false },
+      ],
     },
   },
   {

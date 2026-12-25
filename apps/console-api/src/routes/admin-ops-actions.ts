@@ -24,9 +24,7 @@ import { createSessionMiddleware } from "../security.ts";
 import { enqueuePasswordResetInTx } from "./client-password-reset.ts";
 
 const conservationQuerySchema = z
-  .object({
-    include_redis: z.enum(["true", "false"]).default("true"),
-  })
+  .object({ include_redis: z.enum(["true", "false"]).default("true") })
   .strict();
 
 const adminInvoicesCsvQuerySchema = z
@@ -189,9 +187,7 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
         WHERE id = ${invoiceId}::uuid
         FOR UPDATE
       `;
-      if (!existing) {
-        throw new GatewayError(404, "invoice_not_found", "Invoice not found");
-      }
+      if (!existing) throw new GatewayError(404, "invoice_not_found", "Invoice not found");
       if (existing.status === "VOID") {
         throw new GatewayError(409, "invoice_already_void", "Invoice is already void");
       }
@@ -210,10 +206,7 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
         action: "invoice.void",
         targetType: "invoice",
         targetId: invoiceId,
-        payload: {
-          invoice_number: existing.invoice_number,
-          reason: input.reason,
-        },
+        payload: { invoice_number: existing.invoice_number, reason: input.reason },
         ip,
       });
       return {
@@ -233,12 +226,8 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
     if (!org) throw new GatewayError(404, "organization_not_found", "Organization not found");
     const items = await deps.db<WalletGrantView[]>`
       SELECT
-        id,
-        organization_id,
-        currency,
-        source,
-        initial_atoms::text,
-        remaining_atoms::text,
+        id, organization_id, currency, source,
+        initial_atoms::text, remaining_atoms::text,
         to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
         to_char(expired_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expired_at,
         reference_id,
@@ -279,13 +268,7 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
     const userId = requireUuid(c.req.param("userId"), "userId");
     const [userRow] = await deps.db<(AuthUserView & { has_password: boolean })[]>`
       SELECT
-        id,
-        email,
-        email_verified,
-        name,
-        avatar_url,
-        role,
-        disabled,
+        id, email, email_verified, name, avatar_url, role, disabled,
         (password_hash IS NOT NULL) AS has_password,
         to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
       FROM public.users
@@ -296,13 +279,8 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
     const [memberships, oauthAccounts, [sessionCountRow], activeSessions] = await Promise.all([
       deps.db<AdminUserMembershipRow[]>`
         SELECT
-          m.organization_id,
-          o.name AS organization_name,
-          o.slug AS organization_slug,
-          o.kind AS organization_kind,
-          o.settlement_currency,
-          m.role,
-          m.suspended,
+          m.organization_id, o.name AS organization_name, o.slug AS organization_slug,
+          o.kind AS organization_kind, o.settlement_currency, m.role, m.suspended,
           to_char(m.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS joined_at
         FROM public.org_members m
         JOIN public.organizations o ON o.id = m.organization_id
@@ -310,11 +288,7 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
         ORDER BY m.created_at ASC
       `,
       deps.db<AdminUserOAuthRow[]>`
-        SELECT
-          id,
-          provider,
-          email,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        SELECT id, provider, email, to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
         FROM public.oauth_accounts
         WHERE user_id = ${userId}::uuid
         ORDER BY created_at ASC
@@ -322,20 +296,15 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
       deps.db<{ total: string }[]>`
         SELECT count(*)::text AS total
         FROM public.sessions
-        WHERE user_id = ${userId}::uuid
-          AND expires_at > now()
+        WHERE user_id = ${userId}::uuid AND expires_at > now()
       `,
       deps.db<AdminUserSessionRow[]>`
         SELECT
-          id,
-          audience,
-          ip,
-          user_agent,
+          id, audience, ip, user_agent,
           to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
           to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
         FROM public.sessions
-        WHERE user_id = ${userId}::uuid
-          AND expires_at > now()
+        WHERE user_id = ${userId}::uuid AND expires_at > now()
         ORDER BY created_at DESC
         LIMIT 10
       `,
@@ -359,14 +328,9 @@ export function registerAdminOpsActionsRoutes(app: Hono<ConsoleEnv>, deps: Conso
 
     const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
       const [user] = await tx<{ id: string; email: string; disabled: boolean }[]>`
-        SELECT id, email, disabled
-        FROM public.users
-        WHERE id = ${userId}::uuid
-        FOR UPDATE
+        SELECT id, email, disabled FROM public.users WHERE id = ${userId}::uuid FOR UPDATE
       `;
-      if (!user) {
-        throw new GatewayError(404, "user_not_found", "User not found");
-      }
+      if (!user) throw new GatewayError(404, "user_not_found", "User not found");
       if (user.disabled) {
         throw new GatewayError(
           409,

@@ -1,13 +1,15 @@
 import { useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { currenciesApi } from '@/api'
-import { type CurrencyView } from '@/api/currencies'
-import { useCurrencyStore } from '@/stores/currency-store'
 import {
   BUILTIN_CURRENCY_LIST,
   resolveCurrencyMetadata,
+  setCurrencyRegistry,
+  useCurrencyRegistry,
   type CurrencyMetadata,
-} from '@/lib/money'
+  type CurrencyRegistryMap,
+} from '@gateway/console-ui/lib/currency-registry'
+import { type CurrencyView } from '@/api/currencies'
 
 const fallbackCurrencies: CurrencyView[] = BUILTIN_CURRENCY_LIST.map(
   (item) => ({
@@ -17,8 +19,7 @@ const fallbackCurrencies: CurrencyView[] = BUILTIN_CURRENCY_LIST.map(
 )
 
 export function useCurrencies() {
-  const setCurrencies = useCurrencyStore((state) => state.setCurrencies)
-  const storeByCode = useCurrencyStore((state) => state.byCode)
+  const registryByCode = useCurrencyRegistry()
 
   const query = useQuery({
     queryKey: ['client-currencies'],
@@ -28,9 +29,9 @@ export function useCurrencies() {
 
   useEffect(() => {
     if (query.data?.items && query.data.items.length > 0) {
-      setCurrencies(query.data.items)
+      setCurrencyRegistry(query.data.items)
     }
-  }, [query.data, setCurrencies])
+  }, [query.data])
 
   const currencies = useMemo(() => {
     const items = query.data?.items
@@ -38,13 +39,13 @@ export function useCurrencies() {
     return fallbackCurrencies
   }, [query.data])
 
-  const byCode = useMemo(() => {
-    const map: Record<string, CurrencyView> = { ...storeByCode }
+  const byCode = useMemo<CurrencyRegistryMap>(() => {
+    const map: Record<string, CurrencyMetadata> = { ...registryByCode }
     for (const item of currencies) {
       map[item.code.toUpperCase()] = item
     }
     return map
-  }, [currencies, storeByCode])
+  }, [currencies, registryByCode])
 
   const settlementCurrencies = useMemo(() => {
     const enabled = currencies.filter((item) => item.settlement_enabled)

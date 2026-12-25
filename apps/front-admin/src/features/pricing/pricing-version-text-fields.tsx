@@ -1,25 +1,25 @@
 import { type Dimension } from '@gateway/ai/values'
-import { type Rational } from '@gateway/kernel'
-import { ChevronDown, Plus, Trash2 } from 'lucide-react'
-import { type PricingOperation } from '@/api/pricing'
-import { dimensionUnitLabel } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from '@/components/ui/collapsible'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/collapsible'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
+} from '@gateway/console-ui/ui/select'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import { type Rational } from '@gateway/kernel'
+import { ChevronDown, Plus, Trash2 } from 'lucide-react'
+import { type PricingOperation } from '@/api/pricing'
+import { dimensionUnitLabel } from '@/lib/pricing'
 import {
   EXTRA_SIMPLE_DIMENSIONS,
   type ExtraRateRow,

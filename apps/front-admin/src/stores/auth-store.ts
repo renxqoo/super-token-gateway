@@ -1,3 +1,4 @@
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
 import { create } from 'zustand'
 
 export type AdminUser = {
@@ -38,6 +39,12 @@ export const useAuthStore = create<AuthState>()((set) => ({
   session: null,
   hydrated: false,
   setSession: (session) => set({ session, hydrated: true }),
-  clear: () => set({ session: null, hydrated: true }),
-  reset: () => set({ session: null, hydrated: false }),
+  clear: () => {
+    resetCurrencyRegistry()
+    set({ session: null, hydrated: true })
+  },
+  reset: () => {
+    resetCurrencyRegistry()
+    set({ session: null, hydrated: false })
+  },
 }))

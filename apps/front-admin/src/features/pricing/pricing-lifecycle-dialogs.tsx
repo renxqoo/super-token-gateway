@@ -1,16 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { pricingApi } from '@/api'
-import { AlertTriangle } from 'lucide-react'
-import { toast } from 'sonner'
-import { type PriceVersionView } from '@/api/pricing'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime, localInputToIso } from '@/lib/datetime'
-import { operationLabel } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import {
+  formatDateTime,
+  localInputToIso,
+} from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -18,9 +16,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { AlertTriangle } from 'lucide-react'
+import { toast } from 'sonner'
+import { type PriceVersionView } from '@/api/pricing'
+import { describeError } from '@/lib/api-error'
+import { operationLabel } from '@/lib/pricing'
 import { StatusBadge } from '@/components/display/status-badge'
 
 export function PricingCancelDialog({
@@ -266,6 +269,7 @@ export function PricingRetireDialog({
               <Input
                 id='pv-retire-eff-to'
                 type='datetime-local'
+                step={1}
                 value={effectiveTo}
                 onChange={(e) => setEffectiveTo(e.target.value)}
                 className='font-mono-tabular'

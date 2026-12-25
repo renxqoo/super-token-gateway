@@ -1,10 +1,10 @@
 import { adminServer, errorReply, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/money'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { type FxRateVersionView } from '@/api/currencies'
 import { useAuthStore } from '@/stores/auth-store'
-import { resetCurrencyRegistry } from '@/lib/money'
 
 vi.mock('@/api/client', async () => {
   const { http } = await import('@/test-utils/admin-server')
@@ -163,6 +163,12 @@ describe('Currencies & FX Management UI', () => {
 
     await expect.element(screen.getByText('1 USD = 7.2 CNY')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '新建汇率版本' }))
+    await expect
+      .element(screen.getByLabelText('生效开始时间（可选，留空立即生效）'))
+      .toHaveAttribute('step', '1')
+    await expect
+      .element(screen.getByLabelText('生效结束时间（可选，留空长期有效）'))
+      .toHaveAttribute('step', '1')
     await expect.element(screen.getByText(/29 \/ 4/)).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '发布汇率版本' }))
 

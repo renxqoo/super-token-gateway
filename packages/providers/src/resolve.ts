@@ -2,7 +2,6 @@ import {
   sanitizeProviderHeaders,
   type DeclarativeProvider,
   type DeclarativeProviderConfig,
-  type ProviderAdapterOverrides,
 } from "@gateway/ai";
 import { getProviderPresetReadonly } from "./presets/index.ts";
 import type { ProviderPreset } from "./presets/types.ts";
@@ -15,7 +14,6 @@ export type ChannelProviderConfig = {
         readonly extra_headers?: Readonly<Record<string, string>> | undefined;
       }
     | undefined;
-  readonly adapter_overrides?: ProviderAdapterOverrides | undefined;
 };
 
 export type ResolvedChannelProvider = {
@@ -30,15 +28,13 @@ function mergeExtraHeaders(
 ): DeclarativeProviderConfig {
   const routingHeaders = channelConfig?.routing_policy?.extra_headers;
   const directHeaders = channelConfig?.extra_headers;
-  const overrideHeaders = channelConfig?.adapter_overrides?.extra_headers;
-  if (!routingHeaders && !directHeaders && !overrideHeaders) {
+  if (!routingHeaders && !directHeaders) {
     return presetConfig;
   }
   const combined = sanitizeProviderHeaders({
     ...presetConfig.extra_headers,
     ...routingHeaders,
     ...directHeaders,
-    ...overrideHeaders,
   });
   return {
     ...presetConfig,

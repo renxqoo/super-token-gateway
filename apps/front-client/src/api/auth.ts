@@ -1,3 +1,4 @@
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import { type SettlementCurrency } from '@gateway/kernel'
 import {
   useAuthStore,
@@ -6,7 +7,6 @@ import {
   type ClientUser,
   type OAuthAccountSummary,
 } from '@/stores/auth-store'
-import { safeRedirect } from '@/lib/safe-redirect'
 import { clientApiOrigin, http } from './client'
 import { type Organization } from './orgs'
 import { segment } from './shared'

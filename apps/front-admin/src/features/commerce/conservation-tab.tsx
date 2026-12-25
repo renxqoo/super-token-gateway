@@ -1,6 +1,22 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { billingApi } from '@/api'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
 import {
   CheckCircle2,
   ChevronDown,
@@ -10,22 +26,6 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { QueryContent } from '@/components/page/query-content'
 
 const INVARIANT_META: Readonly<
   Record<string, { label: string; formula: string }>

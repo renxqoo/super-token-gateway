@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DomainError,
   compileFormulaSpec,
   compileRatingPlan,
   compileSnapshot,
   DEFAULT_CURRENCY_DECIMALS,
   deriveFormulaDisplayRates,
   evaluateCompiledSnapshotInternal,
+  evaluateSnapshotAtoms,
   perMillionRateToAtomRational,
   previewAndValidateFormula,
   quoteCompiledSnapshotReservation,
@@ -501,5 +503,256 @@ describe("V11 Formula & Multi-Resource Pricing Kernel (V11-1..V11-6, V11-10)", (
         "CUSTOMER",
       ),
     ).toThrow(/Exponent out of range/);
+  });
+
+  test("symptom: simplex-corner formula reservation under-reserves step partial-cache and non-monotone formulas while keeping linear cache formulas tight", () => {
+    const buildSnap = (id: string, expr: string, ceilings?: RateCard["ceilings"]) => {
+      const card: RateCard = {
+        id,
+        side: "CUSTOMER",
+        currency: "USD",
+        basis: "PROVIDER_USAGE",
+        model: id,
+        operation: "chat",
+        rates: {},
+        ceilings: ceilings ?? {
+          input_tokens: "128000",
+          cached_input_tokens: "128000",
+          cache_write_tokens: "128000",
+          cache_write_5m_tokens: "128000",
+          output_tokens: "8192",
+        },
+        formula: { version: 1, mode: "expression", expr },
+      };
+      const plan = compileRatingPlan({
+        rateCards: [card],
+        currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      });
+      return compileSnapshot(
+        resolvePricingSnapshot(plan, {
+          side: "CUSTOMER",
+          model: id,
+          operation: "chat",
+          currency: "USD",
+          rated_at: RATED_AT,
+        }),
+      );
+    };
+
+    const linearSnap = buildSnap(
+      "linear-cache",
+      "input_tokens / 1e6 * 3 + cached_input_tokens / 1e6 * 0.3 + output_tokens / 1e6 * 15",
+    );
+    const linearQuote = quoteCompiledSnapshotReservation(
+      linearSnap,
+      { estimatedInputTokens: 10_000 },
+      2_000,
+    );
+    expect(BigInt(linearQuote.amount_atoms)).toBe(60_000_000n);
+
+    const stepSnap = buildSnap(
+      "step-partial-cache",
+      "ceil_step(input_tokens, 1000) * 0.005 + ceil_step(cached_input_tokens, 1000) * 0.001",
+    );
+    const stepActual = evaluateCompiledSnapshotInternal(stepSnap, {
+      input_tokens: "500",
+      cached_input_tokens: "500",
+    }).total_atoms;
+    expect(stepActual).toBe(6_000_000_000n);
+    const stepReserve = quoteCompiledSnapshotReservation(
+      stepSnap,
+      { estimatedInputTokens: 1_000 },
+      "zero",
+    );
+    expect(BigInt(stepReserve.amount_atoms)).toBeGreaterThanOrEqual(stepActual);
+    expect(BigInt(stepReserve.amount_atoms)).toBe(6_000_000_000n);
+
+    const nonMonotoneSnap = buildSnap(
+      "non-monotone-base",
+      "if(input_tokens < 500, 5, input_tokens * 0.001)",
+    );
+    const nonMonotoneActual = evaluateCompiledSnapshotInternal(nonMonotoneSnap, {
+      input_tokens: "400",
+    }).total_atoms;
+    expect(nonMonotoneActual).toBe(5_000_000_000n);
+    const nonMonotoneReserve = quoteCompiledSnapshotReservation(
+      nonMonotoneSnap,
+      { estimatedInputTokens: 1_000 },
+      "zero",
+    );
+    expect(BigInt(nonMonotoneReserve.amount_atoms)).toBeGreaterThanOrEqual(nonMonotoneActual);
+    expect(BigInt(nonMonotoneReserve.amount_atoms)).toBe(5_000_000_000n);
+
+    const concaveSnap = buildSnap("concave-min", "min(input_tokens, cached_input_tokens) * 0.01");
+    const concaveActual = evaluateCompiledSnapshotInternal(concaveSnap, {
+      input_tokens: "500",
+      cached_input_tokens: "500",
+    }).total_atoms;
+    const concaveReserve = quoteCompiledSnapshotReservation(
+      concaveSnap,
+      { estimatedInputTokens: 1_000 },
+      "zero",
+    );
+    expect(BigInt(concaveReserve.amount_atoms)).toBeGreaterThanOrEqual(concaveActual);
+
+    const overlapCacheSnap = buildSnap(
+      "overlap-cache",
+      "cache_write_tokens * 0.001 + cache_write_5m_tokens * 0.002",
+    );
+    const overlapActual = evaluateCompiledSnapshotInternal(overlapCacheSnap, {
+      cache_write_tokens: "1000",
+      cache_write_5m_tokens: "1000",
+    }).total_atoms;
+    const overlapReserve = quoteCompiledSnapshotReservation(
+      overlapCacheSnap,
+      { estimatedInputTokens: 1_000 },
+      "zero",
+    );
+    expect(BigInt(overlapReserve.amount_atoms)).toBeGreaterThanOrEqual(overlapActual);
+  });
+
+  test("symptom: formula reservation treats numeric outputBound 0 as zero instead of falling back to output ceiling and skips input/output ceiling validation", () => {
+    const card: RateCard = {
+      id: "rc-formula-ceilings",
+      side: "CUSTOMER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      model: "ceil-formula",
+      operation: "chat",
+      rates: {},
+      ceilings: { input_tokens: "1000", output_tokens: "500" },
+      formula: {
+        version: 1,
+        mode: "expression",
+        expr: "input_tokens / 1e6 * 1 + output_tokens / 1e6 * 10",
+      },
+    };
+    const plan = compileRatingPlan({
+      rateCards: [card],
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+    });
+    const snap = compileSnapshot(
+      resolvePricingSnapshot(plan, {
+        side: "CUSTOMER",
+        model: "ceil-formula",
+        operation: "chat",
+        currency: "USD",
+        rated_at: RATED_AT,
+      }),
+    );
+
+    const zeroExplicit = quoteCompiledSnapshotReservation(
+      snap,
+      { estimatedInputTokens: 100 },
+      "zero",
+    );
+    expect(BigInt(zeroExplicit.amount_atoms)).toBe(100_000n);
+
+    const numericZeroFallback = quoteCompiledSnapshotReservation(
+      snap,
+      { estimatedInputTokens: 100 },
+      0,
+    );
+    expect(BigInt(numericZeroFallback.amount_atoms)).toBe(100_000n + 500n * 10_000n);
+
+    expect(() =>
+      quoteCompiledSnapshotReservation(
+        snap,
+        { estimatedInputTokens: 100, visibleInputTokens: 1001 },
+        100,
+      ),
+    ).toThrow(expect.objectContaining({ code: "input_reservation_ceiling" }));
+
+    expect(() =>
+      quoteCompiledSnapshotReservation(snap, { estimatedInputTokens: 100 }, 501),
+    ).toThrow(expect.objectContaining({ code: "billing_ceiling" }));
+  });
+
+  test("symptom: attrs.thinking_mode compiles as boolean, scientific-notation numeric attrs evaluate accurately, and invalid non-empty metric strings fail closed", () => {
+    const thinkingCard: RateCard = {
+      id: "rc-thinking",
+      side: "CUSTOMER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      model: "think-model",
+      operation: "chat",
+      rates: {},
+      ceilings: { input_tokens: "10000", output_tokens: "4000" },
+      formula: {
+        version: 1,
+        mode: "expression",
+        expr: "output_tokens / 1e6 * if(attrs.thinking_mode, 20, 5) + attrs.duration * 1",
+      },
+    };
+    const plan = compileRatingPlan({
+      rateCards: [thinkingCard],
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+    });
+    const snap = resolvePricingSnapshot(plan, {
+      side: "CUSTOMER",
+      model: "think-model",
+      operation: "chat",
+      currency: "USD",
+      rated_at: RATED_AT,
+    });
+
+    expect(
+      evaluateSnapshotAtoms(
+        snap,
+        { input_tokens: "0", output_tokens: "1000" },
+        { attrs: { thinking_mode: true, duration: 1e-7 } },
+      ),
+    ).toBe(20_000_100n);
+
+    expect(
+      evaluateSnapshotAtoms(
+        snap,
+        { input_tokens: "0", output_tokens: "1000" },
+        { attrs: { thinking_mode: false } },
+      ),
+    ).toBe(5_000_000n);
+
+    expect(
+      evaluateSnapshotAtoms(
+        snap,
+        { input_tokens: "0", output_tokens: "0" },
+        { attrs: { duration: 1e21 } },
+      ),
+    ).toBe(10n ** 30n);
+
+    expect(
+      evaluateSnapshotAtoms(
+        snap,
+        { input_tokens: "0", output_tokens: "0" },
+        { attrs: { duration: "" } },
+      ),
+    ).toBe(0n);
+
+    expect(() =>
+      evaluateSnapshotAtoms(
+        snap,
+        { input_tokens: "0", output_tokens: "0" },
+        { attrs: { duration: "not-a-number" } },
+      ),
+    ).toThrow(DomainError);
+
+    expect(() =>
+      evaluateSnapshotAtoms(
+        snap,
+        { input_tokens: "0", output_tokens: "0" },
+        { attrs: { duration: "not-a-number" } },
+      ),
+    ).toThrow(expect.objectContaining({ code: "invalid_formula_metric" }));
+
+    const preview = previewAndValidateFormula({
+      spec: thinkingCard.formula!,
+      side: "CUSTOMER",
+      currency: "USD",
+      operation: "chat",
+    });
+    expect(preview.valid).toBe(true);
+    for (const check of preview.checks) {
+      expect(/[\u4e00-\u9fff]/.test(check.message)).toBe(false);
+    }
   });
 });

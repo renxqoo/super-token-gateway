@@ -22,7 +22,9 @@ export type RequestPricingMetrics = {
 
 const NON_NEG_DECIMAL_RE = /^(0|[1-9][0-9]{0,20})(\.[0-9]{1,18})?$/;
 const SIZE_PAIR_RE = /^([1-9][0-9]{0,5})[xX*]([1-9][0-9]{0,5})$/;
-const FIVE_POW_20 = 5n ** 20n;
+const MEGAPIXEL_FRAC_DIGITS = 12;
+const MEGAPIXEL_SCALE = 10n ** BigInt(MEGAPIXEL_FRAC_DIGITS);
+const MEGAPIXEL_DIVISOR = 1n << 20n;
 
 function toNonNegDecimalString(raw: unknown): string | undefined {
   if (typeof raw === "number") {
@@ -53,12 +55,13 @@ function toPosIntBigInt(raw: unknown, max: bigint): bigint | null {
 function computeExactMegapixels(width: bigint, height: bigint): string {
   const pixels = width * height;
   if (pixels <= 0n) return "0";
-  const scaled = pixels * FIVE_POW_20;
-  const digits = scaled.toString().padStart(21, "0");
-  const intPart = digits.slice(0, digits.length - 20);
-  const fracPart = digits.slice(digits.length - 20).replace(/0+$/, "");
-  const trimmedInt = intPart.replace(/^0+(?=\d)/, "");
-  return fracPart.length > 0 ? `${trimmedInt}.${fracPart}` : trimmedInt;
+  const scaled = (pixels * MEGAPIXEL_SCALE + MEGAPIXEL_DIVISOR - 1n) >> 20n;
+  const intPart = scaled / MEGAPIXEL_SCALE;
+  const fracPart = (scaled % MEGAPIXEL_SCALE)
+    .toString()
+    .padStart(MEGAPIXEL_FRAC_DIGITS, "0")
+    .replace(/0+$/, "");
+  return fracPart.length > 0 ? `${intPart.toString()}.${fracPart}` : intPart.toString();
 }
 
 export function extractRequestPricingMetrics(

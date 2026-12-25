@@ -6,6 +6,7 @@ import {
   createDbPool,
   createDrizzle,
   dropArchivedUsageChargesMonth,
+  ensureInferenceRequestLogPartitions,
   ensureUsageChargesPartitionRunway,
   exportUsageChargesMonth,
   fastUuidV7,
@@ -13,6 +14,7 @@ import {
   getSchemaVersion,
   migrateDatabase,
   organizations,
+  prepareInferenceRequestLogsMonth,
   prepareUsageChargesMonth,
   releaseAdvisorySessionLock,
   tryAdvisorySessionLock,
@@ -243,6 +245,22 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
 
     const ensured = await ensureUsageChargesPartitionRunway(db, 4);
     expect(ensured).toHaveLength(5);
+    expect(await getPartitionRunwayMonths(db)).toBe(3);
+
+    const ensuredLogs = await ensureInferenceRequestLogPartitions(db, 4);
+    expect(ensuredLogs).toHaveLength(5);
+    expect(await getPartitionRunwayMonths(db)).toBe(4);
+
+    const nextMonth = addUtcMonths(currentUtcMonth, 1);
+    const nextLogPart = `inference_request_logs_${nextMonth.replace("-", "")}`;
+    await db.unsafe(
+      `ALTER TABLE public.inference_request_logs DETACH PARTITION public.${nextLogPart}`,
+    );
+    await db.unsafe(`DROP TABLE public.${nextLogPart}`);
+    expect((await checkDbReadiness(db)).nextMonthPartitionReady).toBe(false);
+    expect(await getPartitionRunwayMonths(db)).toBe(0);
+    expect(await prepareInferenceRequestLogsMonth(db, nextMonth)).toBe(true);
+    expect((await checkDbReadiness(db)).ok).toBe(true);
     expect(await getPartitionRunwayMonths(db)).toBe(4);
   });
 
@@ -291,52 +309,35 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
       referralCode: "REFUSD01",
     });
 
-    await orm
-      .update(organizations)
-      .set({ name: "Acme USD Updated" })
-      .where(eq(organizations.id, usdOrgId));
+    const updateOrg = (values: Partial<typeof organizations.$inferInsert>) =>
+      orm.update(organizations).set(values).where(eq(organizations.id, usdOrgId));
 
+    await updateOrg({ name: "Acme USD Updated" });
     await orm.insert(wallets).values({
       organizationId: usdOrgId,
       currency: "USD",
-      cashAtoms: 500n,
+      cashAtoms: 0n,
       balanceVersion: 1n,
     });
+    await updateOrg({ settlementCurrency: "CNY" });
+    await updateOrg({ settlementCurrency: "USD" });
 
     await orm
-      .update(organizations)
-      .set({ settlementCurrency: "CNY" })
-      .where(eq(organizations.id, usdOrgId));
-    await orm
-      .update(organizations)
-      .set({ settlementCurrency: "USD" })
-      .where(eq(organizations.id, usdOrgId));
+      .update(wallets)
+      .set({ cashAtoms: 500n, balanceVersion: 3n })
+      .where(eq(wallets.organizationId, usdOrgId));
+    await expectSqlError(() => updateOrg({ settlementCurrency: "CNY" }), "23514");
 
     await db`
       INSERT INTO public.wallet_transactions (
         organization_id, idempotency_key, kind, currency, cash_delta_atoms, balance_version
       ) VALUES (
-        ${usdOrgId}::uuid, 'baseline-lock-seed', 'TOPUP', 'USD', 500, 3
+        ${usdOrgId}::uuid, 'baseline-lock-seed', 'TOPUP', 'USD', 500, 4
       )
     `;
 
-    await expectSqlError(
-      () =>
-        orm
-          .update(organizations)
-          .set({ settlementCurrency: "POINTS" })
-          .where(eq(organizations.id, usdOrgId)),
-      "23514",
-    );
-
-    await expectSqlError(
-      () =>
-        orm
-          .update(organizations)
-          .set({ referredByOrgId: usdOrgId })
-          .where(eq(organizations.id, usdOrgId)),
-      "23514",
-    );
+    await expectSqlError(() => updateOrg({ settlementCurrency: "POINTS" }), "23514");
+    await expectSqlError(() => updateOrg({ referredByOrgId: usdOrgId }), "23514");
 
     await expectSqlError(
       () =>

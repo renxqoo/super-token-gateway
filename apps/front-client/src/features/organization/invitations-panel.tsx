@@ -2,6 +2,35 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { orgsApi } from '@/api'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { ConfirmAction } from '@gateway/console-ui/form'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid, RowActions } from '@gateway/console-ui/table'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@gateway/console-ui/ui/dialog'
+import { Label } from '@gateway/console-ui/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
 import { Loader2, RefreshCw, UserPlus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -11,32 +40,7 @@ import {
   type OrgMemberRole,
 } from '@/api/orgs'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
-import { CopyableText } from '@/components/display/copyable-text'
-import { ErrorAlert } from '@/components/display/error-alert'
 import { StatusBadge } from '@/components/display/status-badge'
-import { ConfirmAction } from '@/components/form'
-import { QueryContent } from '@/components/page/query-content'
-import { DataGrid, RowActions } from '@/components/resource-table'
 import { invitationDeliveryText, resolveInviteUrl } from './invitation-format'
 
 function invitationStatusOf(

@@ -1,6 +1,20 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { opsApi } from '@/api'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
 import { Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -10,21 +24,7 @@ import {
   type AdminOrgInvitation,
 } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Amount } from '@/components/display/amount'
-import { QueryContent } from '@/components/page/query-content'
 
 const ALERT_RULE_KIND_LABELS: Record<AdminAlertRule['kind'], string> = {
   LOW_BALANCE: '低余额告警',

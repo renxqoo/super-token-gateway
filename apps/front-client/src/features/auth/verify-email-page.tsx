@@ -2,18 +2,22 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { Link } from '@tanstack/react-router'
 import { authApi } from '@/api'
-import { CheckCircle2 } from 'lucide-react'
-import { Logo } from '@/assets/logo'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Logo } from '@gateway/console-ui/chrome/logo'
+import { ThemeSwitch } from '@gateway/console-ui/chrome/theme-switch'
+import { ApiForm, TextField } from '@gateway/console-ui/form'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from '@/components/ui/card'
-import { ApiForm, TextField } from '@/components/form'
-import { ThemeSwitch } from '@/components/theme-switch'
+} from '@gateway/console-ui/ui/card'
+import { CheckCircle2 } from 'lucide-react'
 
 const verifySchema = z.object({
   token: z.string().trim().min(16, '请填写完整的邮箱验证令牌').max(256),

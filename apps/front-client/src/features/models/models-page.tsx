@@ -3,16 +3,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { marketplaceApi } from '@/api'
 import { modelCapabilities, type ModelCapability } from '@gateway/ai/values'
-import { ArrowRight, Search, Sparkles, Terminal } from 'lucide-react'
 import {
   currencyBadgeLabel,
   toCurrencyMap,
   type CurrencyMetadata,
-} from '@/lib/money'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Card,
   CardContent,
@@ -20,17 +18,19 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
-} from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
+} from '@gateway/console-ui/ui/card'
+import { Input } from '@gateway/console-ui/ui/input'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { ArrowRight, Search, Sparkles, Terminal } from 'lucide-react'
+import { useCurrencies } from '@/hooks/use-currencies'
+import { useWorkspace } from '@/hooks/use-workspace'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
 import { modelCapabilityLabels } from './model-capabilities'
 import {
   getActiveTimeWindowModifiers,

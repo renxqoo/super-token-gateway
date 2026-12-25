@@ -132,7 +132,7 @@ export type AdminAsyncTask = {
 }
 
 export type ResolveAsyncTaskInput = {
-  action: 'REFUND' | 'DENY' | 'APPROVE_REFUND' | 'DENY_REFUND'
+  action: 'REFUND' | 'DENY'
   reason: string
 }
 
@@ -263,6 +263,7 @@ export const observabilityApi = {
     limit?: number
     before_started_at?: string
     before_id?: string
+    before_request_id?: string
   }) =>
     http.get<{
       items: AdminRequestLog[]

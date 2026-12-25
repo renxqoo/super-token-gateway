@@ -1,28 +1,29 @@
-import { type TimeWindow } from '@gateway/kernel'
-import { AlertCircle, Clock, Plus, X } from 'lucide-react'
-import { type AdminModel } from '@/api/catalog'
-import { type Channel } from '@/api/channels'
-import { type CurrencyView } from '@/api/currencies'
-import { type AdminOrg } from '@/api/ops'
-import { formatCurrencyOptionLabel } from '@/lib/money'
-import {
-  formatTimeWindowLabel,
-  OPERATION_OPTIONS,
-  TIMEZONE_OPTIONS,
-  WEEKDAY_OPTIONS,
-} from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { formatCurrencyOptionLabel } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { type TimeWindow } from '@gateway/kernel'
+import { AlertCircle, Clock, Plus, X } from 'lucide-react'
+import { type AdminModel } from '@/api/catalog'
+import { type Channel } from '@/api/channels'
+import { type CurrencyView } from '@/api/currencies'
+import { type AdminOrg } from '@/api/ops'
+import {
+  formatTimeWindowLabel,
+  OPERATION_OPTIONS,
+  TIMEZONE_OPTIONS,
+  WEEKDAY_OPTIONS,
+} from '@/lib/pricing'
+import { PricingOrgSelect } from './pricing-org-select'
 
 export const MODIFIER_ANY_VALUE = '__any__'
 
@@ -369,25 +370,14 @@ export function ModifierMatchScopeSection({
           <Label htmlFor='pm-m-org' className='text-[11.5px]'>
             目标组织
           </Label>
-          <Select
+          <PricingOrgSelect
+            id='pm-m-org'
             value={matchOrgId}
             onValueChange={(v) => onChange('matchOrgId', v)}
-          >
-            <SelectTrigger
-              id='pm-m-org'
-              className='w-full min-w-0 bg-[var(--bg-surface)]'
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={MODIFIER_ANY_VALUE}>不限</SelectItem>
-              {orgs.map((org) => (
-                <SelectItem key={org.id} value={org.id}>
-                  {org.name} ({org.settlement_currency})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            emptyValue={MODIFIER_ANY_VALUE}
+            emptyLabel='不限'
+            initialOrgs={orgs}
+          />
         </div>
         <div className='grid min-w-0 gap-1'>
           <Label htmlFor='pm-m-ch' className='text-[11.5px]'>

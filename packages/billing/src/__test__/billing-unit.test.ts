@@ -735,7 +735,14 @@ describe("MemoryQuotaGuard", () => {
     expect(reserved.status).toBe("OK");
 
     expect(
-      await qg.topUpHold(ORG_A, "req-fb", 350n, { minBalanceAtoms: 100n, spendLimitAtoms: 1000n }),
+      await qg.topUpHold(ORG_A, "req-fb", 50n, { minBalanceAtoms: 450n, spendLimitAtoms: 1000n }),
+    ).toEqual({
+      status: "REJECT",
+      reason: "INSUFFICIENT_BALANCE",
+    });
+
+    expect(
+      await qg.topUpHold(ORG_A, "req-fb", 401n, { minBalanceAtoms: 100n, spendLimitAtoms: 1000n }),
     ).toEqual({
       status: "REJECT",
       reason: "INSUFFICIENT_BALANCE",

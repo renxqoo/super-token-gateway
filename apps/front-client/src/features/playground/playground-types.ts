@@ -3,9 +3,10 @@ import {
   type PlaygroundUsage,
 } from '@gateway/ai/playground'
 import { type PlaygroundOperation } from '@gateway/ai/values'
+import { type OptionalRoutingSuffix } from '@gateway/console-ui/lib/playground-utils'
 import { type MarketplaceModel } from '@/api/marketplace'
 
-export type RoutingSuffix = '' | ':floor' | ':nitro' | ':thinking'
+export type RoutingSuffix = OptionalRoutingSuffix
 
 export type MessageTurn = PlaygroundTurn & {
   reasoning?: string
@@ -74,19 +75,26 @@ export function validatePlaygroundRun({
   scopeLabel,
   apiKey,
   targetModel,
+  compareMode,
+  targetModelB,
   userPrompt,
 }: {
   orgId: string | null
   scopeLabel: string
   apiKey: string
   targetModel: string
+  compareMode?: boolean
+  targetModelB?: string
   userPrompt: string
 }): string | null {
   if (!orgId) return `当前没有可用的${scopeLabel}工作空间`
   if (!apiKey.trim()) {
     return `请先填写属于当前${scopeLabel}的 API Key（sk_live_...）`
   }
-  if (!targetModel) return '请选择或填写已发布定价的模型'
+  if (!targetModel.trim()) return '请选择或填写已发布定价的模型'
+  if (compareMode && !targetModelB?.trim()) {
+    return '请选择或填写用于对比的模型 B'
+  }
   if (!userPrompt.trim()) return '请输入提示词'
   return null
 }

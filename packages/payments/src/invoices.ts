@@ -261,18 +261,20 @@ export async function issueInvoiceInTx(
     ? { ...storedProfile, ...explicitProfile }
     : { ...storedProfile };
   const hexOrderId = order.id.replace(/-/g, "").toUpperCase();
-  let invoiceNumber = `INV-${yearMonth}-${hexOrderId.slice(0, 8)}`;
-  const [collision]: { payment_order_id: string }[] =
-    await tx`SELECT payment_order_id FROM public.invoices WHERE invoice_number = ${invoiceNumber}`;
-  if (collision && collision.payment_order_id !== order.id) {
-    invoiceNumber = `INV-${yearMonth}-${hexOrderId.slice(-12)}`;
+  const candidates = [
+    `INV-${yearMonth}-${hexOrderId.slice(-16)}`,
+    `INV-${yearMonth}-${hexOrderId}`,
+    `INV-${yearMonth}-${hexOrderId}-1`,
+  ];
+  for (const invoiceNumber of candidates) {
+    const [inserted]: { id: string }[] =
+      await tx`INSERT INTO public.invoices (organization_id, payment_order_id, invoice_number, currency, amount_cents, status, billing_profile, external_pdf_url) VALUES (${order.organization_id}::uuid, ${order.id}::uuid, ${invoiceNumber}, ${order.fiat_currency}, ${order.fiat_amount_cents}, 'ISSUED', ${tx.json(profile)}, ${sanitizeHttpUrl(pdfUrl) ?? null}) ON CONFLICT DO NOTHING RETURNING id`;
+    if (inserted) return inserted.id;
+    const [existing]: { id: string }[] =
+      await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${order.id}::uuid`;
+    if (existing) return existing.id;
   }
-  const [inserted]: { id: string }[] =
-    await tx`INSERT INTO public.invoices (organization_id, payment_order_id, invoice_number, currency, amount_cents, status, billing_profile, external_pdf_url) VALUES (${order.organization_id}::uuid, ${order.id}::uuid, ${invoiceNumber}, ${order.fiat_currency}, ${order.fiat_amount_cents}, 'ISSUED', ${tx.json(profile)}, ${sanitizeHttpUrl(pdfUrl) ?? null}) ON CONFLICT (payment_order_id) DO NOTHING RETURNING id`;
-  if (inserted) return inserted.id;
-  const [existing]: { id: string }[] =
-    await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${order.id}::uuid`;
-  return existing!.id;
+  failPayment("INVOICE_NUMBER_CONFLICT", "Unable to allocate unique invoice number", 409);
 }
 
 export async function exportInvoicesCsv(

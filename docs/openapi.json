@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway v6",
-    "version": "6.2026122501.0",
+    "version": "6.2026122502.0",
     "description": "Three-surface commercial gateway API: public inference (gateway :8080), developer portal (client :8092), and operator control plane (admin :8093)."
   },
   "paths": {

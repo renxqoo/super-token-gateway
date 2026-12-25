@@ -1,9 +1,12 @@
 import { type PlaygroundUsage } from '@gateway/ai/playground'
 import { type PlaygroundOperation } from '@gateway/ai/values'
+import { type CurrencyCatalog } from '@gateway/console-ui/lib/money'
 import { type SettlementCurrency } from '@gateway/kernel'
 import { type MarketplaceModel } from '@/api/marketplace'
-import { type CurrencyCatalog } from '@/lib/money'
-import { sortRateCards } from '@/features/models/model-pricing'
+import {
+  resolveActiveCardMultiplier,
+  sortRateCards,
+} from '@/features/models/model-pricing'
 import {
   deriveCardFxAtomRatio,
   estimateRateCardCost,
@@ -55,7 +58,13 @@ export function estimatePlaygroundUsageCost(
     card,
     model.pricing.customer_rates,
     orgCurrency,
-    currencies
+    currencies,
+    model.pricing.fx_atom_rates,
+    model.pricing.display_currency
+  )
+  const multiplier = resolveActiveCardMultiplier(
+    model.pricing.time_window_modifiers,
+    card
   )
   const result = estimateRateCardCost({
     card,
@@ -79,10 +88,11 @@ export function estimatePlaygroundUsageCost(
         : {}),
     },
     matrixIndex: card.pricing_spec.matrix?.length ? 0 : null,
-    multiplier: null,
+    multiplier,
     fxAtomRatio,
     outputCurrency: fxAtomRatio ? orgCurrency : card.currency,
     currencies,
+    modelPublicId: model.public_id,
   })
   if (result.formulaUnavailableReason) return undefined
   return result.formattedTotal

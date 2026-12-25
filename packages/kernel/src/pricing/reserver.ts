@@ -62,9 +62,6 @@ function buildBaseUpperUsage(
   measurement: SnapshotReservationMeasurement,
   outputBound: ReservationOutputBound,
 ): Usage {
-  if (outputBound !== "zero" && (!Number.isSafeInteger(outputBound) || outputBound < 0)) {
-    throw new DomainError("billing_ceiling", "outputBound must be a nonnegative safe integer");
-  }
   const { snapshot, card } = compiled;
   if (snapshot.basis === "REQUEST_COMPLETION") {
     const reqCeil = card.raw.ceilings.requests;
@@ -92,17 +89,6 @@ function buildBaseUpperUsage(
       }
     }
     return { characters: chars, requests: "1" };
-  }
-
-  if (
-    (card.activeDimensions.includes("input_tokens") ||
-      card.cliff?.driver.includes("input_tokens")) &&
-    exceedsVisibleInputCeiling(card.raw.ceilings.input_tokens, measurement.visibleInputTokens)
-  ) {
-    throw new DomainError(
-      "input_reservation_ceiling",
-      "Visible input estimate exceeds the configured input token ceiling",
-    );
   }
 
   const usage: Usage = {};
@@ -249,10 +235,34 @@ export function quoteCompiledSnapshotReservation(
   outputBound: ReservationOutputBound,
 ): SnapshotReservationQuote {
   const { card, snapshot } = compiled;
+  if (outputBound !== "zero" && (!Number.isSafeInteger(outputBound) || outputBound < 0)) {
+    throw new DomainError("billing_ceiling", "outputBound must be a nonnegative safe integer");
+  }
+  if (
+    snapshot.basis === "PROVIDER_USAGE" &&
+    (card.formula !== null ||
+      card.activeDimensions.includes("input_tokens") ||
+      (card.cliff?.driver.includes("input_tokens") ?? false)) &&
+    exceedsVisibleInputCeiling(card.raw.ceilings.input_tokens, measurement.visibleInputTokens)
+  ) {
+    throw new DomainError(
+      "input_reservation_ceiling",
+      "Visible input estimate exceeds the configured input token ceiling",
+    );
+  }
+  if (
+    snapshot.basis === "PROVIDER_USAGE" &&
+    outputBound !== "zero" &&
+    outputBound > 0 &&
+    (card.formula !== null ||
+      card.activeDimensions.includes("output_tokens") ||
+      (card.cliff?.driver.includes("output_tokens") ?? false)) &&
+    card.raw.ceilings.output_tokens !== undefined &&
+    BigInt(outputBound) > BigInt(card.raw.ceilings.output_tokens)
+  ) {
+    throw new DomainError("billing_ceiling", "Output bound exceeds reservation ceiling");
+  }
   if (card.formula !== null) {
-    if (outputBound !== "zero" && (!Number.isSafeInteger(outputBound) || outputBound < 0)) {
-      throw new DomainError("billing_ceiling", "outputBound must be a nonnegative safe integer");
-    }
     let supplierReserveMajor = undefined;
     if (card.formula.usesSupplierCost) {
       if (!compiled.baselineSupplier) {

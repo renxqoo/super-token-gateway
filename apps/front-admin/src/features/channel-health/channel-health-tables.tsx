@@ -1,22 +1,18 @@
 import { type UseQueryResult } from '@tanstack/react-query'
-import { Activity, RotateCcw, SlidersHorizontal } from 'lucide-react'
-import {
-  type ChannelHealthEvent,
-  type ChannelHealthEventType,
-  type ChannelHealthSummaryItem,
-} from '@/api/channel-health'
-import { type KeysetCursor } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { FilterToolbar } from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
 import {
   Table,
   TableBody,
@@ -24,12 +20,16 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@gateway/console-ui/ui/table'
+import { Activity, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import {
+  type ChannelHealthEvent,
+  type ChannelHealthEventType,
+  type ChannelHealthSummaryItem,
+} from '@/api/channel-health'
+import { type KeysetCursor } from '@/api/shared'
 import { ProviderBadge } from '@/components/display/provider-badge'
 import { StatusBadge } from '@/components/display/status-badge'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { FilterToolbar } from '@/components/page/filter-toolbar'
-import { QueryContent } from '@/components/page/query-content'
 import {
   describeChannelRuntimeState,
   formatBalanceSummary,

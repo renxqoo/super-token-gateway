@@ -20,11 +20,22 @@ import { GatewayError, readBounded, type FastUpstreamResult } from "@gateway/con
 import { fastUuidV7 } from "@gateway/db";
 import { formatAtomsToDecimal } from "@gateway/kernel";
 import { extractUpstreamAsyncTaskId, normalizeInitialAsyncTaskStatus } from "@gateway/providers";
-import { formatPublicAsyncTask, persistVideoAsyncTask } from "../../../async-tasks-store.ts";
+import {
+  formatPublicAsyncTask,
+  persistVideoAsyncTask,
+  updateAsyncTaskChargeId,
+  type AsyncTaskRequestPricingContext,
+  type GatewayAsyncTaskRecord,
+} from "../../../async-tasks-store.ts";
 import { buildRateLimitResponseHeaders } from "../../../rate-limit-headers.ts";
 import type { DispatchCandidate } from "../../../routing.ts";
 import type { RequestAccounting } from "../../accounting.ts";
-import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
+import {
+  sanitizeUpstreamContentType,
+  type AttemptResult,
+  type GatewayDeps,
+  type RequestContext,
+} from "../../types.ts";
 
 const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -212,8 +223,10 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
   }
 
   const latencyMs = performance.now() - attemptStartedAtMs;
+  const successStatus = upstreamStatus >= 200 && upstreamStatus < 300 ? upstreamStatus : 200;
+  const isNullBodyStatus = successStatus === 204 || successStatus === 205;
 
-  if (!isJsonContentType(upstreamContentType)) {
+  if (!isJsonContentType(upstreamContentType) || (isNullBodyStatus && respBytes.byteLength === 0)) {
     const usage: Usage = {
       input_tokens: String(decoded.estimatedInputTokens),
       output_tokens: "0",
@@ -233,7 +246,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
         channel_id: candidate.route.channelId,
         channel_key_hint: candidate.channelKey.secretHint,
         upstream_model: candidate.route.upstreamModelId,
-        status: 200,
+        status: successStatus,
         latency_ms: Math.max(0, Math.trunc(latencyMs)),
         ttft_ms: Math.max(0, Math.trunc(latencyMs)),
         retry_kind: null,
@@ -243,13 +256,17 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
         chargeId: settled.result.chargeId,
         channelId: candidate.route.channelId,
         modelPublicId: candidate.model.publicId,
-        httpStatus: 200,
+        httpStatus: successStatus,
         durationMs: performance.now() - decoded.startedAtMs,
         ttftMs: latencyMs,
       });
     }
     const headers: Record<string, string> = {
-      "content-type": upstreamContentType || "application/octet-stream",
+      "content-type": sanitizeUpstreamContentType(
+        upstreamContentType,
+        "application/octet-stream",
+        "application/octet-stream",
+      ),
       "x-request-id": ctx.requestId,
       "x-gateway-channel": candidate.route.channel.name,
       "x-gateway-cost-decimal": formatAtomsToDecimal(settled.customerCostAtoms, {
@@ -261,7 +278,10 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     };
     return {
       kind: "response",
-      response: new Response(respBytes as BodyInit, { status: 200, headers }),
+      response: new Response(isNullBodyStatus ? null : (respBytes as BodyInit), {
+        status: successStatus,
+        headers,
+      }),
     };
   }
 
@@ -445,11 +465,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
           : typeof rawJson.response_id === "string"
             ? rawJson.response_id
             : null;
-  const routeKey = `${candidate.model.id}:${candidate.route.channelId}`;
-  const activeCustomerSnap =
-    ctx.admitted.customerSnapshotsByRouteKey?.get(routeKey) ??
-    ctx.admitted.customerSnapshotsByModelId.get(candidate.model.id) ??
-    null;
+  const activeCustomerSnap = accounting.getCustomerSnapshot(candidate);
   const responseExtractors = activeCustomerSnap?.card.formula?.customExtractors;
   const responseCustomMetrics =
     responseExtractors && responseExtractors.length > 0
@@ -462,7 +478,48 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
           ...responseCustomMetrics,
         }
       : undefined;
+
+  const plannedChargeId = videoTaskUuid !== null ? fastUuidV7() : undefined;
+  let persistedTask: GatewayAsyncTaskRecord | null = null;
+  if (videoTaskUuid !== null && upstreamVideoTaskId !== null) {
+    const requestPricingContext: AsyncTaskRequestPricingContext | null =
+      decoded.pricingAttrs || decoded.requestMetrics || ctx.admitted.requestCustomMetrics
+        ? {
+            ...(decoded.pricingAttrs ? { attrs: decoded.pricingAttrs } : {}),
+            ...(decoded.requestMetrics ? { requestMetrics: decoded.requestMetrics } : {}),
+            ...(ctx.admitted.requestCustomMetrics
+              ? { requestCustomMetrics: ctx.admitted.requestCustomMetrics }
+              : {}),
+          }
+        : null;
+    try {
+      persistedTask = await persistVideoAsyncTask(deps.db, {
+        taskUuid: videoTaskUuid,
+        requestId: ctx.requestId,
+        chargeId: plannedChargeId ?? null,
+        organizationId: apiKey.organizationId,
+        apiKeyId: apiKey.id,
+        channelId: candidate.route.channelId,
+        channelKeyId: candidate.channelKey.id,
+        modelPublicId: candidate.model.publicId,
+        upstreamTaskId: upstreamVideoTaskId,
+        status: normalizeInitialAsyncTaskStatus(rawJson, prepared.resolvedProvider.config),
+        resultJson: rawJson,
+        requestPricingContext,
+        nowIso: new Date(deps.nowMs()).toISOString(),
+      });
+    } catch {
+      await accounting.releaseOnFailure({
+        candidate,
+        latencyMs,
+        errorCode: "async_task_persist_failed",
+      });
+      throw new GatewayError(503, "async_task_persist_failed", "Failed to persist async task");
+    }
+  }
+
   const settled = await accounting.settleSuccess({
+    ...(plannedChargeId ? { chargeId: plannedChargeId } : {}),
     candidate,
     primaryCandidate,
     usage,
@@ -470,32 +527,25 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     latencyMs,
     ttftMs: latencyMs,
     responseId,
+    ...(blockedMessage ? { errorCode: blockedCode } : {}),
   });
   const outTokens = Number(usage.output_tokens ?? 0);
   deps.router.recordKeySuccess(candidate.channelKey.id);
   deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs, outTokens, latencyMs);
   deps.metrics.recordTtft(latencyMs);
 
-  if (videoTaskUuid !== null && upstreamVideoTaskId !== null) {
-    const persisted = await persistVideoAsyncTask(deps.db, {
-      taskUuid: videoTaskUuid,
-      requestId: ctx.requestId,
-      chargeId: settled.result.chargeId,
-      organizationId: apiKey.organizationId,
-      apiKeyId: apiKey.id,
-      channelId: candidate.route.channelId,
-      channelKeyId: candidate.channelKey.id,
-      modelPublicId: candidate.model.publicId,
-      upstreamTaskId: upstreamVideoTaskId,
-      status: normalizeInitialAsyncTaskStatus(rawJson, prepared.resolvedProvider.config),
-      resultJson: rawJson,
-      nowIso: new Date(deps.nowMs()).toISOString(),
-    });
-    clientJson = formatPublicAsyncTask(persisted) as unknown as Record<string, unknown>;
+  if (persistedTask !== null) {
+    if (settled.result.chargeId && settled.result.chargeId !== persistedTask.charge_id) {
+      await updateAsyncTaskChargeId(deps.db, persistedTask.id, settled.result.chargeId).catch(
+        () => undefined,
+      );
+      persistedTask = { ...persistedTask, charge_id: settled.result.chargeId };
+    }
+    clientJson = formatPublicAsyncTask(persistedTask) as unknown as Record<string, unknown>;
     responseModified = true;
   }
 
-  const finalStatus = blockedMessage ? blockedStatus : 200;
+  const finalStatus = blockedMessage ? blockedStatus : successStatus;
   if (
     deps.requestLogWriter.mode === "full" ||
     (deps.requestLogWriter.mode === "errors_only" && finalStatus >= 400)
@@ -524,7 +574,13 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
   }
 
   const headers: Record<string, string> = {
-    "content-type": binaryResponse ? binaryResponse.contentType : "application/json",
+    "content-type": binaryResponse
+      ? sanitizeUpstreamContentType(
+          binaryResponse.contentType,
+          "application/octet-stream",
+          "application/octet-stream",
+        )
+      : "application/json",
     "x-request-id": ctx.requestId,
     "x-gateway-channel": candidate.route.channel.name,
     "x-gateway-cost-decimal": formatAtomsToDecimal(settled.customerCostAtoms, {
@@ -556,7 +612,10 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
   if (binaryResponse) {
     return {
       kind: "response",
-      response: new Response(binaryResponse.bytes as BodyInit, { status: 200, headers }),
+      response: new Response(isNullBodyStatus ? null : (binaryResponse.bytes as BodyInit), {
+        status: successStatus,
+        headers,
+      }),
     };
   }
 
@@ -566,8 +625,12 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
   return {
     kind: "response",
     response: new Response(
-      responseModified ? stringifyExact(clientJson) : (respBytes as BodyInit),
-      { status: 200, headers },
+      isNullBodyStatus
+        ? null
+        : responseModified
+          ? stringifyExact(clientJson)
+          : (respBytes as BodyInit),
+      { status: successStatus, headers },
     ),
   };
 }

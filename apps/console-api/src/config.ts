@@ -61,6 +61,7 @@ export type ConsoleConfig = {
   readonly trustedProxyCidrs: readonly string[];
   readonly alertSigningSecret: string;
   readonly adminBootstrapToken?: string | undefined;
+  readonly smtpConfiguredFallback: boolean;
   readonly oauth: ConsoleOAuthConfig;
   readonly payments: ConsolePaymentsConfig;
 };
@@ -175,6 +176,8 @@ function loadPaymentsConfig(
           secretKey: stripeKey,
           webhookSecret: stripeWebhook,
           apiBaseUrl: env.STRIPE_API_BASE_URL?.trim() || undefined,
+          returnUrl: env.STRIPE_RETURN_URL?.trim() || undefined,
+          cancelUrl: env.STRIPE_CANCEL_URL?.trim() || undefined,
           http,
         }
       : undefined;
@@ -295,7 +298,7 @@ export function loadConsoleConfig(
     keyPepper,
     encryptionKeyring: parseEncryptionKeyring(rawEncryptionKeys),
     gatewayBaseUrl: (env.GATEWAY_BASE_URL?.trim() || "http://127.0.0.1:8080").replace(/\/+$/, ""),
-    dbMaxConnections: parseIntInRange(env.DB_MAX_CONNECTIONS, 12, 1, 12, "DB_MAX_CONNECTIONS"),
+    dbMaxConnections: parseIntInRange(env.DB_MAX_CONNECTIONS, 12, 1, 100, "DB_MAX_CONNECTIONS"),
     sessionTtlSec: parseIntInRange(
       env.SESSION_TTL_SEC,
       7 * 86_400,
@@ -316,6 +319,7 @@ export function loadConsoleConfig(
     trustedProxyCidrs,
     alertSigningSecret,
     adminBootstrapToken: env.ADMIN_BOOTSTRAP_TOKEN?.trim() || undefined,
+    smtpConfiguredFallback: Boolean(env.SMTP_HOST?.trim()),
     oauth: loadOAuthConfig(env),
     payments: loadPaymentsConfig(env, allowPrivateUpstream, privateUpstreamCidrs),
   };

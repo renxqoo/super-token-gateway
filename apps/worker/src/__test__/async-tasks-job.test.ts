@@ -111,7 +111,10 @@ describe("Worker async-tasks polling, cloud signing, and background calibration"
             },
           ];
         }
-        if (q.startsWith("UPDATE public.async_tasks")) {
+        if (
+          q.startsWith("UPDATE public.async_tasks") &&
+          !q.includes("failure_category = 'TIMEOUT'")
+        ) {
           return [{ id: "updated" }];
         }
         return [];

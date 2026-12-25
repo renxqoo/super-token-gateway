@@ -1,10 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { opsApi } from '@/api'
+import {
+  atomsToDecimal,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
 import { type SettlementCurrency } from '@gateway/kernel'
 import { toast } from 'sonner'
 import { type UpdatePlatformSettingsInput } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
-import { atomsToDecimal, type CurrencyRegistry } from '@/lib/money'
 
 export function readAtomsSetting(
   raw: unknown,

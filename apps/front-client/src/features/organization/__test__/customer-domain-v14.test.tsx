@@ -1,12 +1,12 @@
 import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { type ClientEnterpriseApplication } from '@/api/enterprise-applications'
 import { type EnterpriseOnboardingMode, type OrgListItem } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
-import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -393,7 +393,7 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
   beforeEach(() => {
     clientServer.reset()
     useAuthStore.getState().reset()
-    useCurrencyStore.getState().reset()
+    resetCurrencyRegistry()
     useWorkspaceStore.getState().reset()
   })
 

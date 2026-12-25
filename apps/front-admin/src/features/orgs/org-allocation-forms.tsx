@@ -1,164 +1,36 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { opsApi } from '@/api'
-import { Plus, X } from 'lucide-react'
-import { toast } from 'sonner'
+import { useMutation } from '@tanstack/react-query'
+import { orgsApi } from '@/api'
+import { localInputToIso } from '@gateway/console-ui/lib/datetime'
 import {
-  type AdminMemberAllocation,
-  type AdminOrg,
-  type AdminOrgMember,
-  type UpsertMemberAllocationInput,
-} from '@/api/ops'
-import { describeError } from '@/lib/api-error'
-import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
-import {
-  atomsToDecimal,
   currencyUnitLabel,
   decimalToAtoms,
   isValidCurrencyAmount,
-} from '@/lib/money'
-import { uuidSchema } from '@/lib/validation'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/lib/money'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { Plus, X } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+  type AdminOrg,
+  type AdminOrgMember,
+  type UpsertMemberAllocationInput,
+} from '@/api/orgs'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 
-export function EditAllocationDialog({
-  org,
-  allocation,
-  onClose,
-}: {
-  org: AdminOrg
-  allocation: AdminMemberAllocation
-  onClose: () => void
-}) {
-  const queryClient = useQueryClient()
-  const { registry } = useCurrencies()
-  const [amount, setAmount] = useState(
-    atomsToDecimal(allocation.allocated_atoms, org.settlement_currency, {
-      registry,
-    })
-  )
-  const [expiresAt, setExpiresAt] = useState(
-    isoToLocalInput(allocation.expires_at ?? undefined)
-  )
-  const [reason, setReason] = useState(allocation.reason ?? '')
-  const [error, setError] = useState<string | null>(null)
-
-  const mutation = useMutation({
-    mutationFn: () => {
-      if (
-        !isValidCurrencyAmount(amount, org.settlement_currency, { registry })
-      ) {
-        throw new Error(`配额金额无效（正数 ${org.settlement_currency}）`)
-      }
-      const expiresIso = expiresAt
-        ? localInputToIso(expiresAt, allocation.expires_at)
-        : null
-      if (expiresAt && !expiresIso) throw new Error('过期时间格式无效')
-      return opsApi.updateOrgAllocation(org.id, allocation.id, {
-        allocated_atoms: decimalToAtoms(amount, org.settlement_currency, {
-          registry,
-        }),
-        expires_at: expiresIso ?? null,
-        reason: reason.trim() ? reason.trim() : null,
-      })
-    },
-    onSuccess: () => {
-      toast.success('成员子配额已更新')
-      void queryClient.invalidateQueries({
-        queryKey: ['admin-org-allocations', org.id],
-      })
-      void queryClient.invalidateQueries({
-        queryKey: ['admin-org-members', org.id],
-      })
-      onClose()
-    },
-    onError: (err) => setError(describeError(err).message),
-  })
-
-  return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-[480px]'>
-        <DialogHeader>
-          <DialogTitle>编辑成员配额</DialogTitle>
-          <DialogDescription className='font-mono-tabular'>
-            成员：{allocation.user_email ?? allocation.user_id}
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setError(null)
-            mutation.mutate()
-          }}
-          className='space-y-4'
-        >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-1.5'>
-            <Label htmlFor='edit-alloc-amt'>
-              配额上限（{currencyUnitLabel(org.settlement_currency, registry)}）
-            </Label>
-            <Input
-              id='edit-alloc-amt'
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-              className='font-mono-tabular font-semibold'
-              required
-            />
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='edit-alloc-exp'>到期时间（可选）</Label>
-            <Input
-              id='edit-alloc-exp'
-              type='datetime-local'
-              value={expiresAt}
-              onChange={(event) => setExpiresAt(event.target.value)}
-              className='font-mono-tabular'
-            />
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='edit-alloc-reason'>备注原因</Label>
-            <Input
-              id='edit-alloc-reason'
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending ? '保存中…' : '保存'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
+export { EditAllocationDialog } from './edit-allocation-dialog'
 
 export function OrgAllocationForms({
   org,
@@ -203,7 +75,7 @@ export function OrgAllocationForms({
       }
       const expiresIso = expiresAt ? localInputToIso(expiresAt) : null
       if (expiresAt && !expiresIso) throw new Error('过期时间格式无效')
-      return opsApi.upsertOrgAllocation(org.id, {
+      return orgsApi.upsertOrgAllocation(org.id, {
         user_id: effectiveUserId,
         allocated_atoms: decimalToAtoms(amount, org.settlement_currency, {
           registry,
@@ -245,7 +117,7 @@ export function OrgAllocationForms({
           ...(batchReason.trim() ? { reason: batchReason.trim() } : {}),
         })
       )
-      return opsApi.batchUpsertOrgAllocations(org.id, { items })
+      return orgsApi.batchUpsertOrgAllocations(org.id, { items })
     },
     onSuccess: ({ data }) => {
       toast.success(`已批量分配 ${data.items.length} 条成员配额`)
@@ -333,6 +205,7 @@ export function OrgAllocationForms({
               <Input
                 id='alloc-exp'
                 type='datetime-local'
+                step={1}
                 value={expiresAt}
                 onChange={(event) => setExpiresAt(event.target.value)}
                 className='font-mono-tabular'
@@ -389,7 +262,7 @@ export function OrgAllocationForms({
               <Input
                 id='alloc-batch-amt'
                 value={batchAmount}
-                onChange={(e) => setBatchAmount(e.target.value)}
+                onChange={(event) => setBatchAmount(event.target.value)}
                 placeholder='例如 20.00'
                 className='font-mono-tabular font-semibold'
               />
@@ -399,7 +272,7 @@ export function OrgAllocationForms({
               <Input
                 id='alloc-batch-reason'
                 value={batchReason}
-                onChange={(e) => setBatchReason(e.target.value)}
+                onChange={(event) => setBatchReason(event.target.value)}
                 placeholder='月度统一额度'
               />
             </div>

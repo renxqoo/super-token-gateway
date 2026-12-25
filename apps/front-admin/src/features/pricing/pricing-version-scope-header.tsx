@@ -1,63 +1,26 @@
-import { type PricingSide } from '@gateway/kernel'
-import { Info, Lock } from 'lucide-react'
-import { type AdminModel } from '@/api/catalog'
-import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import {
   formatCurrencyOptionLabel,
   formatCurrencyShortLabel,
   type CurrencyMeta,
   type CurrencyRegistry,
-} from '@/lib/money'
-import { OPERATION_OPTIONS, summarizePriceVersion } from '@/lib/pricing'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/lib/money'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { type PricingSide } from '@gateway/kernel'
+import { Info, Lock } from 'lucide-react'
+import { type AdminModel } from '@/api/catalog'
+import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
+import { OPERATION_OPTIONS, summarizePriceVersion } from '@/lib/pricing'
+import { type PriceVersionDialogMode } from './pricing-version-dialog-meta'
 import { WILDCARD_MODEL } from './pricing-version-payload'
-
-export type PriceVersionDialogMode =
-  'create' | 'adjust' | 'revise' | 'clone_scope'
-
-export const DIALOG_MODE_COPY: Record<
-  PriceVersionDialogMode,
-  {
-    readonly title: string
-    readonly submitLabel: string
-    readonly effectiveLabel: string
-    readonly successToast: string
-  }
-> = {
-  create: {
-    title: '新建标准价目版本 · V11 精确有理数引擎',
-    submitLabel: '发布价目版本',
-    effectiveLabel: '生效时间（留空立即生效）',
-    successToast: '新价目版本已发布并刷新网关配置纪元',
-  },
-  adjust: {
-    title: '调价发布新版本 · V11 精确有理数引擎',
-    submitLabel: '发布新版本',
-    effectiveLabel: '生效时间（留空立即生效）',
-    successToast: '新价目版本已发布并自动替代旧版',
-  },
-  revise: {
-    title: '修改预约价目 · V11 精确有理数引擎',
-    submitLabel: '保存预约修订',
-    effectiveLabel: '预约生效时间（须晚于当前时间）',
-    successToast: '已原子撤销原预约并发布新预约版本',
-  },
-  clone_scope: {
-    title: '另存为其他币种/操作 · V11 精确有理数引擎',
-    submitLabel: '发布价目版本',
-    effectiveLabel: '生效时间（留空立即生效）',
-    successToast: '新维度价目版本已发布并刷新网关配置纪元',
-  },
-}
 
 type Props = {
   mode: PriceVersionDialogMode

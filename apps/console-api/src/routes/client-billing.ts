@@ -13,9 +13,12 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  assertDateBounds,
+  defaultUtcDateRange,
   parseJsonField,
   parseQuery,
   requireUuid,
+  sliceCursorPage,
   TS_ISO_FMT,
   TS_ISO_US_FMT,
   utcDateRangeToBounds,
@@ -110,13 +113,6 @@ export function parseUsageBatchWindow(
     startIso: new Date(startMs).toISOString(),
     endIso: new Date(startMs + 60_000).toISOString(),
   };
-}
-
-function defaultUtcDateRange(days: number): { from: string; to: string } {
-  const now = new Date();
-  const to = now.toISOString().slice(0, 10);
-  const from = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
-  return { from, to };
 }
 
 async function queryChargesForTransaction(
@@ -262,20 +258,27 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
       LIMIT ${query.limit + 1}
     `;
 
-    const hasMore = rows.length > query.limit;
-    const slicedRows = rows.slice(0, query.limit);
-    const rawItems = slicedRows.map((row) => {
-      const rest = { ...row };
-      delete rest.cursor_ts;
-      return {
-        ...rest,
-        grant_breakdown: parseJsonField(row.grant_breakdown, []),
-        batch_count: Math.max(1, Number(row.batch_count ?? 1)),
-        batch_request_ids: Array.isArray(row.batch_request_ids)
-          ? row.batch_request_ids.map(String)
-          : [],
-      };
-    });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (lastRaw) => ({
+        before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at,
+        before_id: lastRaw.id,
+      }),
+      (row) => {
+        const rest = { ...row };
+        delete rest.cursor_ts;
+        return {
+          ...rest,
+          grant_breakdown: parseJsonField(row.grant_breakdown, []),
+          batch_count: Math.max(1, Number(row.batch_count ?? 1)),
+          batch_request_ids: Array.isArray(row.batch_request_ids)
+            ? row.batch_request_ids.map(String)
+            : [],
+        };
+      },
+    );
+    const rawItems = page.items;
 
     const legacyWindowsByStart = new Map<
       string,
@@ -373,13 +376,9 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
       };
     });
 
-    const lastRaw = slicedRows.at(-1);
     return c.json({
       items,
-      next_cursor:
-        hasMore && lastRaw
-          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
-          : null,
+      next_cursor: page.nextCursor,
     });
   });
 
@@ -447,14 +446,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
     const nowMs = Date.now();
     const toIso = query.to ?? new Date(nowMs).toISOString();
     const fromIso = query.from ?? new Date(Date.parse(toIso) - 30 * 86_400_000).toISOString();
-    const fromMs = Date.parse(fromIso);
-    const toMs = Date.parse(toIso);
-    if (fromMs > toMs) {
-      throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
-    }
-    if (toMs - fromMs > 93 * 86_400_000) {
-      throw new GatewayError(400, "invalid_date_range", "Usage query range cannot exceed 93 days");
-    }
+    assertDateBounds(fromIso, toIso, 93);
 
     const rows = await deps.db<(CustomerUsageChargeView & { cursor_ts?: string | undefined })[]>`
       SELECT
@@ -500,21 +492,20 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
       LIMIT ${query.limit + 1}
     `;
 
-    const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit);
-    const items: CustomerUsageChargeView[] = sliced.map((row) => {
-      const rest = { ...row };
-      delete rest.cursor_ts;
-      return rest;
-    });
-    const lastRaw = sliced.at(-1);
-    return c.json({
-      items,
-      next_cursor:
-        hasMore && lastRaw
-          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
-          : null,
-    });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (lastRaw) => ({
+        before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at,
+        before_id: lastRaw.id,
+      }),
+      (row): CustomerUsageChargeView => {
+        const rest = { ...row };
+        delete rest.cursor_ts;
+        return rest;
+      },
+    );
+    return c.json({ items: page.items, next_cursor: page.nextCursor });
   });
 
   app.get("/api/v1/orgs/:orgId/usage/summary", requireClient, async (c) => {
@@ -526,42 +517,60 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
     const defaults = defaultUtcDateRange(30);
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
+    assertDateBounds(`${from}T00:00:00.000Z`, `${to}T00:00:00.000Z`, 93);
     const { startIso, endExclusiveIso } = utcDateRangeToBounds(from, to);
 
     const [rows, [rejectedRow]] = await Promise.all([
-      deps.db<CustomerUsageDailyRollupView[]>`
-        SELECT
-          to_char(day, 'YYYY-MM-DD') AS day,
-          organization_id,
-          api_key_id,
-          model_id,
-          customer_currency,
-          sum(request_count)::text AS request_count,
-          sum(error_count)::text AS error_count,
-          sum(input_tokens)::text AS input_tokens,
-          sum(output_tokens)::text AS output_tokens,
-          sum(cache_read_tokens)::text AS cache_read_tokens,
-          sum(reasoning_tokens)::text AS reasoning_tokens,
-          sum(customer_cost_atoms)::text AS customer_cost_atoms,
-          sum(refunded_atoms)::text AS refunded_atoms
-        FROM public.usage_daily_rollups
-        WHERE organization_id = ${orgId}::uuid
-          AND day >= ${from}::date
-          AND day <= ${to}::date
-          AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
-          AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
-          AND (
-            ${memberFilter}::uuid IS NULL
-            OR api_key_id IN (
-              SELECT id
-              FROM public.api_keys
-              WHERE organization_id = ${orgId}::uuid
-                AND member_user_id = ${memberFilter}::uuid
-            )
-          )
-        GROUP BY day, organization_id, api_key_id, model_id, customer_currency
-        ORDER BY day DESC, model_id ASC
-      `,
+      memberFilter
+        ? deps.db<CustomerUsageDailyRollupView[]>`
+            SELECT
+              to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+              organization_id,
+              coalesce(api_key_id, '00000000-0000-0000-0000-000000000000'::uuid) AS api_key_id,
+              model_id,
+              customer_currency,
+              count(*)::text AS request_count,
+              count(*) FILTER (WHERE status = 'ERROR')::text AS error_count,
+              coalesce(sum(input_tokens), 0)::text AS input_tokens,
+              coalesce(sum(output_tokens), 0)::text AS output_tokens,
+              coalesce(sum(cache_read_tokens), 0)::text AS cache_read_tokens,
+              coalesce(sum(reasoning_tokens), 0)::text AS reasoning_tokens,
+              coalesce(sum(customer_cost_atoms), 0)::text AS customer_cost_atoms,
+              coalesce(sum(refunded_atoms), 0)::text AS refunded_atoms
+            FROM public.usage_charges
+            WHERE organization_id = ${orgId}::uuid
+              AND member_user_id = ${memberFilter}::uuid
+              AND created_at >= ${startIso}::timestamptz
+              AND created_at < ${endExclusiveIso}::timestamptz
+              AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
+              AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
+            GROUP BY 1, organization_id, coalesce(api_key_id, '00000000-0000-0000-0000-000000000000'::uuid), model_id, customer_currency
+            ORDER BY day DESC, model_id ASC
+          `
+        : deps.db<CustomerUsageDailyRollupView[]>`
+            SELECT
+              to_char(day, 'YYYY-MM-DD') AS day,
+              organization_id,
+              api_key_id,
+              model_id,
+              customer_currency,
+              sum(request_count)::text AS request_count,
+              sum(error_count)::text AS error_count,
+              sum(input_tokens)::text AS input_tokens,
+              sum(output_tokens)::text AS output_tokens,
+              sum(cache_read_tokens)::text AS cache_read_tokens,
+              sum(reasoning_tokens)::text AS reasoning_tokens,
+              sum(customer_cost_atoms)::text AS customer_cost_atoms,
+              sum(refunded_atoms)::text AS refunded_atoms
+            FROM public.usage_daily_rollups
+            WHERE organization_id = ${orgId}::uuid
+              AND day >= ${from}::date
+              AND day <= ${to}::date
+              AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
+              AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
+            GROUP BY day, organization_id, api_key_id, model_id, customer_currency
+            ORDER BY day DESC, model_id ASC
+          `,
       deps.db<{ gateway_rejected_count: string }[]>`
         SELECT count(*)::text AS gateway_rejected_count
         FROM public.inference_request_logs l

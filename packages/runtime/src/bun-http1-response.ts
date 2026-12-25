@@ -11,14 +11,13 @@ import {
   FAST_BUFFER_MAX,
 } from "./bun-http1-codec.ts";
 import { GatewayError } from "@gateway/contracts";
-import { markUpstream } from "./transport-timing.ts";
-import {
-  createGunzip,
-  createInflate,
-  createBrotliDecompress,
-  createZstdDecompress,
-} from "node:zlib";
 import { PassThrough, Readable, pipeline } from "node:stream";
+import {
+  canDecompressEncodings,
+  createDecompressionChain,
+  parseContentEncodings,
+} from "./http-response-decode.ts";
+import { markUpstream } from "./transport-timing.ts";
 
 const STREAM_HIGH_WATER_BYTES = 256 * 1024;
 
@@ -474,12 +473,13 @@ export function createHttp1ResponseHandler({
       return;
     }
 
-    const encodings = parsed.contentEncoding
-      ? parsed.contentEncoding
-          .split(",")
-          .map((value) => value.trim().toLowerCase())
-          .filter((value) => value && value !== "identity")
-      : [];
+    let encodings: string[];
+    try {
+      encodings = parseContentEncodings(parsed.contentEncoding);
+    } catch (err) {
+      failExchange(conn, ex, err);
+      return;
+    }
 
     const isSse = /^text\/event-stream(?:\s*;|$)/i.test(parsed.contentType);
     if (encodings.length === 0 && isSse && ex.fastMode && ex.resolveFast) {
@@ -524,15 +524,7 @@ export function createHttp1ResponseHandler({
       return;
     }
 
-    const decompressors = {
-      gzip: createGunzip,
-      "x-gzip": createGunzip,
-      deflate: createInflate,
-      br: createBrotliDecompress,
-      zstd: createZstdDecompress,
-    };
-
-    if (encodings.length > 0 && encodings.every((value) => Object.hasOwn(decompressors, value))) {
+    if (canDecompressEncodings(encodings)) {
       let outputHeaders: Headers;
       try {
         outputHeaders =
@@ -554,9 +546,7 @@ export function createHttp1ResponseHandler({
         return;
       }
       const input = new PassThrough();
-      const streams = encodings
-        .reverse()
-        .map((value) => decompressors[value as keyof typeof decompressors]());
+      const streams = createDecompressionChain(encodings);
       const tail = streams.at(-1)!;
       const webBody = Readable.toWeb(tail, {
         strategy: { highWaterMark: 16384, size: (chunk: Uint8Array) => chunk.byteLength },

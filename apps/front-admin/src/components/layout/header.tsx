@@ -2,10 +2,10 @@ import { type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useRouterState } from '@tanstack/react-router'
 import { opsApi } from '@/api'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { SidebarTrigger } from '@gateway/console-ui/ui/sidebar'
 import { Bell } from 'lucide-react'
-import { cn } from '@/lib/utils'
 import { useTodoDrawer } from '@/context/todo-drawer-context'
-import { SidebarTrigger } from '@/components/ui/sidebar'
 import { resolveBreadcrumb } from './route-title'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {

@@ -5,6 +5,7 @@ import {
   isCidrListSubset,
   isCidrSubset,
   isForbiddenPrivateHostname,
+  normalizeAddress,
   normalizeCidrList,
   validateBaseUrl,
   validateCidr,
@@ -94,5 +95,48 @@ describe("V13-1 real client IP extraction and CIDR validation", () => {
     }
     expect(isForbiddenPrivateHostname("api.example.com")).toBe(false);
     expect(validateBaseUrl("https://api.example.com/v1", false).hostname).toBe("api.example.com");
+  });
+
+  test("symptom: uppercase, expanded, and hex IPv4-mapped IPv6 addresses bypass IPv4 normalization and CIDR checks", () => {
+    const loopbackForms = [
+      "::ffff:127.0.0.1",
+      "::FFFF:127.0.0.1",
+      "0:0:0:0:0:ffff:127.0.0.1",
+      "0000:0000:0000:0000:0000:FFFF:127.0.0.1",
+      "::ffff:7f00:0001",
+      "::FFFF:7F00:1",
+      "0:0:0:0:0:ffff:7f00:1",
+      "0000:0000:0000:0000:0000:ffff:7f00:0001",
+    ];
+    for (const form of loopbackForms) {
+      expect(normalizeAddress(form), form).toBe("127.0.0.1");
+      expect(validateCidr(form), form).toBe("127.0.0.1/32");
+      expect(inCidrs(form, ["127.0.0.0/8"]), form).toBe(true);
+      expect(inCidrs(form, ["10.0.0.0/8"]), form).toBe(false);
+    }
+
+    const clientForms = [
+      "::FFFF:203.0.113.10",
+      "0:0:0:0:0:ffff:203.0.113.10",
+      "::ffff:cb00:710a",
+      "0:0:0:0:0:FFFF:CB00:710A",
+    ];
+    for (const proxyForm of ["::FFFF:10.1.2.3", "0:0:0:0:0:ffff:0a01:0203"]) {
+      for (const clientForm of clientForms) {
+        expect(
+          clientAddress(proxyForm, clientForm, ["10.0.0.0/8"]),
+          `${proxyForm} -> ${clientForm}`,
+        ).toBe("203.0.113.10");
+        expect(inCidrs(clientForm, ["203.0.113.0/24"]), clientForm).toBe(true);
+      }
+    }
+
+    expect(normalizeAddress("::ffff:0:0")).toBe("0.0.0.0");
+    expect(normalizeAddress("0:0:0:0:0:ffff::")).toBe("0.0.0.0");
+    expect(normalizeAddress("::ffff:ffff:ffff")).toBe("255.255.255.255");
+    expect(normalizeAddress("::1")).toBe("::1");
+    expect(normalizeAddress("::127.0.0.1")).toBe("::127.0.0.1");
+    expect(normalizeAddress("1::ffff:127.0.0.1")).toBe("1::ffff:127.0.0.1");
+    expect(normalizeAddress("2001:db8::1")).toBe("2001:db8::1");
   });
 });

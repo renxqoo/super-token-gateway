@@ -72,6 +72,19 @@ function deriveFallbackAlertSigningSecret(keyPepper: string): string {
   return createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
 }
 
+function resolveAlertSigningSecret(explicit?: string): string {
+  const direct = explicit?.trim();
+  if (direct) return direct;
+  const envSecret = process.env.ALERT_SIGNING_SECRET?.trim();
+  if (envSecret) return envSecret;
+  const envPepper = process.env.KEY_PEPPER?.trim();
+  if (envPepper) return deriveFallbackAlertSigningSecret(envPepper);
+  if (process.env.NODE_ENV?.trim().toLowerCase() === "production") {
+    throw new Error("ALERT_SIGNING_SECRET or KEY_PEPPER is required in production");
+  }
+  return deriveFallbackAlertSigningSecret("stg-local-dev-alert-key");
+}
+
 export function signAlertPayload(rawBody: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`;
 }
@@ -120,14 +133,24 @@ function formatMailBody(template: MailJobTemplate, payload: Record<string, unkno
     (template === "PASSWORD_RESET" &&
       (payload.purpose === "ACCOUNT_ACTIVATION" || payload.kind === "ACCOUNT_ACTIVATION"))
   ) {
-    const resetUrl = typeof payload.reset_url === "string" ? payload.reset_url : "";
-    const resetToken = typeof payload.reset_token === "string" ? payload.reset_token : "";
+    const activationUrl =
+      typeof payload.activation_url === "string"
+        ? payload.activation_url
+        : typeof payload.reset_url === "string"
+          ? payload.reset_url
+          : "";
+    const activationToken =
+      typeof payload.activation_token === "string"
+        ? payload.activation_token
+        : typeof payload.reset_token === "string"
+          ? payload.reset_token
+          : "";
     const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
     const orgName = typeof payload.organization_name === "string" ? payload.organization_name : "";
     return [
       `Your Super Token Gateway account${orgName ? ` (${orgName})` : ""} is ready. Please activate your account and set your password using the link below.`,
-      ...(resetUrl ? [`Activation link: ${resetUrl}`] : []),
-      ...(resetToken ? [`Activation token: ${resetToken}`] : []),
+      ...(activationUrl ? [`Activation link: ${activationUrl}`] : []),
+      ...(activationToken ? [`Activation token: ${activationToken}`] : []),
       ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
     ].join("\n\n");
   }
@@ -146,10 +169,12 @@ function formatMailBody(template: MailJobTemplate, payload: Record<string, unkno
   if (template === "ORG_INVITE") {
     const orgName = typeof payload.organization_name === "string" ? payload.organization_name : "";
     const role = typeof payload.role === "string" ? payload.role : "MEMBER";
+    const inviteUrl = typeof payload.invite_url === "string" ? payload.invite_url : "";
     const inviteToken = typeof payload.invite_token === "string" ? payload.invite_token : "";
     const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
     return [
       `You have been invited to join ${orgName || "an organization"} on Super Token Gateway as ${role}.`,
+      ...(inviteUrl ? [`Invitation link: ${inviteUrl}`] : []),
       ...(inviteToken ? [`Invitation token: ${inviteToken}`] : []),
       ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
     ].join("\n\n");
@@ -304,13 +329,7 @@ export async function runAlertsAndMailJob(
   const maxAttempts = Math.max(1, Math.trunc(options?.maxAttempts ?? 5));
   const allowPrivateWebhooks = options?.allowPrivateWebhooks ?? false;
   const privateWebhookCidrs = options?.privateWebhookCidrs ?? [];
-  const envPepper = process.env.KEY_PEPPER?.trim();
-  const signingSecret =
-    options?.webhookSigningSecret ??
-    process.env.ALERT_SIGNING_SECRET?.trim() ??
-    (envPepper
-      ? deriveFallbackAlertSigningSecret(envPepper)
-      : deriveFallbackAlertSigningSecret("stg-local-dev-alert-key"));
+  const signingSecret = resolveAlertSigningSecret(options?.webhookSigningSecret);
   const webhookTimeoutMs = Math.max(500, Math.trunc(options?.webhookTimeoutMs ?? 5_000));
 
   const rules = await db<CandidateRuleRow[]>`
@@ -426,22 +445,37 @@ export async function runAlertsAndMailJob(
   let webhooksRetried = 0;
   let webhooksFailed = 0;
 
-  const pendingWebhooks = await db<PendingDeliveryRow[]>`
-    SELECT
-      d.id,
-      d.rule_id,
-      d.organization_id,
-      r.webhook_url,
-      d.payload,
-      d.attempts
-    FROM public.alert_deliveries d
-    JOIN public.alert_rules r ON r.id = d.rule_id
-    WHERE d.status = 'PENDING'
-      AND d.channel = 'WEBHOOK'
-      AND d.next_attempt_at <= ${nowIso}::timestamptz
-    ORDER BY d.next_attempt_at ASC, d.id ASC
-    LIMIT 50
-  `;
+  const pendingWebhooks = await db.begin("isolation level read committed", async (tx) => {
+    return await tx<PendingDeliveryRow[]>`
+      WITH claimed AS (
+        SELECT d.id, d.next_attempt_at
+        FROM public.alert_deliveries d
+        WHERE d.status = 'PENDING'
+          AND d.channel = 'WEBHOOK'
+          AND d.next_attempt_at <= ${nowIso}::timestamptz
+        ORDER BY d.next_attempt_at ASC, d.id ASC
+        LIMIT 50
+        FOR UPDATE SKIP LOCKED
+      ),
+      leased AS (
+        UPDATE public.alert_deliveries d
+        SET next_attempt_at = GREATEST(now(), ${nowIso}::timestamptz) + interval '2 minutes'
+        FROM claimed
+        WHERE d.id = claimed.id
+        RETURNING d.id, d.rule_id, d.organization_id, d.payload, d.attempts, claimed.next_attempt_at AS sort_at
+      )
+      SELECT
+        l.id,
+        l.rule_id,
+        l.organization_id,
+        r.webhook_url,
+        l.payload,
+        l.attempts
+      FROM leased l
+      JOIN public.alert_rules r ON r.id = l.rule_id
+      ORDER BY l.sort_at ASC, l.id ASC
+    `;
+  });
 
   for (const delivery of pendingWebhooks) {
     const nextAttempts = delivery.attempts + 1;
@@ -468,6 +502,7 @@ export async function runAlertsAndMailJob(
             headers: {
               "content-type": "application/json",
               "x-stg-alert-signature": signature,
+              "x-stg-signature": signature,
             },
             body: rawBody,
             signal: AbortSignal.timeout(webhookTimeoutMs),
@@ -530,14 +565,29 @@ export async function runAlertsAndMailJob(
   let mailJobsRetried = 0;
   let mailJobsFailed = 0;
 
-  const pendingMails = await db<PendingMailRow[]>`
-    SELECT id, recipient_email, template, subject, payload, attempts
-    FROM public.mail_jobs
-    WHERE status = 'PENDING'
-      AND next_attempt_at <= ${nowIso}::timestamptz
-    ORDER BY next_attempt_at ASC, id ASC
-    LIMIT 50
-  `;
+  const pendingMails = await db.begin("isolation level read committed", async (tx) => {
+    return await tx<PendingMailRow[]>`
+      WITH claimed AS (
+        SELECT id, next_attempt_at
+        FROM public.mail_jobs
+        WHERE status = 'PENDING'
+          AND next_attempt_at <= ${nowIso}::timestamptz
+        ORDER BY next_attempt_at ASC, id ASC
+        LIMIT 50
+        FOR UPDATE SKIP LOCKED
+      ),
+      leased AS (
+        UPDATE public.mail_jobs m
+        SET next_attempt_at = GREATEST(now(), ${nowIso}::timestamptz) + interval '2 minutes'
+        FROM claimed
+        WHERE m.id = claimed.id
+        RETURNING m.id, m.recipient_email, m.template, m.subject, m.payload, m.attempts, claimed.next_attempt_at AS sort_at
+      )
+      SELECT id, recipient_email, template, subject, payload, attempts
+      FROM leased
+      ORDER BY sort_at ASC, id ASC
+    `;
+  });
 
   if (pendingMails.length > 0) {
     const smtpCfg = options?.mailSender ? null : await loadSmtpConfig(db, options?.keyring);
@@ -583,7 +633,15 @@ export async function runAlertsAndMailJob(
             attempts = ${nextAttempts},
             last_error = NULL,
             sent_at = ${nowIso}::timestamptz,
-            payload = payload - 'reset_token' - 'reset_url' - 'invite_token' - 'verify_token' - 'verify_url'
+            payload = payload
+              - 'reset_token'
+              - 'reset_url'
+              - 'invite_token'
+              - 'invite_url'
+              - 'verify_token'
+              - 'verify_url'
+              - 'activation_token'
+              - 'activation_url'
           WHERE id = ${job.id}::uuid
         `;
         if (linkedDeliveryId) {
@@ -597,7 +655,19 @@ export async function runAlertsAndMailJob(
       } else if (nextAttempts >= maxAttempts) {
         await db`
           UPDATE public.mail_jobs
-          SET status = 'FAILED', attempts = ${nextAttempts}, last_error = ${errMsg}
+          SET
+            status = 'FAILED',
+            attempts = ${nextAttempts},
+            last_error = ${errMsg},
+            payload = payload
+              - 'reset_token'
+              - 'reset_url'
+              - 'invite_token'
+              - 'invite_url'
+              - 'verify_token'
+              - 'verify_url'
+              - 'activation_token'
+              - 'activation_url'
           WHERE id = ${job.id}::uuid
         `;
         if (linkedDeliveryId) {

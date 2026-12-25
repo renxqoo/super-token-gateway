@@ -1,8 +1,8 @@
 import { useMutation } from '@tanstack/react-query'
 import { authApi } from '@/api'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
-import { ConfirmDialog } from '@/components/confirm-dialog'
 
 interface SignOutDialogProps {
   open: boolean

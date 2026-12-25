@@ -2,11 +2,11 @@ import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
 import { extractPlaygroundUsage } from '@gateway/ai/playground'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { type MarketplaceModel } from '@/api/marketplace'
 import { useAuthStore } from '@/stores/auth-store'
-import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { estimatePlaygroundUsageCost } from '../playground-usage'
 
@@ -198,7 +198,7 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
-  useCurrencyStore.getState().reset()
+  resetCurrencyRegistry()
 })
 
 describe('field trial playground, docs embeddings, and preset decoupling', () => {

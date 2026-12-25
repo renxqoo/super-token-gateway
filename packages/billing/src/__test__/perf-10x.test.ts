@@ -169,7 +169,7 @@ describe("Stage 1B perf-10x billing optimizations", () => {
     await qg.close();
   });
 
-  test("RedisQuotaGuard syncSettleBatch groups by org into 1 SYNC_SETTLE_BATCH EVALSHA with exact monotonic flags and C2 isolation", async () => {
+  test("RedisQuotaGuard syncSettleBatch groups by org into 1 SYNC_SETTLE_BATCH EVALSHA with exact monotonic flags and upfront validation", async () => {
     const evalCalls: { sha: string; args: readonly (string | number)[] }[] = [];
     const fakeClient = {
       connected: true,
@@ -276,8 +276,7 @@ describe("Stage 1B perf-10x billing optimizations", () => {
         },
       ]),
     ).rejects.toThrow(BillingError);
-    expect(evalCalls).toHaveLength(1);
-    expect(evalCalls[0]!.sha).toBe(BILLING_LUA_SCRIPTS.SYNC_SETTLE_BATCH.sha1);
+    expect(evalCalls).toHaveLength(0);
     await qg.close();
   });
 

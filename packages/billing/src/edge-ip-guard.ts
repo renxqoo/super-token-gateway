@@ -64,7 +64,7 @@ return {'OK', '', '0', fmt(lim), fmt(rem), fmt(rst)}`;
 
 const EDGE_AUTH_FAIL_SCRIPT = `local function fmt(n) return n == 0 and '0' or string.format('%.0f', n) end
 local function now_ms() local t = redis.call('TIME'); return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) end
-local bk = KEYS[1]
+local bk, zk = KEYS[1], KEYS[2]
 local p, ip, lim, bsec = ARGV[1], ARGV[2], tonumber(ARGV[3] or '0'), tonumber(ARGV[4] or '300')
 if lim <= 0 then return {0, 0, 0} end
 local now = now_ms()
@@ -77,9 +77,13 @@ local prev = tonumber(redis.call('GET', pk) or '0')
 local eff_num = prev * (60000 - elapsed) + cur * 60000
 local count = math.floor(eff_num / 60000)
 if eff_num >= lim * 60000 then
+  local bms = bsec * 1000
+  local block_until = now + bms
   redis.call('SET', bk, '1', 'EX', bsec)
-  redis.call('PUBLISH', p .. ':edge:blocked', ip .. '|' .. fmt(bsec * 1000))
-  return {1, count, bsec * 1000}
+  redis.call('ZREMRANGEBYSCORE', zk, '-inf', fmt(now))
+  redis.call('ZADD', zk, fmt(block_until), ip)
+  redis.call('PUBLISH', p .. ':edge:blocked', ip .. '|' .. fmt(bms))
+  return {1, count, bms}
 end
 return {0, count, 0}`;
 
@@ -188,6 +192,7 @@ export function createRedisEdgeIpGuard(
   options?: {
     readonly keyPrefix?: string | undefined;
     readonly connectionTimeoutMs?: number | undefined;
+    readonly duplicateSubClient?: (() => Promise<RedisClient>) | undefined;
   },
 ): EdgeIpGuard {
   const prefix = options?.keyPrefix ?? DEFAULT_KEY_PREFIX;
@@ -196,6 +201,7 @@ export function createRedisEdgeIpGuard(
   const redisUrl = typeof redisUrlOrClient === "string" ? redisUrlOrClient : null;
   const blockedCh = `${prefix}:edge:blocked`;
   const blockKeyPrefix = `${prefix}:edge:authblock:`;
+  const authBlocksKey = `${prefix}:edge:authblocks`;
   const client =
     redisUrl !== null
       ? new RedisClient(redisUrl, {
@@ -213,6 +219,15 @@ export function createRedisEdgeIpGuard(
   let subConnectP: Promise<boolean> | null = null;
   let subReady = false;
   let ops = 0;
+
+  const discardSubClient = (sub: RedisClient | null) => {
+    if (!sub) return;
+    sub.onclose = null;
+    if (subClient === sub) subClient = null;
+    try {
+      sub.close();
+    } catch {}
+  };
 
   const rememberBlock = (ip: string, ttlMs: number) => {
     if (!ip || ttlMs <= 0) return;
@@ -240,72 +255,98 @@ export function createRedisEdgeIpGuard(
     }
   };
 
+  const readRedisNowMs = async (): Promise<number> => {
+    try {
+      const reply = await client.send("TIME", []);
+      if (Array.isArray(reply) && reply.length >= 2) {
+        const sec = Number(reply[0]);
+        const usec = Number(reply[1]);
+        if (Number.isFinite(sec) && Number.isFinite(usec)) {
+          return sec * 1000 + Math.floor(usec / 1000);
+        }
+      }
+    } catch {}
+    return Date.now();
+  };
+
   const hydrateActiveBlocks = async (): Promise<void> => {
     await ensureConnected();
     if (closed) return;
-    let cursor = "0";
-    for (let page = 0; page < 50 && !closed; page++) {
-      const reply = (await client.send("SCAN", [
-        cursor,
-        "MATCH",
-        `${blockKeyPrefix}*`,
-        "COUNT",
-        "200",
-      ])) as [string, string[]] | null;
-      if (!Array.isArray(reply) || reply.length < 2) break;
-      cursor = String(reply[0] ?? "0");
-      const keys = Array.isArray(reply[1]) ? reply[1] : [];
-      for (const key of keys) {
-        if (!key.startsWith(blockKeyPrefix)) continue;
-        const ip = key.slice(blockKeyPrefix.length);
-        const pttl = Number((await client.send("PTTL", [key])) ?? 0);
-        if (pttl > 0) rememberBlock(ip, pttl);
+    const redisNowMs = await readRedisNowMs();
+    if (closed) return;
+    const reply = await client.send("ZRANGEBYSCORE", [
+      authBlocksKey,
+      String(redisNowMs),
+      "+inf",
+      "WITHSCORES",
+    ]);
+    if (!Array.isArray(reply) || closed) return;
+    if (reply.length > 0 && Array.isArray(reply[0])) {
+      for (const pair of reply) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const ip = String(pair[0] ?? "");
+        const blockUntilMs = Number(pair[1]);
+        if (ip && Number.isFinite(blockUntilMs)) {
+          const ttlMs = blockUntilMs - redisNowMs;
+          if (ttlMs > 0) rememberBlock(ip, ttlMs);
+        }
       }
-      if (cursor === "0") break;
+      return;
+    }
+    for (let i = 0; i + 1 < reply.length; i += 2) {
+      const ip = String(reply[i] ?? "");
+      const blockUntilMs = Number(reply[i + 1]);
+      if (ip && Number.isFinite(blockUntilMs)) {
+        const ttlMs = blockUntilMs - redisNowMs;
+        if (ttlMs > 0) rememberBlock(ip, ttlMs);
+      }
     }
   };
 
+  const onBlockedMessage = (message: string) => {
+    const sep = message.lastIndexOf("|");
+    if (sep <= 0) return;
+    const ip = message.slice(0, sep);
+    const ttlMs = Number(message.slice(sep + 1));
+    if (Number.isFinite(ttlMs) && ttlMs > 0) rememberBlock(ip, ttlMs);
+  };
+
   const ensureSubReady = (): Promise<boolean> => {
-    if (closed || redisUrl === null) return Promise.resolve(false);
+    if (closed || (redisUrl === null && !options?.duplicateSubClient)) {
+      return Promise.resolve(false);
+    }
     if (subReady) return Promise.resolve(true);
     if (subConnectP) return subConnectP;
     subConnectP = (async () => {
+      let sub: RedisClient | null = null;
       try {
-        let sub = subClient;
-        if (!sub) {
-          sub = new RedisClient(redisUrl, {
-            connectionTimeout: options?.connectionTimeoutMs ?? 2000,
-            autoReconnect: true,
-            maxRetries: 5,
-          });
-          sub.onclose = () => {
-            subReady = false;
-            blockedUntil.clear();
-          };
-          subClient = sub;
-        }
-        if (!sub.connected) await sub.connect();
-        await sub.subscribe(blockedCh, (message) => {
-          const sep = message.lastIndexOf("|");
-          if (sep <= 0) return;
-          const ip = message.slice(0, sep);
-          const ttlMs = Number(message.slice(sep + 1));
-          if (Number.isFinite(ttlMs) && ttlMs > 0) rememberBlock(ip, ttlMs);
-        });
+        if (subClient) discardSubClient(subClient);
+        sub =
+          redisUrl !== null
+            ? new RedisClient(redisUrl, {
+                connectionTimeout: options?.connectionTimeoutMs ?? 2000,
+                autoReconnect: false,
+              })
+            : await options!.duplicateSubClient!();
+        const activeSub = sub;
+        activeSub.onclose = () => {
+          discardSubClient(activeSub);
+          subReady = false;
+          blockedUntil.clear();
+        };
+        subClient = activeSub;
+        if (!activeSub.connected) await activeSub.connect();
+        await activeSub.subscribe(blockedCh, onBlockedMessage);
         await hydrateActiveBlocks();
-        if (closed) {
-          sub.close();
+        if (closed || subClient !== activeSub) {
+          discardSubClient(activeSub);
           return false;
         }
         subReady = true;
         return true;
       } catch {
         subReady = false;
-        if (subClient && !subClient.connected) {
-          const dead = subClient;
-          subClient = null;
-          dead.close();
-        }
+        discardSubClient(sub ?? subClient);
         return false;
       } finally {
         subConnectP = null;
@@ -407,7 +448,7 @@ export function createRedisEdgeIpGuard(
         const raw = await evalLua(
           EDGE_FAIL_SHA,
           EDGE_AUTH_FAIL_SCRIPT,
-          [bk],
+          [bk, authBlocksKey],
           [prefix, ip, `${failLimit}`, `${blockSec}`],
         );
         if (!Array.isArray(raw) || raw.length < 3) {
@@ -430,11 +471,7 @@ export function createRedisEdgeIpGuard(
       closed = true;
       subReady = false;
       blockedUntil.clear();
-      if (subClient) {
-        const sub = subClient;
-        subClient = null;
-        sub.close();
-      }
+      discardSubClient(subClient);
       if (owns) client.close();
     },
   };

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import { useAuthStore } from '@/stores/auth-store'
-import { safeRedirect } from '@/lib/safe-redirect'
 import { SignInPage } from '@/features/auth/auth-pages'
 
 export const Route = createFileRoute('/(auth)/sign-in')({

@@ -1,8 +1,8 @@
 import { Link } from '@tanstack/react-router'
+import { Logo } from '@gateway/console-ui/chrome/logo'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { useSidebar } from '@gateway/console-ui/ui/sidebar'
 import { PanelLeftClose } from 'lucide-react'
-import { Logo } from '@/assets/logo'
-import { cn } from '@/lib/utils'
-import { useSidebar } from '@/components/ui/sidebar'
 
 export function AppTitle() {
   const { state, setOpenMobile, toggleSidebar } = useSidebar()

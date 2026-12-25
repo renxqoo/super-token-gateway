@@ -1,6 +1,10 @@
-export type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
+import {
+  createStatusLookup,
+  type StatusMeta,
+  type Tone,
+} from '@gateway/console-ui/lib/status'
 
-type StatusMeta = { label: string; tone: Tone }
+export type { StatusMeta, Tone }
 
 const statuses = {
   enabled: {
@@ -173,9 +177,4 @@ const statuses = {
 
 export type StatusDomain = keyof typeof statuses
 
-export function statusMeta(domain: StatusDomain, value: string): StatusMeta {
-  const entries: Record<string, StatusMeta> = statuses[domain]
-  return Object.hasOwn(entries, value)
-    ? entries[value]
-    : { label: value, tone: 'neutral' }
-}
+export const { statusMeta, statusLabel } = createStatusLookup(statuses)

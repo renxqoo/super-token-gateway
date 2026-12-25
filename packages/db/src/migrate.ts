@@ -33,7 +33,7 @@ type AppliedMigrationRow = {
 const MIGRATE_ADVISORY_LOCK_KEY = 81442591;
 
 export const MIGRATION_MANIFEST: MigrationManifest = manifest;
-export const SCHEMA_VERSION = 2026122501;
+export const SCHEMA_VERSION = 2026122502;
 
 if (MIGRATION_MANIFEST.migrations.at(-1)?.version !== SCHEMA_VERSION) {
   throw new Error("SCHEMA_VERSION does not match the latest migration in manifest.json");
@@ -193,14 +193,6 @@ export async function migrateDatabase(db: SQL, throughVersion = SCHEMA_VERSION):
         FROM pg_catalog.pg_type t
         JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
         WHERE n.nspname = 'public'
-        UNION ALL
-        SELECT 1 AS present
-        FROM pg_catalog.pg_extension
-        WHERE extname <> 'plpgsql'
-        UNION ALL
-        SELECT 1 AS present
-        FROM pg_catalog.pg_namespace
-        WHERE nspname NOT IN ('public', 'information_schema') AND nspname !~ '^pg_'
         LIMIT 1
       `;
       if (objects.length > 0) {

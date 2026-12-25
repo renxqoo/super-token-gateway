@@ -1,17 +1,21 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { commerceApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import { Gift } from 'lucide-react'
 import { toast } from 'sonner'
 import { type RedeemResult } from '@/api/commerce'
-import { formatDateTime } from '@/lib/datetime'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Amount } from '@/components/display/amount'
-import { ErrorAlert } from '@/components/display/error-alert'
-import { SectionCard } from '@/components/page/section-card'
 
 type RedeemPanelProps = {
   orgId: string

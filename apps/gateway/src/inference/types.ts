@@ -20,6 +20,22 @@ import type { DispatchCandidate, GatewayRouter, ParsedRoutingRequest } from "../
 import type { CatalogModel, GatewaySnapshot, SnapshotStore } from "../snapshot.ts";
 import type { SubsidyBudgetTracker } from "../subsidy.ts";
 
+const UNSAFE_UPSTREAM_MIME_TYPES = new Set(["text/html", "application/xhtml+xml", "image/svg+xml"]);
+
+export function sanitizeUpstreamContentType(
+  raw: string | null | undefined,
+  emptyFallback: "application/octet-stream" | "application/json" = "application/octet-stream",
+  unsafeFallback: "application/octet-stream" | "application/json" = "application/octet-stream",
+): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return emptyFallback;
+  const mime = trimmed.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (!mime || UNSAFE_UPSTREAM_MIME_TYPES.has(mime)) {
+    return unsafeFallback;
+  }
+  return trimmed;
+}
+
 export function candidateRouteKey(modelId: string, channelId: string): string {
   return `${modelId}:${channelId}`;
 }
@@ -122,6 +138,7 @@ export type AttemptResult =
   { readonly kind: "response"; readonly response: Response } | AttemptRetrySignal;
 
 export type SettleSuccessInput = {
+  readonly chargeId?: string | undefined;
   readonly candidate: DispatchCandidate;
   readonly primaryCandidate?: DispatchCandidate | undefined;
   readonly usage: Usage;

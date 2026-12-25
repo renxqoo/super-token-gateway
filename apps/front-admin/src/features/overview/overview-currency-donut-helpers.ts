@@ -1,10 +1,10 @@
-import { type CurrencyRollupSummary } from '@/api/ops'
 import {
   atomsToDecimal,
   currencySymbolFor,
   formatCurrencyAtoms,
   type CurrencyRegistry,
-} from '@/lib/money'
+} from '@gateway/console-ui/lib/money'
+import { type CurrencyRollupSummary } from '@/api/ops'
 
 const SERIES_COLORS = [
   'var(--chart-series-1)',

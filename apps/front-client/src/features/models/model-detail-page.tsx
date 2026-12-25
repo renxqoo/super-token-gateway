@@ -3,19 +3,23 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { marketplaceApi } from '@/api'
 import { type ModelCapability } from '@gateway/ai/values'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { resolveGatewayPublicOrigin } from '@gateway/console-ui/lib/gateway-origin'
+import {
+  toCurrencyMap,
+  type CurrencyMetadata,
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import { Sparkles, Terminal } from 'lucide-react'
-import { toCurrencyMap, type CurrencyMetadata } from '@/lib/money'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
 import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { modelCapabilityLabels } from './model-capabilities'
 import { ModelCostEstimate } from './model-cost-estimate'
 import { ModelEndpointsCard } from './model-endpoints-card'
@@ -54,8 +58,9 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
     [query.data, modelName]
   )
 
-  const baseUrl =
-    import.meta.env.VITE_GATEWAY_PUBLIC_URL ?? 'http://127.0.0.1:8080'
+  const baseUrl = resolveGatewayPublicOrigin(
+    import.meta.env.VITE_GATEWAY_PUBLIC_URL
+  )
 
   const hasPricing = Boolean(
     model?.pricing && model.pricing.rate_cards.length > 0
@@ -185,6 +190,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                   pricing={model.pricing}
                   orgCurrency={workspace.currency}
                   currencies={currencies}
+                  modelPublicId={model.public_id}
                 />
               </div>
 

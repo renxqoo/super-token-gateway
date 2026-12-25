@@ -1,5 +1,8 @@
+import {
+  formatCurrencyAtoms,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
 import { type CurrencyRollupSummary } from '@/api/ops'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
 import {
   computeCurrencyDonutSlices,
   formatCompactCenterTotal,

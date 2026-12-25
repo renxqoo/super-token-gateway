@@ -1,19 +1,17 @@
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { catalogApi, observabilityApi, riskControlApi } from '@/api'
-import { ChevronDown, ChevronRight, Plus, Trash2, X } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AdminApiKey, type ApiKeySpendWindow } from '@/api/observability'
-import { describeError } from '@/lib/api-error'
-import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { observabilityApi } from '@/api'
+import {
+  isoToLocalInput,
+  localInputToIso,
+} from '@gateway/console-ui/lib/datetime'
 import {
   atomsToDecimal,
   decimalToAtoms,
   isValidCurrencyAmount,
-} from '@/lib/money'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+} from '@gateway/console-ui/lib/money'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -21,18 +19,17 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { X } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminApiKey, type ApiKeySpendWindow } from '@/api/observability'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
+import { KeyLimitsAndScheduleFields } from './key-limits-schedule-fields'
+import { KeyModelLimitsSection } from './key-model-limits-section'
 
 export function EditApiKeyDialog({
   apiKey,
@@ -55,11 +52,6 @@ export function EditApiKeyDialog({
   const [allowedCidrsText, setAllowedCidrsText] = useState(
     (apiKey.allowed_ip_cidrs ?? []).join('\n')
   )
-  const [modelLimitsOpen, setModelLimitsOpen] = useState(false)
-  const [selectedModelId, setSelectedModelId] = useState('')
-  const [kmRpm, setKmRpm] = useState('')
-  const [kmTpm, setKmTpm] = useState('')
-  const [kmConc, setKmConc] = useState('')
   const [rpmLimit, setRpmLimit] = useState(
     apiKey.rpm_limit !== null ? String(apiKey.rpm_limit) : ''
   )
@@ -82,24 +74,6 @@ export function EditApiKeyDialog({
   )
   const [error, setError] = useState<string | null>(null)
 
-  const modelsQuery = useQuery({
-    queryKey: ['admin-models'],
-    queryFn: () => catalogApi.listModels(),
-    enabled: modelLimitsOpen,
-  })
-  const keyOverridesQuery = useQuery({
-    queryKey: ['admin-rate-limit-overrides', 'API_KEY', apiKey.id],
-    queryFn: () =>
-      riskControlApi.listRateLimitOverrides({
-        api_key_id: apiKey.id,
-        scope_type: 'API_KEY',
-      }),
-    enabled: modelLimitsOpen,
-  })
-  const models = modelsQuery.data?.items ?? []
-  const keyOverrides = keyOverridesQuery.data?.items ?? []
-  const effectiveModelId = selectedModelId || models[0]?.id || ''
-
   const parsedModelChips = allowedModelsText
     .split(',')
     .map((item) => item.trim())
@@ -110,56 +84,6 @@ export function EditApiKeyDialog({
       parsedModelChips.filter((item) => item !== target).join(', ')
     )
   }
-
-  const upsertKeyOverrideMutation = useMutation({
-    mutationFn: () => {
-      if (!effectiveModelId) throw new Error('请选择目标模型')
-      const parsePos = (raw: string, label: string) => {
-        if (!raw.trim()) return null
-        const n = Number(raw.trim())
-        if (!Number.isInteger(n) || n < 1) {
-          throw new Error(`Key 级 ${label} 必须为 >= 1 的正整数`)
-        }
-        return n
-      }
-      const rpm = parsePos(kmRpm, 'RPM')
-      const tpm = parsePos(kmTpm, 'TPM')
-      const conc = parsePos(kmConc, '并发')
-      if (rpm === null && tpm === null && conc === null) {
-        throw new Error('RPM、TPM、并发至少填写一项')
-      }
-      return riskControlApi.upsertRateLimitOverride({
-        scope_type: 'API_KEY',
-        scope_id: apiKey.id,
-        model_id: effectiveModelId,
-        rpm_limit: rpm,
-        tpm_limit: tpm,
-        max_concurrency: conc,
-      })
-    },
-    onSuccess: () => {
-      toast.success('API Key 模型级限流已保存')
-      setKmRpm('')
-      setKmTpm('')
-      setKmConc('')
-      void queryClient.invalidateQueries({
-        queryKey: ['admin-rate-limit-overrides', 'API_KEY', apiKey.id],
-      })
-    },
-    onError: (err) => setError(describeError(err).message),
-  })
-
-  const deleteKeyOverrideMutation = useMutation({
-    mutationFn: (overrideId: string) =>
-      riskControlApi.deleteRateLimitOverride(overrideId),
-    onSuccess: () => {
-      toast.success('API Key 模型级限流已删除')
-      void queryClient.invalidateQueries({
-        queryKey: ['admin-rate-limit-overrides', 'API_KEY', apiKey.id],
-      })
-    },
-    onError: (err) => setError(describeError(err).message),
-  })
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -381,238 +305,30 @@ export function EditApiKeyDialog({
               />
             </div>
 
-            <div className='token-well p-3'>
-              <button
-                type='button'
-                className='flex w-full items-center justify-between text-left text-[12.5px] font-semibold text-[var(--text-primary)]'
-                onClick={() => setModelLimitsOpen((prev) => !prev)}
-              >
-                <span className='inline-flex items-center gap-1.5'>
-                  {modelLimitsOpen ? (
-                    <ChevronDown className='size-3.5 text-[var(--text-muted)]' />
-                  ) : (
-                    <ChevronRight className='size-3.5 text-[var(--text-muted)]' />
-                  )}
-                  按模型细分限流（可选，仅收窄）
-                </span>
-                <span className='font-mono-tabular text-[11.5px] font-normal text-[var(--text-muted)]'>
-                  {keyOverrides.length} 条
-                </span>
-              </button>
-              {modelLimitsOpen && (
-                <div className='mt-3 space-y-2.5'>
-                  {!isRevoked && (
-                    <>
-                      <div className='grid gap-2 sm:grid-cols-4'>
-                        <Select
-                          value={effectiveModelId}
-                          onValueChange={setSelectedModelId}
-                        >
-                          <SelectTrigger className='bg-[var(--bg-surface)] sm:col-span-2'>
-                            <SelectValue placeholder='选择模型' />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {models.map((m) => (
-                              <SelectItem key={m.id} value={m.id}>
-                                {m.public_id}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <Input
-                          type='number'
-                          value={kmRpm}
-                          onChange={(e) => setKmRpm(e.target.value)}
-                          placeholder='RPM'
-                          className='font-mono-tabular bg-[var(--bg-surface)]'
-                        />
-                        <Input
-                          type='number'
-                          value={kmConc}
-                          onChange={(e) => setKmConc(e.target.value)}
-                          placeholder='并发'
-                          className='font-mono-tabular bg-[var(--bg-surface)]'
-                        />
-                      </div>
-                      <div className='flex items-center gap-2'>
-                        <Input
-                          type='number'
-                          value={kmTpm}
-                          onChange={(e) => setKmTpm(e.target.value)}
-                          placeholder='TPM（可选）'
-                          className='font-mono-tabular bg-[var(--bg-surface)]'
-                        />
-                        <Button
-                          type='button'
-                          size='sm'
-                          variant='outline'
-                          disabled={upsertKeyOverrideMutation.isPending}
-                          onClick={() => upsertKeyOverrideMutation.mutate()}
-                        >
-                          <Plus className='size-3.5' /> 添加
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                  {keyOverrides.map((ov) => (
-                    <div
-                      key={ov.id}
-                      className='flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px]'
-                    >
-                      <span className='font-mono-tabular text-[var(--text-secondary)]'>
-                        {ov.model_public_id ?? ov.model_id}: RPM{' '}
-                        {ov.rpm_limit ?? '—'} / TPM {ov.tpm_limit ?? '—'} / 并发{' '}
-                        {ov.max_concurrency ?? '—'}
-                      </span>
-                      {!isRevoked && (
-                        <Button
-                          type='button'
-                          size='icon'
-                          variant='ghost'
-                          aria-label='删除模型限流'
-                          onClick={() =>
-                            deleteKeyOverrideMutation.mutate(ov.id)
-                          }
-                        >
-                          <Trash2 className='size-3 text-[var(--status-danger)]' />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <KeyModelLimitsSection
+              apiKeyId={apiKey.id}
+              isRevoked={isRevoked}
+              onError={setError}
+            />
 
-            <div className='grid gap-3 sm:grid-cols-3'>
-              <div className='space-y-1.5'>
-                <Label htmlFor='ak-rpm' className='text-[12.5px] font-semibold'>
-                  RPM 限流
-                </Label>
-                <Input
-                  id='ak-rpm'
-                  type='number'
-                  value={rpmLimit}
-                  disabled={isRevoked}
-                  onChange={(event) => setRpmLimit(event.target.value)}
-                  placeholder='不限'
-                  className='font-mono-tabular'
-                />
-              </div>
-              <div className='space-y-1.5'>
-                <Label htmlFor='ak-tpm' className='text-[12.5px] font-semibold'>
-                  TPM 限流
-                </Label>
-                <Input
-                  id='ak-tpm'
-                  type='number'
-                  value={tpmLimit}
-                  disabled={isRevoked}
-                  onChange={(event) => setTpmLimit(event.target.value)}
-                  placeholder='不限'
-                  className='font-mono-tabular'
-                />
-              </div>
-              <div className='space-y-1.5'>
-                <Label
-                  htmlFor='ak-conc'
-                  className='text-[12.5px] font-semibold'
-                >
-                  最大并发
-                </Label>
-                <Input
-                  id='ak-conc'
-                  type='number'
-                  value={maxConcurrency}
-                  disabled={isRevoked}
-                  onChange={(event) => setMaxConcurrency(event.target.value)}
-                  placeholder='不限'
-                  className='font-mono-tabular'
-                />
-              </div>
-            </div>
-
-            <div className='grid gap-4 sm:grid-cols-2'>
-              <div className='space-y-1.5'>
-                <Label
-                  htmlFor='ak-spend'
-                  className='text-[12.5px] font-semibold'
-                >
-                  消费上限（{orgCurrency}，可选）
-                </Label>
-                <div className='relative'>
-                  <Input
-                    id='ak-spend'
-                    value={spendLimit}
-                    disabled={isRevoked}
-                    onChange={(event) => setSpendLimit(event.target.value)}
-                    placeholder='留空不限'
-                    className='font-mono-tabular pr-14 font-semibold'
-                  />
-                  <span className='font-mono-tabular pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[11.5px] font-medium text-[var(--text-muted)]'>
-                    {orgCurrency}
-                  </span>
-                </div>
-              </div>
-              <div className='space-y-1.5'>
-                <Label
-                  htmlFor='ak-window'
-                  className='text-[12.5px] font-semibold'
-                >
-                  消费限额周期
-                </Label>
-                <Select
-                  value={spendWindow}
-                  disabled={isRevoked}
-                  onValueChange={(value) =>
-                    setSpendWindow(value as ApiKeySpendWindow)
-                  }
-                >
-                  <SelectTrigger
-                    id='ak-window'
-                    className='font-mono-tabular w-full'
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value='DAILY'>每日（DAILY）</SelectItem>
-                    <SelectItem value='MONTHLY'>每月（MONTHLY）</SelectItem>
-                    <SelectItem value='LIFETIME'>累计（LIFETIME）</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className='grid items-end gap-4 sm:grid-cols-2'>
-              <div className='space-y-1.5'>
-                <Label htmlFor='ak-exp' className='text-[12.5px] font-semibold'>
-                  过期时间（可选）
-                </Label>
-                <Input
-                  id='ak-exp'
-                  type='datetime-local'
-                  value={expiresAt}
-                  disabled={isRevoked}
-                  onChange={(event) => setExpiresAt(event.target.value)}
-                  className='font-mono-tabular text-[12.5px]'
-                />
-              </div>
-              <div className='flex h-9 items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3'>
-                <Label
-                  htmlFor='ak-enabled'
-                  className='text-[12.5px] font-semibold'
-                >
-                  启用状态
-                </Label>
-                <Switch
-                  id='ak-enabled'
-                  checked={isRevoked ? false : enabled}
-                  disabled={isRevoked}
-                  onCheckedChange={(checked) => {
-                    if (!isRevoked) setEnabled(checked)
-                  }}
-                />
-              </div>
-            </div>
+            <KeyLimitsAndScheduleFields
+              orgCurrency={orgCurrency}
+              isRevoked={isRevoked}
+              rpmLimit={rpmLimit}
+              tpmLimit={tpmLimit}
+              maxConcurrency={maxConcurrency}
+              spendLimit={spendLimit}
+              spendWindow={spendWindow}
+              expiresAt={expiresAt}
+              enabled={enabled}
+              onRpmLimitChange={setRpmLimit}
+              onTpmLimitChange={setTpmLimit}
+              onMaxConcurrencyChange={setMaxConcurrency}
+              onSpendLimitChange={setSpendLimit}
+              onSpendWindowChange={setSpendWindow}
+              onExpiresAtChange={setExpiresAt}
+              onEnabledChange={setEnabled}
+            />
           </div>
 
           <DialogFooter className='border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>

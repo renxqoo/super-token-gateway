@@ -138,3 +138,37 @@ export const authSessionResponseSchema = z
   .strict();
 
 export type AuthSessionResponse = z.infer<typeof authSessionResponseSchema>;
+
+export const updateProfilePasswordInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    current_password: z.string().min(1).max(128).optional(),
+    new_password: z.string().min(8).max(128).optional(),
+    revoke_other_sessions: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((input, ctx) => {
+    if (input.name === undefined && input.new_password === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["name"],
+        message: "Provide name or new_password to update",
+      });
+    }
+  });
+
+export type UpdateProfilePasswordInput = z.infer<typeof updateProfilePasswordInputSchema>;
+
+export const sessionViewSchema = z
+  .object({
+    id: z.uuid(),
+    audience: sessionAudienceSchema,
+    ip: z.string().max(128).nullable(),
+    user_agent: z.string().max(1024).nullable(),
+    current: z.boolean(),
+    expires_at: z.iso.datetime({ offset: true }),
+    created_at: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+export type SessionView = z.infer<typeof sessionViewSchema>;

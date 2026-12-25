@@ -34,7 +34,7 @@ test.each([
         });
         const result = readPlaygroundStream(body, protocol, (frame) => seen.push(frame));
         if (complete) await result;
-        else await expect(result).rejects.toThrow("推理流在完成前断开");
+        else await expect(result).rejects.toThrow("Stream ended before completion");
         expect(seen[0]).toEqual(partial);
         expect(body.locked).toBe(false);
       }
@@ -82,7 +82,8 @@ const conversation = {
 };
 
 test("a playground conversation keeps its turns in each protocol's own shape", () => {
-  expect(buildPlaygroundRequest({ ...conversation, operation: "chat" })).toMatchObject({
+  const chatStreamReq = buildPlaygroundRequest({ ...conversation, operation: "chat" });
+  expect(chatStreamReq).toMatchObject({
     messages: [
       { role: "system", content: "be brief" },
       { role: "user", content: "hi" },
@@ -92,6 +93,7 @@ test("a playground conversation keeps its turns in each protocol's own shape", (
     max_tokens: 64,
     stream_options: { include_usage: true },
   });
+  expect(chatStreamReq).not.toHaveProperty("usage");
   expect(buildPlaygroundRequest({ ...conversation, operation: "responses" })).toMatchObject({
     instructions: "be brief",
     input: [
@@ -110,9 +112,13 @@ test("a playground conversation keeps its turns in each protocol's own shape", (
     ],
     generationConfig: { maxOutputTokens: 64, temperature: 0.2 },
   });
-  expect(
-    buildPlaygroundRequest({ ...conversation, operation: "chat", stream: false }),
-  ).not.toHaveProperty("stream_options");
+  const chatUnaryReq = buildPlaygroundRequest({
+    ...conversation,
+    operation: "chat",
+    stream: false,
+  });
+  expect(chatUnaryReq).not.toHaveProperty("stream_options");
+  expect(chatUnaryReq).not.toHaveProperty("usage");
 });
 
 test("a rerank playground request takes one document per non-empty system line", () => {
@@ -214,7 +220,7 @@ test("symptom: Playground drops a Responses delta named only in the SSE event", 
 
 test("symptom: Playground accepts a named SSE error with an empty body before completion", async () => {
   const body = new Response("event: error\n\ndata: [DONE]\n\n").body!;
-  await expect(readPlaygroundStream(body, "chat", () => {})).rejects.toThrow("推理流失败");
+  await expect(readPlaygroundStream(body, "chat", () => {})).rejects.toThrow("Stream failed");
 });
 
 test("a non-conversation playground response is shown as formatted JSON", () => {
@@ -390,7 +396,7 @@ test("the shared Playground runner cancels a non-SSE body and preserves operator
       operation: "chat",
       send: async () => new Response(body, { headers: { "content-type": "text/plain" } }),
     }),
-  ).rejects.toThrow("网关未返回 SSE 响应");
+  ).rejects.toThrow("Gateway did not return an SSE response");
   expect(cancelled).toBe(true);
   await expect(
     runPlayground({
@@ -399,6 +405,39 @@ test("the shared Playground runner cancels a non-SSE body and preserves operator
       send: async () => Response.json({ error: { message: "fixture denied" } }, { status: 403 }),
     }),
   ).rejects.toThrow("HTTP 403: fixture denied");
+});
+
+test("symptom: runPlayground truncates JSON error bodies at 400 chars before JSON.parse", async () => {
+  const longPadding = "x".repeat(500);
+  await expect(
+    runPlayground({
+      ...invocation,
+      operation: "chat",
+      send: async () =>
+        Response.json(
+          {
+            error: {
+              details: longPadding,
+              code: "rate_limit_exceeded",
+              message: "Quota exhausted after padding",
+            },
+          },
+          { status: 429 },
+        ),
+    }),
+  ).rejects.toMatchObject({
+    code: "rate_limit_exceeded",
+    message: "HTTP 429 (rate_limit_exceeded): Quota exhausted after padding",
+  });
+
+  const longPlain = "E".repeat(600);
+  await expect(
+    runPlayground({
+      ...invocation,
+      operation: "chat",
+      send: async () => new Response(longPlain, { status: 502 }),
+    }),
+  ).rejects.toThrow(`HTTP 502: ${"E".repeat(400)}`);
 });
 
 test.each(["speech", "music"] as const)(

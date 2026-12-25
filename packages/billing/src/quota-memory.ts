@@ -470,7 +470,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       if (o.frozenDebt) return { status: "REJECT", reason: "FROZEN_DEBT" };
       if (o.nextExpiryMs > 0 && nowMs >= o.nextExpiryMs)
         return { status: "REJECT", reason: "STALE_EXPIRY" };
-      if (o.availAtoms - o.reservedAtoms - minBal < deltaAtoms)
+      if (o.availAtoms - o.reservedAtoms < (deltaAtoms > minBal ? deltaAtoms : minBal))
         return { status: "REJECT", reason: "INSUFFICIENT_BALANCE" };
       let ke: KeyEntry | null = null;
       if (h.apiKeyId && h.windowKey) {
@@ -478,7 +478,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         if (!ke) return { status: "REJECT", reason: "KEY_UNHYDRATED" };
         if (spendLimit !== null && ke.spentAtoms + ke.reservedAtoms + deltaAtoms > spendLimit)
           return { status: "REJECT", reason: "KEY_SPEND_LIMIT_EXCEEDED" };
-      } else if (spendLimit !== null && h.apiKeyId) {
+      } else if (spendLimit !== null) {
         return { status: "REJECT", reason: "KEY_UNHYDRATED" };
       }
       let ma: MemberEntry | null = null;

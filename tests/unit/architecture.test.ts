@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { publicInferencePaths } from "@gateway/contracts";
@@ -9,6 +10,7 @@ import { loadWorkerConfig } from "../../apps/worker/src/config.ts";
 const V6_PACKAGES = [
   "ai",
   "billing",
+  "console-ui",
   "contracts",
   "db",
   "kernel",
@@ -42,17 +44,18 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
     ai: [],
     kernel: ["ai", "ai/values"],
     contracts: ["kernel", "ai", "ai/values"],
+    "console-ui": ["kernel", "ai/values", "contracts/public-inference", "contracts/console-types"],
     runtime: ["kernel", "contracts", "ai/values"],
     db: ["kernel", "contracts"],
     billing: ["kernel", "contracts", "db"],
     payments: ["kernel", "contracts", "db", "billing", "runtime"],
-    providers: ["contracts", "ai", "ai/values", "runtime"],
+    providers: ["kernel", "contracts", "ai", "ai/values", "runtime"],
   };
 
   for (const name of packages) {
     const imports = allowed[name] ?? [];
     const root = `packages/${name}/src`;
-    for await (const file of new Bun.Glob("**/*.ts").scan(root)) {
+    for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(root)) {
       const source = await Bun.file(`${root}/${file}`).text();
       for (const match of source.matchAll(/(?:from\s+|import\s*)["']@gateway\/([^"']+)/g)) {
         expect(imports, `${name}/${file} -> @gateway/${match[1]}`).toContain(match[1] ?? "");
@@ -104,9 +107,9 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
       /@gateway\/(?:console-api|gateway|payments|ledger|plugin-engine|ai(?!\/values$)|protocol|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
     "front-admin":
-      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
+      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference|contracts\/console-types|console-ui(?:\/.+)?)$)/,
     "front-client":
-      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
+      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference|contracts\/console-types|console-ui(?:\/.+)?)$)/,
   };
   for (const [app, pattern] of Object.entries(forbidden)) {
     for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(`apps/${app}/src`)) {
@@ -130,6 +133,7 @@ test("admin and client frontend layers only depend on the layers below them", as
   for (const app of ["front-admin", "front-client"]) {
     for (const [layer, pattern] of Object.entries(forbidden)) {
       const root = `apps/${app}/src/${layer}`;
+      if (layer === "components/ui" && !existsSync(root)) continue;
       const files = (await Array.fromAsync(new Bun.Glob("**/*.{ts,tsx}").scan(root))).filter(
         (file) => !file.includes("__test__/"),
       );
@@ -143,6 +147,21 @@ test("admin and client frontend layers only depend on the layers below them", as
             : specifier;
           expect(target, `${app}/${layer}/${file}`).not.toMatch(pattern);
         }
+      }
+    }
+  }
+
+  for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan("packages/console-ui/src/ui")) {
+    if (file.includes("__test__/")) continue;
+    const source = await Bun.file(`packages/console-ui/src/ui/${file}`).text();
+    for (const match of source.matchAll(/(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)) {
+      const specifier = match[1] ?? "";
+      expect(specifier, `console-ui/ui/${file}`).not.toMatch(/^@\//);
+      if (specifier.startsWith(".")) {
+        expect(
+          posix.normalize(posix.join("ui", posix.dirname(file), specifier)),
+          `console-ui/ui/${file}`,
+        ).not.toMatch(/^(?:display|form|page|table|chrome)(?:\/|$)/);
       }
     }
   }
@@ -206,7 +225,7 @@ test("database schema baseline has a checksummed single-owner manifest for every
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
     migrations: { version: number; files: { path: string; checksum: string }[] }[];
   };
-  expect(manifest.migrations.length).toBe(10);
+  expect(manifest.migrations.length).toBe(11);
   const reachable = new Set<string>();
   for (const entry of manifest.migrations.flatMap((m) => m.files)) {
     expect(reachable.has(entry.path)).toBe(false);
@@ -379,7 +398,7 @@ test("ai entry points export an explicit list in which every name has a producti
     /import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["'](@gateway\/ai(?:\/values)?)["']/g;
   for (const pattern of [
     "apps/*/src/**/*.{ts,tsx}",
-    "packages/*/src/**/*.ts",
+    "packages/*/src/**/*.{ts,tsx}",
     "tests/**/*.ts",
     "scripts/**/*.ts",
   ]) {
@@ -632,25 +651,36 @@ test("DI wiring modules stay free of domain SQL and cross-service pricing hydrat
   }
 });
 
-function extractCodeMessageKeys(source: string): Set<string> {
-  const start = source.indexOf("const codeMessages");
-  expect(start).toBeGreaterThanOrEqual(0);
-  const openBrace = source.indexOf("{", start);
-  let depth = 0;
-  let end = -1;
-  for (let i = openBrace; i < source.length; i++) {
-    if (source[i] === "{") depth += 1;
-    else if (source[i] === "}") {
-      depth -= 1;
-      if (depth === 0) {
+function extractCodeMessageKeys(source: string, required = true): Set<string> {
+  const markers = [
+    "export const BASE_CODE_MESSAGES",
+    "const codeMessages",
+    "const extraCodeMessages",
+    "createApiErrorHelpers(",
+  ];
+  const keys = new Set<string>();
+  let matchedAny = false;
+  for (const marker of markers) {
+    const start = source.indexOf(marker);
+    if (start < 0) continue;
+    const open = source.indexOf("{", start);
+    let depth = 0;
+    let end = -1;
+    for (let i = open; open >= 0 && i < source.length; i++) {
+      if (source[i] === "{") depth += 1;
+      else if (source[i] === "}" && --depth === 0) {
         end = i;
         break;
       }
     }
+    if (end <= open) continue;
+    matchedAny = true;
+    for (const m of source.slice(open + 1, end).matchAll(/^\s*([a-z0-9_]+)\s*:/gm)) {
+      if (m[1]) keys.add(m[1]);
+    }
   }
-  expect(end).toBeGreaterThan(openBrace);
-  const block = source.slice(openBrace + 1, end);
-  return new Set([...block.matchAll(/^\s*([a-z0-9_]+)\s*:/gm)].map((m) => m[1]!));
+  if (required) expect(matchedAny).toBe(true);
+  return keys;
 }
 
 async function collectRouteGatewayErrorCodes(files: readonly string[]): Promise<string[]> {
@@ -670,30 +700,24 @@ test("console-api route error codes stay aligned across frontends and shared stg
   const routeFiles = (await readdir("apps/console-api/src/routes"))
     .filter((file) => file.endsWith(".ts"))
     .sort();
-  const clientRouteFiles = routeFiles.filter(
-    (file) =>
-      file.startsWith("client-") ||
-      file === "auth-account.ts" ||
-      file === "enterprise-applications.ts",
-  );
-  const adminRouteFiles = routeFiles.filter(
-    (file) =>
-      file.startsWith("admin-") ||
-      file === "auth-account.ts" ||
-      file === "enterprise-applications.ts",
-  );
+  const shared = (file: string) =>
+    file === "auth-account.ts" || file === "enterprise-applications.ts";
+  const clientRouteFiles = routeFiles.filter((file) => file.startsWith("client-") || shared(file));
+  const adminRouteFiles = routeFiles.filter((file) => file.startsWith("admin-") || shared(file));
 
-  const [accountErrorCodes, clientBackendCodes, adminBackendCodes, clientApiError, adminApiError] =
+  const [accountErrorCodes, clientBackendCodes, adminBackendCodes, baseApi, clientApi, adminApi] =
     await Promise.all([
       collectRouteGatewayErrorCodes(["auth-account.ts"]),
       collectRouteGatewayErrorCodes(clientRouteFiles),
       collectRouteGatewayErrorCodes(adminRouteFiles),
+      Bun.file("packages/console-ui/src/lib/api-error.ts").text(),
       Bun.file("apps/front-client/src/lib/api-error.ts").text(),
       Bun.file("apps/front-admin/src/lib/api-error.ts").text(),
     ]);
 
-  const clientMapped = extractCodeMessageKeys(clientApiError);
-  const adminMapped = extractCodeMessageKeys(adminApiError);
+  const baseMapped = extractCodeMessageKeys(baseApi, true);
+  const clientMapped = new Set([...baseMapped, ...extractCodeMessageKeys(clientApi, false)]);
+  const adminMapped = new Set([...baseMapped, ...extractCodeMessageKeys(adminApi, false)]);
 
   expect(accountErrorCodes.length).toBeGreaterThanOrEqual(5);
   for (const code of accountErrorCodes) {
@@ -740,6 +764,7 @@ test("console-api route error codes stay aligned across frontends and shared stg
   }
 
   for (const eslintFile of [
+    "packages/console-ui/eslint.config.js",
     "apps/front-admin/eslint.config.js",
     "apps/front-client/eslint.config.js",
   ]) {

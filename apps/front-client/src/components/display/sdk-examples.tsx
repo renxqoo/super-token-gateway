@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import { Check, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { type SdkTab } from '@/lib/sdk-snippets'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 export function SdkExamples({ tabs }: { tabs: SdkTab[] }) {
   const [copiedId, setCopiedId] = useState<string | null>(null)

@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { pricingApi } from '@/api'
+import {
+  isoToLocalInput,
+  localInputToIso,
+} from '@gateway/console-ui/lib/datetime'
+import { currencySymbolFor } from '@gateway/console-ui/lib/money'
 import { type PricingSide } from '@gateway/kernel'
 import { toast } from 'sonner'
 import { type AdminModel } from '@/api/catalog'
 import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
-import { currencySymbolFor } from '@/lib/money'
 import {
   operationModality,
   parseNegativeMarginDetails,
@@ -29,6 +32,10 @@ import {
   type PricingEditorMode,
 } from './pricing-formula-helpers'
 import {
+  DIALOG_MODE_COPY,
+  type PriceVersionDialogMode,
+} from './pricing-version-dialog-meta'
+import {
   createDefaultCliffRow,
   createDefaultExtraRate,
   createDefaultImageRow,
@@ -47,10 +54,6 @@ import {
   type TextFieldState,
   WILDCARD_MODEL,
 } from './pricing-version-payload'
-import {
-  DIALOG_MODE_COPY,
-  type PriceVersionDialogMode,
-} from './pricing-version-scope-header'
 import { type CliffRow } from './pricing-version-text-fields'
 
 export function usePricingVersionForm({
@@ -172,6 +175,7 @@ export function usePricingVersionForm({
       textFields,
       extraRates,
       cliffEnabled,
+      cliffDriver: initialVersion?.pricing_spec.cliff?.driver,
       cliffRows,
       imageBillingMode: imageState.billingMode,
       imageBaseRate: imageState.baseRate,

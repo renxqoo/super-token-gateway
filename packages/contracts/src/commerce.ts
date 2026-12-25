@@ -206,15 +206,21 @@ export type PaymentRefundView = z.infer<typeof paymentRefundSchema>;
 export const billingProfileSchema = z
   .object({
     legal_name: z.string().trim().min(1).max(200).optional(),
-    tax_id: z.string().trim().min(1).max(64).optional(),
-    address: z.string().trim().min(1).max(500).optional(),
-    email: z.email().max(254).optional(),
+    tax_id: z.string().trim().min(1).max(64).nullable().optional(),
+    billing_email: z.email().max(254).nullable().optional(),
+    address_line1: z.string().trim().min(1).max(300).nullable().optional(),
+    city: z.string().trim().min(1).max(120).nullable().optional(),
     country: z
       .string()
       .regex(/^[A-Z]{2}$/)
+      .nullable()
       .optional(),
+    address: z.string().trim().min(1).max(500).nullable().optional(),
+    email: z.email().max(254).nullable().optional(),
   })
-  .passthrough();
+  .strict();
+
+export type BillingProfile = z.infer<typeof billingProfileSchema>;
 
 export const invoiceSchema = z
   .object({

@@ -1,5 +1,5 @@
-import { SQL } from "bun";
-import manifest from "./migrations/manifest.json";
+import { type ReservedSQL, SQL } from "bun";
+import { SCHEMA_VERSION } from "./migrate.ts";
 
 export type DbProfile = "gateway" | "console" | "worker" | "migration";
 
@@ -58,7 +58,6 @@ export type DbReadinessResult = {
   error?: string | undefined;
 };
 
-const EXPECTED_SCHEMA_VERSION = manifest.migrations.at(-1)!.version;
 const databaseNames = new WeakMap<SQL, string>();
 
 export function getExpectedDatabaseName(db: SQL): string | undefined {
@@ -123,30 +122,48 @@ export async function checkDbReadiness(db: SQL): Promise<DbReadinessResult> {
           WHEN to_regclass('public.schema_migrations') IS NULL THEN NULL::integer
           ELSE (SELECT max(version)::integer FROM public.schema_migrations)
         END AS schema_version,
-        EXISTS (
-          SELECT 1
-          FROM pg_catalog.pg_inherits i
-          CROSS JOIN current_utc u
-          WHERE i.inhparent = to_regclass('public.usage_charges')
-            AND i.inhrelid = to_regclass('public.usage_charges_' || to_char(u.cur_month, 'YYYYMM'))
+        (
+          EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_inherits i
+            CROSS JOIN current_utc u
+            WHERE i.inhparent = to_regclass('public.usage_charges')
+              AND i.inhrelid = to_regclass('public.usage_charges_' || to_char(u.cur_month, 'YYYYMM'))
+          )
+          AND EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_inherits i
+            CROSS JOIN current_utc u
+            WHERE i.inhparent = to_regclass('public.inference_request_logs')
+              AND i.inhrelid = to_regclass('public.inference_request_logs_' || to_char(u.cur_month, 'YYYYMM'))
+          )
         ) AS current_ready,
-        EXISTS (
-          SELECT 1
-          FROM pg_catalog.pg_inherits i
-          CROSS JOIN current_utc u
-          WHERE i.inhparent = to_regclass('public.usage_charges')
-            AND i.inhrelid = to_regclass(
-              'public.usage_charges_' || to_char((u.cur_month + INTERVAL '1 month')::date, 'YYYYMM')
-            )
+        (
+          EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_inherits i
+            CROSS JOIN current_utc u
+            WHERE i.inhparent = to_regclass('public.usage_charges')
+              AND i.inhrelid = to_regclass(
+                'public.usage_charges_' || to_char((u.cur_month + INTERVAL '1 month')::date, 'YYYYMM')
+              )
+          )
+          AND EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_inherits i
+            CROSS JOIN current_utc u
+            WHERE i.inhparent = to_regclass('public.inference_request_logs')
+              AND i.inhrelid = to_regclass(
+                'public.inference_request_logs_' || to_char((u.cur_month + INTERVAL '1 month')::date, 'YYYYMM')
+              )
+          )
         ) AS next_ready
     `;
     const schemaVersion = row?.schema_version ?? null;
     const currentMonthPartitionReady = row?.current_ready === true;
     const nextMonthPartitionReady = row?.next_ready === true;
     const ok =
-      schemaVersion === EXPECTED_SCHEMA_VERSION &&
-      currentMonthPartitionReady &&
-      nextMonthPartitionReady;
+      schemaVersion === SCHEMA_VERSION && currentMonthPartitionReady && nextMonthPartitionReady;
     return {
       ok,
       schemaVersion,
@@ -164,7 +181,10 @@ export async function checkDbReadiness(db: SQL): Promise<DbReadinessResult> {
   }
 }
 
-export async function tryAdvisorySessionLock(db: SQL, lockKey: number | bigint): Promise<boolean> {
+export async function tryAdvisorySessionLock(
+  db: SQL | ReservedSQL,
+  lockKey: number | bigint,
+): Promise<boolean> {
   const key = BigInt(lockKey).toString();
   const [row] = await db<{ locked: boolean }[]>`
     SELECT pg_try_advisory_lock(${key}::bigint) AS locked
@@ -173,7 +193,7 @@ export async function tryAdvisorySessionLock(db: SQL, lockKey: number | bigint):
 }
 
 export async function releaseAdvisorySessionLock(
-  db: SQL,
+  db: SQL | ReservedSQL,
   lockKey: number | bigint,
 ): Promise<boolean> {
   const key = BigInt(lockKey).toString();

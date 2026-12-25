@@ -156,15 +156,8 @@ export function pgJsonb<T>(name: string) {
     toDriver(value: T): T {
       return value;
     },
-    fromDriver(value: unknown): T {
-      if (typeof value === "string") {
-        try {
-          return JSON.parse(value) as T;
-        } catch {
-          return value as T;
-        }
-      }
-      return value as T;
+    fromDriver(value: T): T {
+      return value;
     },
   })(name);
 }

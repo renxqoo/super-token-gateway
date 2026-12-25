@@ -240,7 +240,7 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
     )
     expect(resolveReqs).toHaveLength(1)
     expect(resolveReqs[0]?.body).toEqual({
-      action: 'APPROVE_REFUND',
+      action: 'REFUND',
       reason: '确认上游未计费且生成失败',
     })
     await expect.element(screen.getByText('已自动退款')).toBeVisible()

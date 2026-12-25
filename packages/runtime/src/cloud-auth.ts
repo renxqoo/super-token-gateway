@@ -25,7 +25,7 @@ function awsCredentials(secret: string): AwsCredentials {
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(text(value.accessKeyId)) ||
     !/^[A-Za-z0-9/+=]{1,256}$/.test(text(value.secretAccessKey)) ||
-    !/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(text(value.region)) ||
+    !/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(text(value.region)) ||
     (value.sessionToken !== undefined && !/^[\x21-\x7e]{1,16384}$/.test(text(value.sessionToken)))
   )
     throw invalid();
@@ -57,6 +57,7 @@ function hmacCredentials(secret: string): { keyId?: string; secretKey: string } 
     const secretKey = text(value.secretKey);
     const keyId = value.keyId !== undefined ? text(value.keyId) : undefined;
     if (!secretKey) throw invalid();
+    if (keyId !== undefined && !isValidHttpHeaderValue(keyId)) throw invalid();
     return { ...(keyId ? { keyId } : {}), secretKey };
   }
   if (!secret) throw invalid();
@@ -229,7 +230,13 @@ function vertexCredentials(secret: string, nowMs = Date.now()): ParsedVertexCred
   }
   const accessToken = text(value.access_token);
   const expiresAtMs = Date.parse(text(value.expires_at));
-  if (!accessToken || !Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) throw invalid();
+  if (
+    !accessToken ||
+    !isValidHttpHeaderValue(accessToken) ||
+    !Number.isFinite(expiresAtMs) ||
+    expiresAtMs <= nowMs
+  )
+    throw invalid();
   return { kind: "access_token", accessToken, expiresAtMs };
 }
 const uriEncode = (value: string) =>
@@ -358,9 +365,10 @@ export class VertexTokens {
     const creds = entry.parsed;
     if (!creds || creds.kind !== "service_account") throw invalid();
     if (entry.token && entry.expires! > this.clock() + 60000) return entry.token;
+    signal.throwIfAborted();
     if (!entry.pending) {
       const target = entry;
-      entry.pending = (async () => {
+      const pending = (async () => {
         const issued = Math.floor(this.clock() / 1000);
         const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString(
           "base64url",
@@ -389,24 +397,32 @@ export class VertexTokens {
         const bytes = await readBounded(response.body, 16384, timeout);
         if (!response.ok)
           throw new GatewayError(503, "cloud_auth_failed", "Cloud authentication failed");
-        const data = providerObject(JSON.parse(new TextDecoder().decode(bytes)));
+        let data: Record<string, unknown>;
+        try {
+          data = providerObject(JSON.parse(new TextDecoder().decode(bytes)));
+        } catch {
+          throw new GatewayError(503, "cloud_auth_failed", "Cloud authentication failed");
+        }
+        const accessToken = text(data.access_token);
         const expires = Number(data.expires_in);
         if (
-          !text(data.access_token) ||
+          !accessToken ||
+          !isValidHttpHeaderValue(accessToken) ||
           data.token_type !== "Bearer" ||
           !Number.isSafeInteger(expires) ||
           expires <= 60 ||
           expires > 3600
         )
           throw invalid();
-        target.token = text(data.access_token);
+        target.token = accessToken;
         target.expires = this.clock() + expires * 1000;
         return target.token;
       })().finally(() => {
         delete target.pending;
       });
+      void pending.catch(() => undefined);
+      entry.pending = pending;
     }
-    signal.throwIfAborted();
     return new Promise<string>((resolve, reject) => {
       const abort = () => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });

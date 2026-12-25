@@ -1,16 +1,13 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { enterpriseApplicationsApi } from '@/api'
-import { Check, ClipboardCheck, Search, X } from 'lucide-react'
-import {
-  type AdminEnterpriseApplication,
-  type EnterpriseApplicationStatus,
-} from '@/api/enterprise-applications'
-import { type KeysetCursor } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
 import {
   Table,
   TableBody,
@@ -18,18 +15,19 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { CopyableText } from '@/components/display/copyable-text'
-import { StatusBadge } from '@/components/display/status-badge'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
+} from '@gateway/console-ui/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@gateway/console-ui/ui/tabs'
+import { Check, ClipboardCheck, Search, X } from 'lucide-react'
 import {
-  ApplicationDetailSheet,
-  ApproveApplicationDialog,
-  RejectApplicationDialog,
-} from './application-dialogs'
+  type AdminEnterpriseApplication,
+  type EnterpriseApplicationStatus,
+} from '@/api/enterprise-applications'
+import { type KeysetCursor } from '@/api/shared'
+import { StatusBadge } from '@/components/display/status-badge'
+import { PageLayout } from '@/components/page/page-layout'
+import { ApplicationDetailSheet } from './application-detail-sheet'
+import { ApproveApplicationDialog } from './approve-application-dialog'
+import { RejectApplicationDialog } from './reject-application-dialog'
 
 export function EnterpriseApplicationsPage() {
   const [statusFilter, setStatusFilter] = useState<

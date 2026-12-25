@@ -1,6 +1,7 @@
 import type { CurrencyCode, SettlementCurrency } from "@gateway/kernel";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -31,6 +32,7 @@ import {
   pgTimestamptz,
   pgXid8,
 } from "./columns.ts";
+import { subscriptions } from "./commerce.ts";
 import { currencies } from "./currencies.ts";
 import { apiKeys, organizations } from "./identity.ts";
 
@@ -116,7 +118,9 @@ export const walletTransactions = pgTable(
     grantBreakdown: pgJsonb<WalletTransactionGrantBreakdownItem[]>("grant_breakdown")
       .notNull()
       .default(sql`'[]'::jsonb`),
-    subscriptionId: uuid("subscription_id"),
+    subscriptionId: uuid("subscription_id").references((): AnyPgColumn => subscriptions.id, {
+      onDelete: "restrict",
+    }),
     referenceType: text("reference_type"),
     referenceId: text("reference_id"),
     batchCount: integer("batch_count").notNull().default(1),
@@ -237,12 +241,29 @@ export const usageCharges = pgTable(
   },
   (t) => [
     index("usage_charges_org_created_idx").on(t.organizationId, t.createdAt),
+    index("usage_charges_commit_xid_brin_idx")
+      .using("brin", sql`public.xid8_to_int8(${t.commitXid})`)
+      .with({ pages_per_range: 16, autosummarize: "on" }),
+    index("usage_charges_created_at_brin_idx")
+      .using("brin", t.createdAt)
+      .with({ pages_per_range: 32, autosummarize: "on" }),
     check("usage_charges_status_check", sql`${t.status} IN ('SETTLED', 'ERROR')`),
+    check("usage_charges_input_tokens_check", sql`${t.inputTokens} >= 0`),
+    check("usage_charges_output_tokens_check", sql`${t.outputTokens} >= 0`),
+    check("usage_charges_cache_read_tokens_check", sql`${t.cacheReadTokens} >= 0`),
+    check("usage_charges_cache_write_5m_tokens_check", sql`${t.cacheWrite5mTokens} >= 0`),
+    check("usage_charges_cache_write_1h_tokens_check", sql`${t.cacheWrite1hTokens} >= 0`),
+    check("usage_charges_reasoning_tokens_check", sql`${t.reasoningTokens} >= 0`),
+    check("usage_charges_media_units_check", sql`${t.mediaUnits} >= 0`),
     check("usage_charges_currency_check", sql`${t.customerCurrency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`),
     check(
       "usage_charges_supplier_currency_check",
       sql`${t.supplierCurrency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`,
     ),
+    check("usage_charges_customer_cost_check", sql`${t.customerCostAtoms} >= 0`),
+    check("usage_charges_sub_deducted_check", sql`${t.subDeductedAtoms} >= 0`),
+    check("usage_charges_grant_deducted_check", sql`${t.grantDeductedAtoms} >= 0`),
+    check("usage_charges_cash_deducted_check", sql`${t.cashDeductedAtoms} >= 0`),
     check(
       "usage_charges_cost_decomposition_check",
       sql`${t.customerCostAtoms} = ${t.subDeductedAtoms} + ${t.grantDeductedAtoms} + ${t.cashDeductedAtoms}`,
@@ -251,12 +272,15 @@ export const usageCharges = pgTable(
       "usage_charges_refunded_bounds_check",
       sql`${t.refundedAtoms} >= 0 AND ${t.refundedAtoms} <= ${t.customerCostAtoms}`,
     ),
+    check("usage_charges_supplier_cost_check", sql`${t.supplierCostUsdAtoms} >= 0`),
     check("usage_charges_supplier_cost_atoms_check", sql`${t.supplierCostAtoms} >= 0`),
     check("usage_charges_subsidy_atoms_check", sql`${t.subsidyAtoms} >= 0`),
     check(
       "usage_charges_pricing_snapshot_check",
       sql`${t.pricingSnapshot} IS NULL OR jsonb_typeof(${t.pricingSnapshot}) = 'object'`,
     ),
+    check("usage_charges_latency_ms_check", sql`${t.latencyMs} >= 0`),
+    check("usage_charges_ttft_ms_check", sql`${t.ttftMs} IS NULL OR ${t.ttftMs} >= 0`),
   ],
 );
 
@@ -294,10 +318,30 @@ export const usageChargesArchivedMonths = pgTable(
   (t) => [
     primaryKey({ columns: [t.monthStart, t.currency] }),
     index("usage_charges_archived_months_end_idx").on(t.monthEnd),
+    check(
+      "usage_charges_archived_months_month_start_check",
+      sql`${t.monthStart} = date_trunc('month', ${t.monthStart}::timestamp)::date`,
+    ),
+    check(
+      "usage_charges_archived_months_month_end_check",
+      sql`${t.monthEnd} = ((${t.monthStart} + INTERVAL '1 month')::date)::timestamp AT TIME ZONE 'UTC'`,
+    ),
     check("usage_charges_archived_months_rows_check", sql`${t.chargeRows} >= 0`),
+    check(
+      "usage_charges_archived_months_cost_check",
+      sql`${t.totalCustomerCostAtoms} >= 0 AND ${t.totalSubDeductedAtoms} >= 0 AND ${t.totalGrantDeductedAtoms} >= 0 AND ${t.totalCashDeductedAtoms} >= 0 AND ${t.totalCustomerCostAtoms} = ${t.totalSubDeductedAtoms} + ${t.totalGrantDeductedAtoms} + ${t.totalCashDeductedAtoms}`,
+    ),
     check(
       "usage_charges_archived_months_refunded_check",
       sql`${t.totalRefundedAtoms} >= 0 AND ${t.totalRefundedAtoms} <= ${t.totalCustomerCostAtoms}`,
+    ),
+    check(
+      "usage_charges_archived_months_supplier_cost_check",
+      sql`${t.totalSupplierCostUsdAtoms} >= 0`,
+    ),
+    check(
+      "usage_charges_archived_months_sha256_check",
+      sql`char_length(${t.manifestSha256}) = 64 AND ltrim(${t.manifestSha256}, '0123456789abcdef') = ''`,
     ),
   ],
 );
@@ -335,6 +379,15 @@ export const usageDailyRollups = pgTable(
     primaryKey({ columns: [t.day, t.organizationId, t.apiKeyId, t.modelId, t.channelId] }),
     index("usage_daily_rollups_channel_day_idx").on(t.channelId, t.day),
     index("usage_daily_rollups_org_day_idx").on(t.organizationId, t.day),
+    check("usage_daily_rollups_request_count_check", sql`${t.requestCount} >= 0`),
+    check("usage_daily_rollups_error_count_check", sql`${t.errorCount} >= 0`),
+    check("usage_daily_rollups_input_tokens_check", sql`${t.inputTokens} >= 0`),
+    check("usage_daily_rollups_output_tokens_check", sql`${t.outputTokens} >= 0`),
+    check("usage_daily_rollups_cache_read_tokens_check", sql`${t.cacheReadTokens} >= 0`),
+    check("usage_daily_rollups_reasoning_tokens_check", sql`${t.reasoningTokens} >= 0`),
+    check("usage_daily_rollups_customer_cost_check", sql`${t.customerCostAtoms} >= 0`),
+    check("usage_daily_rollups_refunded_atoms_check", sql`${t.refundedAtoms} >= 0`),
+    check("usage_daily_rollups_supplier_cost_check", sql`${t.supplierCostUsdAtoms} >= 0`),
     check("usage_daily_rollups_subsidy_atoms_check", sql`${t.subsidyAtoms} >= 0`),
   ],
 );
@@ -413,6 +466,7 @@ export const asyncTasks = pgTable(
       onDelete: "set null",
     }),
     resultJson: pgJsonb<Record<string, unknown>>("result_json"),
+    requestPricingContext: pgJsonb<Record<string, unknown>>("request_pricing_context"),
     createdAt: pgTimestamptz("created_at")
       .notNull()
       .default(sql`now()`),
@@ -435,8 +489,20 @@ export const asyncTasks = pgTable(
       sql`${t.status} IN ('QUEUED', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'CANCELLED')`,
     ),
     check(
+      "async_tasks_failure_category_check",
+      sql`${t.failureCategory} IS NULL OR ${t.failureCategory} IN ('UPSTREAM_SYSTEM', 'TIMEOUT', 'USER_CANCELLED', 'CONTENT_POLICY', 'INVALID_INPUT', 'UPSTREAM_BILLED', 'UNKNOWN')`,
+    ),
+    check(
+      "async_tasks_refund_eligibility_check",
+      sql`${t.refundEligibility} IN ('PENDING', 'AUTO_REFUNDED', 'DENIED_USER_CANCELLED', 'DENIED_POLICY_OR_CLIENT', 'DENIED_UPSTREAM_BILLED', 'DENIED_ABUSE_LIMIT', 'MANUAL_REVIEW', 'NOT_APPLICABLE')`,
+    ),
+    check(
       "async_tasks_result_json_check",
       sql`${t.resultJson} IS NULL OR jsonb_typeof(${t.resultJson}) = 'object'`,
+    ),
+    check(
+      "async_tasks_request_pricing_context_check",
+      sql`${t.requestPricingContext} IS NULL OR jsonb_typeof(${t.requestPricingContext}) = 'object'`,
     ),
   ],
 );

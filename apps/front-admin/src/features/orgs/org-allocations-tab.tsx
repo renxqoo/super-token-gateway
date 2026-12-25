@@ -1,19 +1,19 @@
 import { useMemo, useState } from 'react'
 import { type UseQueryResult } from '@tanstack/react-query'
-import { Ban, Layers, Pencil, Plus } from 'lucide-react'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { ProgressBar } from '@gateway/console-ui/display/progress-bar'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
 import {
-  type AdminOrgBudgetSummary,
-  type AdminMemberAllocation,
-  type AdminOrg,
-  type AdminOrgMember,
-} from '@/api/ops'
-import { formatDateTime } from '@/lib/datetime'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
+  formatCurrencyAtoms,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
 import {
   Table,
   TableBody,
@@ -21,11 +21,14 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { Amount } from '@/components/display/amount'
-import { ProgressBar } from '@/components/display/progress-bar'
-import { EmptyState } from '@/components/page/empty-state'
-import { QueryContent } from '@/components/page/query-content'
+} from '@gateway/console-ui/ui/table'
+import { Ban, Layers, Pencil, Plus } from 'lucide-react'
+import {
+  type AdminOrgBudgetSummary,
+  type AdminMemberAllocation,
+  type AdminOrg,
+  type AdminOrgMember,
+} from '@/api/ops'
 import { OrgAllocationForms } from './org-allocation-forms'
 import { OrgAllocationsSummary } from './org-allocations-summary'
 import { computeAllocationUsage } from './org-balance-helpers'

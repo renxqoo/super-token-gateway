@@ -78,6 +78,11 @@ describe("lint-stg-plugin rules under real oxlint", () => {
         '  return body.code ?? "err";',
         "}",
       ].join("\n"),
+      "packages/console-ui/src/lib/bad-sniff.ts": [
+        "export function sniff(body: { message?: string }) {",
+        '  return body.message?.startsWith("invalid") ?? false;',
+        "}",
+      ].join("\n"),
     });
 
     expect(res.exitCode).not.toBe(0);
@@ -111,6 +116,11 @@ describe("lint-stg-plugin rules under real oxlint", () => {
         "export function check(body: { code?: string; message?: string }) {",
         '  return (body.code && map[body.code]) || body.message || "失败";',
         "}",
+      ].join("\n"),
+      "packages/console-ui/src/lib/good-ui.ts": [
+        "export const labels = {",
+        '  empty: "暂无数据",',
+        "};",
       ].join("\n"),
       "apps/console-api/src/good.ts": [
         "export function defaultPersonalOrgName(displayName: string): string {",

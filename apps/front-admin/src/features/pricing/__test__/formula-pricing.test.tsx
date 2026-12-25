@@ -1,9 +1,9 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/money'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
-import { resetCurrencyRegistry } from '@/lib/money'
 
 vi.mock('@/api/client', async () => {
   const { http } = await import('@/test-utils/admin-server')

@@ -2,16 +2,16 @@ import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
 import { operations } from '@gateway/ai/values'
+import { ThemeSwitch } from '@gateway/console-ui/chrome/theme-switch'
+import { ThemeProvider } from '@gateway/console-ui/context/theme-provider'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
-import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { formatOperationLabel } from '@/lib/operations'
-import { ThemeProvider } from '@/context/theme-provider'
-import { Checkbox } from '@/components/ui/checkbox'
-import { ThemeSwitch } from '@/components/theme-switch'
 
 vi.mock('@/api/client', async () => {
   const { http } = await import('@/test-utils/client-server')
@@ -95,7 +95,7 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
-  useCurrencyStore.getState().reset()
+  resetCurrencyRegistry()
   window.localStorage.removeItem('stg-client-theme')
   window.localStorage.removeItem('stg-client-brand')
   document.cookie = 'stg-client-theme=; max-age=0; path=/'
@@ -115,7 +115,11 @@ describe('Pearl Indigo UI primitives, theme presets, unpriced models, and locali
 
   it('toggles light/dark theme and indigo/cobalt/teal brand presets via ThemeProvider and ThemeSwitch', async () => {
     const screen = await render(
-      <ThemeProvider defaultTheme='light' defaultBrand='indigo'>
+      <ThemeProvider
+        defaultTheme='light'
+        defaultBrand='indigo'
+        storagePrefix='stg-client'
+      >
         <ThemeSwitch />
       </ThemeProvider>
     )
@@ -131,13 +135,13 @@ describe('Pearl Indigo UI primitives, theme presets, unpriced models, and locali
     expect(window.localStorage.getItem('stg-client-theme')).toBe('dark')
 
     await userEvent.click(trigger)
-    await userEvent.click(screen.getByRole('menuitem', { name: '暖石青' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '暖石翠青' }))
     await expect.element(screen.getByRole('menu')).not.toBeInTheDocument()
     expect(document.documentElement.dataset.brand).toBe('teal')
     expect(window.localStorage.getItem('stg-client-brand')).toBe('teal')
 
     await userEvent.click(trigger)
-    await userEvent.click(screen.getByRole('menuitem', { name: '钴蓝' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '星海蔚蓝' }))
     await expect.element(screen.getByRole('menu')).not.toBeInTheDocument()
     expect(document.documentElement.dataset.brand).toBe('cobalt')
     expect(window.localStorage.getItem('stg-client-brand')).toBe('cobalt')

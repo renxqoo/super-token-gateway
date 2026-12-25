@@ -22,10 +22,15 @@ const ALLOWED_STATIC_PATHS = new Set<string>([
   `${publicInferencePaths.responses}/input_tokens`,
 ]);
 
-const PLAYGROUND_FORBIDDEN_RE = /%2e|%2f|%5c/i;
+const PLAYGROUND_FORBIDDEN_RE = /%2e|%5c/i;
 const GEMINI_ACTION_PATH_RE =
-  /^\/v1(?:beta)?\/models\/(?:[A-Za-z0-9._:@-]|%3[Aa]|%40)+:(?:generateContent|streamGenerateContent)$/;
-const SAFE_MODEL_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
+  /^\/v1(?:beta)?\/models\/((?:[A-Za-z0-9._:@-]|%3[Aa]|%40|%2[Ff])+):(?:generateContent|streamGenerateContent)$/;
+const SAFE_MODEL_SEGMENT_RE = /^[A-Za-z0-9._:@-]+(?:\/[A-Za-z0-9._:@-]+)*$/;
+
+function isSafeModelSegment(segment: string): boolean {
+  if (!SAFE_MODEL_SEGMENT_RE.test(segment) || segment.includes("..")) return false;
+  return segment.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
 
 const playgroundProxyBodySchema = z
   .object({
@@ -83,7 +88,24 @@ export function normalizeAllowedPlaygroundPath(rawPath: string): string | null {
     return null;
   }
   const isStatic = ALLOWED_STATIC_PATHS.has(parsed.pathname);
-  const isGemini = GEMINI_ACTION_PATH_RE.test(parsed.pathname);
+  const geminiMatch = GEMINI_ACTION_PATH_RE.exec(parsed.pathname);
+  let isGemini = false;
+  if (geminiMatch) {
+    let decodedModel: string;
+    try {
+      decodedModel = decodeURIComponent(geminiMatch[1]!);
+    } catch {
+      return null;
+    }
+    if (
+      decodedModel.includes("\\") ||
+      hasControlChar(decodedModel) ||
+      !isSafeModelSegment(decodedModel)
+    ) {
+      return null;
+    }
+    isGemini = true;
+  }
   if (!isStatic && !isGemini) return null;
   const entries = [...parsed.searchParams.entries()];
   if (entries.length === 0) {
@@ -106,7 +128,7 @@ function buildTargetRequest(
   const base = gatewayBaseUrl.replace(/\/+$/, "");
   if (input.protocol && input.model) {
     const protocol: PlaygroundOperation = input.protocol;
-    if (protocol === "gemini" && !SAFE_MODEL_SEGMENT_RE.test(input.model)) {
+    if (protocol === "gemini" && !isSafeModelSegment(input.model)) {
       throw new GatewayError(
         400,
         "invalid_playground_path",
@@ -170,11 +192,15 @@ async function forwardPlaygroundToGateway(
   input: z.infer<typeof playgroundProxyBodySchema>,
 ): Promise<Response> {
   const target = buildTargetRequest(deps.config.gatewayBaseUrl, input);
+  const clientIp = getClientIp(c);
+  const requestHeaders = clientIp
+    ? { ...target.headers, "x-forwarded-for": clientIp }
+    : target.headers;
   const fetchFn = deps.playgroundFetch ?? fetch;
   const started = performance.now();
   const upstream = await fetchFn(target.url, {
     method: "POST",
-    headers: target.headers,
+    headers: requestHeaders,
     body: target.body,
     signal: c.req.raw.signal,
   }).catch((error: unknown) => {

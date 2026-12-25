@@ -294,7 +294,7 @@ export async function calibrateAsyncTaskCharge(
           adjustmentChargeId: null,
         },
         orgSnap: orgSnap ?? null,
-        keySnap: null,
+        keySnap: refundRes.keySpendSnapshot,
         memberSnap: refundRes.memberAllocationSnapshot,
       };
     }

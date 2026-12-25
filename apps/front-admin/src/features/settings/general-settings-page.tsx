@@ -1,11 +1,4 @@
 import { useMemo, useState } from 'react'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { Save } from 'lucide-react'
-import {
-  type EffectiveFxSummary,
-  type PlatformSettingsMap,
-  type UpdatePlatformSettingsInput,
-} from '@/api/ops'
 import {
   decimalToAtoms,
   formatBpsPercent,
@@ -13,22 +6,29 @@ import {
   isValidCurrencyAmount,
   resolveSettlementCurrency,
   type CurrencyRegistry,
-} from '@/lib/money'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { Save } from 'lucide-react'
+import {
+  type EffectiveFxSummary,
+  type PlatformSettingsMap,
+  type UpdatePlatformSettingsInput,
+} from '@/api/ops'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { EffectiveFxInfoStrip } from './effective-fx-info-strip'
 import {
   readAtomsSetting,

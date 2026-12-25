@@ -4,22 +4,22 @@ import {
   playgroundOperations,
   type PlaygroundOperation,
 } from '@gateway/ai/values'
-import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
-import { Columns2, Trash2 } from 'lucide-react'
-import { type MarketplaceModel } from '@/api/marketplace'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
-import { SectionCard } from '@/components/page/section-card'
+} from '@gateway/console-ui/ui/select'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
+import { Columns2, Trash2 } from 'lucide-react'
+import { type MarketplaceModel } from '@/api/marketplace'
 import {
   PlaygroundPresetsBar,
   type SavedPlaygroundPreset,

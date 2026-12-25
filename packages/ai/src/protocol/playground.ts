@@ -29,11 +29,11 @@ export async function readPlaygroundStream(
       for (const event of events) {
         const namedError = isNamedStreamFailure(event.event);
         if (!event.data) {
-          if (namedError) throw new Error("推理流失败");
+          if (namedError) throw new Error("Stream failed");
           continue;
         }
         if (event.data === "[DONE]" && protocol === "chat") {
-          if (namedError) throw new Error("推理流失败");
+          if (namedError) throw new Error("Stream failed");
           complete = true;
           continue;
         }
@@ -41,7 +41,7 @@ export async function readPlaygroundStream(
         const kind = text(body.type, event.event);
         const error = body.error ?? optionalObject(body.response).error;
         if (error || namedError || isNamedStreamFailure(kind))
-          throw new Error(text(optionalObject(error).message, text(body.message, "推理流失败")));
+          throw new Error(text(optionalObject(error).message, text(body.message, "Stream failed")));
         const typed =
           (protocol === "responses" || protocol === "messages") &&
           typeof body.type !== "string" &&
@@ -56,7 +56,7 @@ export async function readPlaygroundStream(
       }
       if (framingError) throw framingError;
     }
-    if (!complete || parser.incomplete) throw new Error("推理流在完成前断开");
+    if (!complete || parser.incomplete) throw new Error("Stream ended before completion");
   } finally {
     if (!reachedEof) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -133,7 +133,6 @@ export function buildPlaygroundRequest(params: {
     max_tokens: maxTokens,
     temperature,
     stream,
-    usage: { include: true },
     ...(stream ? { stream_options: { include_usage: true } } : {}),
   };
 }
@@ -196,7 +195,7 @@ export function readPlaygroundResponse(
       body,
       (key, value: unknown) =>
         typeof value === "string" && (key === "b64_json" || /^data:image\//i.test(value))
-          ? "[图片数据已省略]"
+          ? "[image data omitted]"
           : value,
       2,
     );
@@ -296,28 +295,28 @@ export function preparePlaygroundForwardBody(
 export function playgroundExampleBody(operation: Operation): Record<string, unknown> {
   switch (operation) {
     case "chat":
-      return { messages: [{ role: "user", content: "你好" }] };
+      return { messages: [{ role: "user", content: "Hello" }] };
     case "responses":
-      return { input: "你好" };
+      return { input: "Hello" };
     case "messages":
-      return { max_tokens: 256, messages: [{ role: "user", content: "你好" }] };
+      return { max_tokens: 256, messages: [{ role: "user", content: "Hello" }] };
     case "gemini":
-      return { contents: [{ role: "user", parts: [{ text: "你好" }] }] };
+      return { contents: [{ role: "user", parts: [{ text: "Hello" }] }] };
     case "completions":
-      return { prompt: "你好", max_tokens: 64 };
+      return { prompt: "Hello", max_tokens: 64 };
     case "embeddings":
     case "moderations":
-      return { input: "你好" };
+      return { input: "Hello" };
     case "images":
     case "image_edits":
     case "music":
-      return { prompt: "你好" };
+      return { prompt: "Hello" };
     case "videos":
-      return { prompt: "你好", ratio: "16:9" };
+      return { prompt: "Hello", ratio: "16:9" };
     case "speech":
-      return { input: "你好", response_format: "mp3" };
+      return { input: "Hello", response_format: "mp3" };
     case "rerank":
-      return { query: "你好", documents: ["示例文档"] };
+      return { query: "Hello", documents: ["Sample document"] };
     default:
       return {};
   }
@@ -414,6 +413,45 @@ type PlaygroundRun = PlaygroundProgress & {
   imageUrls?: string[];
 };
 
+const MAX_ERROR_BODY_BYTES = 65_536;
+const MAX_ERROR_FALLBACK_CHARS = 400;
+
+async function readBoundedErrorText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return (await response.text()).slice(0, maxBytes);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let reachedEof = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        reachedEof = true;
+        break;
+      }
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    if (!reachedEof) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 function responseInfo(response: Response, started: number): PlaygroundResponseInfo {
   const latency = response.headers.get("x-playground-latency-ms");
   const requestId = response.headers.get("x-request-id");
@@ -482,13 +520,25 @@ export async function runPlayground(options: {
   options.onResponse?.(meta);
   const elapsed = () => Math.round(performance.now() - started);
   if (!response.ok) {
-    const raw = (await response.text()).slice(0, 400);
-    let message = raw;
+    const raw = await readBoundedErrorText(response, MAX_ERROR_BODY_BYTES);
+    const fallback = raw.trim().slice(0, MAX_ERROR_FALLBACK_CHARS) || "Request failed";
+    let message = fallback;
+    let code: string | undefined;
     try {
       const parsed = optionalObject(JSON.parse(raw));
-      message = text(optionalObject(parsed.error).message, text(parsed.message, raw));
+      const errObj = optionalObject(parsed.error);
+      const extractedMessage = text(errObj.message, text(parsed.message));
+      if (extractedMessage) message = extractedMessage;
+      const extractedCode = text(errObj.code, text(parsed.code));
+      if (extractedCode) code = extractedCode;
     } catch {}
-    throw new Error(`HTTP ${response.status}: ${message}`);
+    const error = new Error(
+      code && !message.includes(code)
+        ? `HTTP ${response.status} (${code}): ${message}`
+        : `HTTP ${response.status}: ${message}`,
+    ) as Error & { code?: string };
+    if (code) error.code = code;
+    throw error;
   }
   if (isAudioResponse(operation, response.headers.get("content-type") ?? "")) {
     const audio = await response.blob();
@@ -497,7 +547,7 @@ export async function runPlayground(options: {
       meta,
       elapsedMs: elapsed(),
       audio,
-      text: `已生成音频（${audio.size} bytes，${audio.type || "audio/mpeg"}）`,
+      text: `Audio generated (${audio.size} bytes, ${audio.type || "audio/mpeg"})`,
       reasoning: "",
     };
   }
@@ -514,10 +564,10 @@ export async function runPlayground(options: {
       ...(operation === "images" && { imageUrls: playgroundImageUrls(parsed) }),
     };
   }
-  if (!response.body) throw new Error("响应流为空");
+  if (!response.body) throw new Error("Empty response stream");
   if (!/^text\/event-stream(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
     await response.body.cancel().catch(() => undefined);
-    throw new Error("网关未返回 SSE 响应");
+    throw new Error("Gateway did not return an SSE response");
   }
   let output = "";
   let reasoning = "";

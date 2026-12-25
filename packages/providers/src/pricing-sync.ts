@@ -4,7 +4,16 @@ import {
   type PricingSyncDiffItem,
   type PricingSyncPreviewResponse,
 } from "@gateway/contracts";
+import {
+  MAX_ATOMS,
+  formatDecimalRational,
+  parseRateStringToRational,
+  reduceRational,
+  type ExactRational,
+} from "@gateway/kernel";
 import { safeFetch } from "@gateway/runtime";
+
+export { parseRateStringToRational };
 
 export type PricingSyncSource = "openrouter" | "litellm";
 
@@ -51,63 +60,15 @@ const RATE_KEYS = [
   "cache_write_5m",
   "cache_write_1h",
   "reasoning",
+  "image",
 ] as const;
 
 type RateKey = (typeof RATE_KEYS)[number];
 
-type ExactRational = {
-  readonly numerator: bigint;
-  readonly denominator: bigint;
-};
-
 const MAX_DECIMAL_PLACES = 18;
+const MAX_RATE_DIGITS = 38;
 const MAX_CATALOG_BYTES = 16 * 1024 * 1024;
 const utf8Decoder = new TextDecoder();
-
-function gcd(a: bigint, b: bigint): bigint {
-  let x = a < 0n ? -a : a;
-  let y = b < 0n ? -b : b;
-  while (y !== 0n) {
-    const r = x % y;
-    x = y;
-    y = r;
-  }
-  return x === 0n ? 1n : x;
-}
-
-function reduceRational(numerator: bigint, denominator: bigint): ExactRational {
-  if (denominator <= 0n) throw new RangeError("Denominator must be positive");
-  if (numerator === 0n) return { numerator: 0n, denominator: 1n };
-  const divisor = gcd(numerator, denominator);
-  return { numerator: numerator / divisor, denominator: denominator / divisor };
-}
-
-function formatExactRational(value: ExactRational): string {
-  const reduced = reduceRational(value.numerator, value.denominator);
-  if (reduced.numerator === 0n) return "0";
-  if (reduced.denominator === 1n) return reduced.numerator.toString();
-
-  let remaining = reduced.denominator;
-  let twos = 0;
-  let fives = 0;
-  while (remaining % 2n === 0n) {
-    remaining /= 2n;
-    twos++;
-  }
-  while (remaining % 5n === 0n) {
-    remaining /= 5n;
-    fives++;
-  }
-  const scale = Math.max(twos, fives);
-  if (remaining === 1n && scale <= MAX_DECIMAL_PLACES) {
-    const intPart = reduced.numerator / reduced.denominator;
-    const rem = reduced.numerator % reduced.denominator;
-    const scaled = (rem * 10n ** BigInt(scale)) / reduced.denominator;
-    const frac = scaled.toString().padStart(scale, "0").replace(/0+$/, "");
-    return frac.length > 0 ? `${intPart.toString()}.${frac}` : intPart.toString();
-  }
-  return `${reduced.numerator.toString()}/${reduced.denominator.toString()}`;
-}
 
 function parseExactPerTokenToPerMillionRational(raw: unknown): ExactRational | null {
   let str: string;
@@ -132,35 +93,25 @@ function parseExactPerTokenToPerMillionRational(raw: unknown): ExactRational | n
   const combinedStr = `${intDigits}${fracDigits}`.replace(/^0+/, "");
   if (combinedStr.length === 0) return { numerator: 0n, denominator: 1n };
 
-  const digits = BigInt(combinedStr);
-  const exp10 = exponent - fracDigits.length + 6;
-  if (exp10 >= 0) {
-    return { numerator: digits * 10n ** BigInt(exp10), denominator: 1n };
-  }
-  return reduceRational(digits, 10n ** BigInt(-exp10));
-}
+  const significant = combinedStr.replace(/0+$/, "");
+  const trailingZeros = combinedStr.length - significant.length;
+  const netExp = exponent - fracDigits.length + 6 + trailingZeros;
+  if (significant.length > 64 || Math.abs(netExp) > 64) return null;
 
-export function parseRateStringToRational(raw: string): ExactRational | null {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
-  const slashIndex = trimmed.indexOf("/");
-  if (slashIndex >= 0) {
-    if (trimmed.indexOf("/", slashIndex + 1) >= 0) return null;
-    const numStr = trimmed.slice(0, slashIndex);
-    const denStr = trimmed.slice(slashIndex + 1);
-    if (!/^(0|[1-9][0-9]*)$/.test(numStr) || !/^[1-9][0-9]*$/.test(denStr)) return null;
-    return reduceRational(BigInt(numStr), BigInt(denStr));
+  if (netExp >= 0) {
+    if (significant.length + netExp > MAX_RATE_DIGITS) return null;
+    const numerator = BigInt(significant) * 10n ** BigInt(netExp);
+    if (numerator > MAX_ATOMS) return null;
+    return { numerator, denominator: 1n };
   }
-  const match = /^([0-9]+)(?:\.([0-9]+))?$/.exec(trimmed);
-  if (!match) return null;
-  const frac = match[2] ?? "";
-  const combined = `${match[1]!}${frac}`;
-  return reduceRational(BigInt(combined), 10n ** BigInt(frac.length));
+  const reduced = reduceRational(BigInt(significant), 10n ** BigInt(-netExp));
+  if (reduced.numerator > MAX_ATOMS || reduced.denominator > MAX_ATOMS) return null;
+  return reduced;
 }
 
 export function perTokenUsdToPerMillionRate(raw: unknown): string | null {
   const rational = parseExactPerTokenToPerMillionRational(raw);
-  return rational ? formatExactRational(rational) : null;
+  return rational ? formatDecimalRational(rational, MAX_DECIMAL_PLACES) : null;
 }
 
 export function applyMarkupToRates(rates: ModelPricingRates, markupBps: number): ModelPricingRates {
@@ -175,10 +126,11 @@ export function applyMarkupToRates(rates: ModelPricingRates, markupBps: number):
     const rational = parseRateStringToRational(raw);
     if (!rational) continue;
     if (markupBps === 0) {
-      out[key] = formatExactRational(rational);
+      out[key] = formatDecimalRational(rational, MAX_DECIMAL_PLACES);
     } else {
-      out[key] = formatExactRational(
+      out[key] = formatDecimalRational(
         reduceRational(rational.numerator * multiplier, rational.denominator * 10_000n),
+        MAX_DECIMAL_PLACES,
       );
     }
   }

@@ -1,5 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 import { opsApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
 import {
   Archive,
   Check,
@@ -9,22 +23,8 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Button } from '@/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { Amount } from '@/components/display/amount'
 import { StatusBadge } from '@/components/display/status-badge'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { QueryContent } from '@/components/page/query-content'
 
 function formatShortHash(hash: string): string {
   if (hash.length <= 16) return hash

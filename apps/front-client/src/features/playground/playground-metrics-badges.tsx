@@ -1,5 +1,5 @@
 import { type PlaygroundUsage } from '@gateway/ai/playground'
-import { Badge } from '@/components/ui/badge'
+import { Badge } from '@gateway/console-ui/ui/badge'
 import { formatPlaygroundUsageBadge } from './playground-usage'
 
 export function TurnMetricsBadges({

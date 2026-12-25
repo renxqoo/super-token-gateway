@@ -1,24 +1,11 @@
-import { classifyUpstreamErrorSubcode } from "../protocol/sse.ts";
-import { joinBase } from "./endpoint-url.ts";
-import { ModelError, isPlainObject, optionalObject } from "../values/errors.ts";
-import { isNamedStreamFailure } from "../protocol/finish.ts";
-import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
+import type { Protocol, UsageCachePartition } from "../values/vocabulary.ts";
 import { compareExactNumber } from "../protocol/policy.ts";
 import { coerceInteger } from "../values/numbers.ts";
-import {
-  clearExactProperty,
-  copyExact,
-  numberLiteral,
-  setExactProperty,
-  trackExactChild,
-} from "../protocol/json.ts";
-import { readUsageQuantity, validateUsageObject } from "../protocol/usage.ts";
-import { retainInputEvidence } from "../protocol/usage-input.ts";
+import { copyExact } from "../protocol/json.ts";
 import type {
   BinaryResponseConfig,
   BodyTransformRule,
   DeclarativeProviderConfig,
-  EndpointTemplate,
   ErrorMatchRule,
   MessagesCompatConfig,
   ProviderAdapterOverrides,
@@ -26,144 +13,42 @@ import type {
   ResponseTransformRule,
   UsageAliasRule,
 } from "./config.ts";
-import type { ProviderHealthScope, ProviderRetryKind } from "./resolved.ts";
-import { assertSafeFieldPath, assertSafeRelativePath } from "./guards.ts";
+import { assertSafeFieldPath } from "./guards.ts";
+import {
+  deleteAtPath,
+  getAtPath,
+  isUnset,
+  literalAtPath,
+  matchesField,
+  moveAtPath,
+  setAtPath,
+  type MediaStreamTerminal,
+} from "./declarative-paths.ts";
+import { mergeErrorDiagnostics } from "./declarative-errors.ts";
 
-export function getAtPath(obj: unknown, parts: readonly string[]): unknown {
-  let cur: unknown = obj;
-  for (const seg of parts) {
-    if (cur === null || typeof cur !== "object" || Array.isArray(cur)) return undefined;
-    if (!Object.hasOwn(cur, seg)) return undefined;
-    cur = (cur as Record<string, unknown>)[seg];
-  }
-  return cur;
-}
-
-export function literalAtPath(body: unknown, path: readonly string[]): string | undefined {
-  const parent = getAtPath(body, path.slice(0, -1));
-  return parent !== null && typeof parent === "object"
-    ? numberLiteral(parent, path.at(-1)!)
-    : undefined;
-}
-
-export function matchesField(body: unknown, path: readonly string[], expected: unknown): boolean {
-  if (getAtPath(body, path) !== expected) return false;
-  if (typeof expected !== "number") return true;
-  const literal = literalAtPath(body, path);
-  return literal === undefined || compareExactNumber(literal, expected) === 0;
-}
-
-export function setAtPath(
-  root: Record<string, unknown>,
-  parts: readonly string[],
-  value: unknown,
-  literal?: string,
-): void {
-  const ancestors: Record<string, unknown>[] = [];
-  const carryExact = literal !== undefined || (value !== null && typeof value === "object");
-  let cur: Record<string, unknown> = root;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const seg = parts[i]!;
-    if (carryExact) ancestors.push(cur);
-    const existing = Object.hasOwn(cur, seg) ? cur[seg] : undefined;
-    if (existing !== null && typeof existing === "object" && !Array.isArray(existing)) {
-      const cloned = copyExact(existing, { ...(existing as Record<string, unknown>) });
-      cur[seg] = cloned;
-      cur = cloned;
-    } else {
-      const created: Record<string, unknown> = {};
-      cur[seg] = created;
-      cur = created;
-    }
-  }
-  const key = parts[parts.length - 1]!;
-  clearExactProperty(cur, key);
-  cur[key] = value;
-  if (literal !== undefined) setExactProperty(cur, key, literal);
-  if (value !== null && typeof value === "object") trackExactChild(cur, value);
-  for (const parent of ancestors.reverse()) {
-    trackExactChild(parent, cur);
-    cur = parent;
-  }
-}
-
-export function deleteAtPath(root: Record<string, unknown>, parts: readonly string[]): void {
-  let cur: Record<string, unknown> = root;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const seg = parts[i]!;
-    if (!Object.hasOwn(cur, seg)) return;
-    const next = cur[seg];
-    if (next === null || typeof next !== "object" || Array.isArray(next)) return;
-    const cloned = copyExact(next, { ...(next as Record<string, unknown>) });
-    cur[seg] = cloned;
-    cur = cloned;
-  }
-  const key = parts[parts.length - 1]!;
-  clearExactProperty(cur, key);
-  delete cur[key];
-}
-
-function isUnset(value: unknown): boolean {
-  return value === undefined || value === null;
-}
-
-function isStrictPathPrefix(prefix: readonly string[], target: readonly string[]): boolean {
-  if (prefix.length >= target.length) return false;
-  for (let i = 0; i < prefix.length; i++) {
-    if (prefix[i] !== target[i]) return false;
-  }
-  return true;
-}
-
-function moveAtPath(
-  root: Record<string, unknown>,
-  from: string,
-  to: string,
-  overwrite?: boolean,
-): void {
-  const fromParts = assertSafeFieldPath(from);
-  const toParts = assertSafeFieldPath(to);
-  if (from === to) return;
-  const value = getAtPath(root, fromParts);
-  if (value === undefined) return;
-  const willWrite = overwrite || isUnset(getAtPath(root, toParts));
-  if (willWrite) {
-    const literal = typeof value === "number" ? literalAtPath(root, fromParts) : undefined;
-    deleteAtPath(root, fromParts);
-    setAtPath(root, toParts, value, literal);
-    return;
-  }
-  if (!isStrictPathPrefix(fromParts, toParts)) {
-    deleteAtPath(root, fromParts);
-  }
-}
-
-type MediaStreamTerminal =
-  { event: string } | { parts: string[]; equals: string | number | boolean };
-
-export function matchesMediaStreamTerminal(
-  terminal: MediaStreamTerminal | undefined,
-  event: string,
-  body?: unknown,
-): boolean {
-  if (!terminal) return false;
-  return "event" in terminal
-    ? terminal.event === event
-    : matchesField(body, terminal.parts, terminal.equals);
-}
-
-export function mergeErrorDiagnostics(
-  base: ProviderErrorDiagnostics | undefined,
-  override: ProviderErrorDiagnostics | undefined,
-): ProviderErrorDiagnostics | undefined {
-  if (!base || !override) return override ?? base;
-  const merged = { ...base, ...override };
-  if (override.code_path && override.code_path !== base.code_path) {
-    if (!override.ok_values) delete merged.ok_values;
-    if (!override.summaries) delete merged.summaries;
-  }
-  return merged;
-}
+export {
+  deleteAtPath,
+  getAtPath,
+  literalAtPath,
+  matchesField,
+  matchesMediaStreamTerminal,
+  renderEndpointUrl,
+  resolveEndpointPath,
+  selectEndpointPath,
+  setAtPath,
+} from "./declarative-paths.ts";
+export {
+  classifyProviderResponseError,
+  describeProviderError,
+  evaluateErrorRules,
+  extractUsageAliases,
+  mergeErrorDiagnostics,
+  mergeUsageSources,
+  mergeUsageWithAliases,
+  providerErrorStatus,
+  UpstreamStreamError,
+  type MatchedProviderError,
+} from "./declarative-errors.ts";
 
 export function mergeAdapterOverrides(
   base: DeclarativeProviderConfig,
@@ -473,282 +358,4 @@ export function applyResponseTransforms(
     }
   }
   return out;
-}
-
-export function selectEndpointPath(
-  path: ProviderAdapterOverrides["path_override"],
-  isStream: boolean,
-): string | undefined {
-  return typeof path === "string"
-    ? path
-    : ((isStream ? path?.stream_path : undefined) ?? path?.path);
-}
-
-export function resolveEndpointPath(
-  template: EndpointTemplate | undefined,
-  options: {
-    config?: Pick<DeclarativeProviderConfig, "base_dialect">;
-    operation: string;
-    upstreamModel: string;
-    isStream: boolean;
-    pathOverride?: ProviderAdapterOverrides["path_override"];
-  },
-): string | undefined {
-  const { operation, upstreamModel, isStream, pathOverride } = options;
-  const path = selectEndpointPath(pathOverride ?? template, isStream);
-  if (!path?.includes("${")) return path;
-  const model =
-    options.config?.base_dialect === "gemini" &&
-    /^models\/[^/]+$/.test(upstreamModel) &&
-    /^[^?#]*\/models\/\$\{(?:encoded_)?model\}:/.test(path)
-      ? upstreamModel.slice("models/".length)
-      : upstreamModel;
-  const vars: Record<string, string> = {
-    model,
-    encoded_model: encodeURIComponent(model),
-    operation,
-  };
-  return path.replace(/\$\{([a-z_]+)\}/g, (_, key: string) => {
-    if (!Object.hasOwn(vars, key))
-      throw new Error(`Unsupported endpoint template variable: ${key}`);
-    return vars[key]!;
-  });
-}
-
-export function renderEndpointUrl(options: {
-  baseUrl: string;
-  config: DeclarativeProviderConfig;
-  operation: string;
-  upstreamModel: string;
-  isStream: boolean;
-  pathOverride?: ProviderAdapterOverrides["path_override"];
-  extraQuery?: Record<string, string>;
-}): URL {
-  const tpl =
-    options.config.endpoints[options.operation as keyof DeclarativeProviderConfig["endpoints"]] ??
-    options.config.endpoints.default;
-  const renderedPath = resolveEndpointPath(tpl, options);
-  if (renderedPath === undefined) {
-    throw new Error(`Provider missing endpoint template for operation ${options.operation}`);
-  }
-  assertSafeRelativePath(renderedPath);
-  const url = joinBase(options.baseUrl, renderedPath);
-  for (const [k, v] of Object.entries(tpl?.query ?? {})) {
-    url.searchParams.set(k, v);
-  }
-  if (options.isStream) {
-    for (const [k, v] of Object.entries(tpl?.stream_query ?? {})) {
-      url.searchParams.set(k, v);
-    }
-  }
-  for (const [k, v] of Object.entries(options.extraQuery ?? {})) {
-    url.searchParams.set(k, v);
-  }
-  return url;
-}
-
-export type MatchedProviderError = {
-  retry_kind: ProviderRetryKind;
-  health_scope?: ProviderHealthScope;
-  code?: string | number;
-  execution?: "NOT_EXECUTED";
-  rule_index?: number;
-  message?: string;
-  retry_after_ms?: number;
-};
-
-export function classifyProviderResponseError(
-  status: number,
-  body: unknown,
-  event?: string,
-): MatchedProviderError | null {
-  if (!isPlainObject(body)) return null;
-  const failed = isNamedStreamFailure(event) || isNamedStreamFailure(body.type);
-  const error = body.error ?? (failed ? (optionalObject(body.response).error ?? body) : undefined);
-  if (!isPlainObject(error)) return null;
-  if (
-    classifyUpstreamErrorSubcode(status, error === body.error ? body : { error }) ===
-    "upstream_quota_depleted"
-  )
-    return { retry_kind: "quota_depleted" };
-  const code = typeof error.code === "string" ? error.code : "";
-  const kind = typeof error.type === "string" ? error.type : "";
-  if (
-    status < 300 &&
-    [code, kind].some((value) =>
-      ["invalid_api_key", "authentication_error", "expired_api_key", "permission_error"].includes(
-        value,
-      ),
-    )
-  )
-    return { retry_kind: "auth_error" };
-  if (
-    (status < 300 || status === 400 || status === 404 || status === 422) &&
-    [
-      "model_not_found",
-      "model_unavailable",
-      "unsupported_model",
-      "operation_not_supported",
-    ].includes(code)
-  )
-    return { retry_kind: "model_unavailable" };
-  return null;
-}
-
-export function providerErrorStatus(kind: ProviderRetryKind): 400 | 429 | 502 {
-  return kind === "client_error" ? 400 : kind === "rate_limit" ? 429 : 502;
-}
-
-export class UpstreamStreamError extends ModelError {
-  constructor(
-    readonly provider: MatchedProviderError,
-    fallbackMessage: string,
-  ) {
-    super(
-      providerErrorStatus(provider.retry_kind),
-      "upstream_stream_error",
-      provider.message ?? fallbackMessage,
-    );
-    this.name = "UpstreamStreamError";
-  }
-}
-
-export function describeProviderError(
-  config: ProviderErrorDiagnostics | undefined,
-  headerCode: unknown,
-  body: unknown,
-) {
-  if (!config?.summaries) return undefined;
-  const summaries = config.summaries;
-  const lookup = (code: string) =>
-    Object.hasOwn(summaries, code) ? { code, summary: summaries[code]! } : undefined;
-  const fromHeader = typeof headerCode === "string" ? lookup(headerCode) : undefined;
-  if (fromHeader || !config.code_path) return fromHeader;
-  const path = assertSafeFieldPath(config.code_path);
-  const value = getAtPath(body, path);
-  if (typeof value === "string") return lookup(value);
-  if (typeof value === "number" && Number.isSafeInteger(value) && !literalAtPath(body, path))
-    return lookup(String(value));
-  return undefined;
-}
-
-export function evaluateErrorRules(
-  httpStatus: number,
-  body: unknown,
-  rules: readonly ErrorMatchRule[],
-  ignoredPath?: string,
-): MatchedProviderError | null {
-  if (rules.length === 0 || body === null || typeof body !== "object") return null;
-  for (const [index, rule] of rules.entries()) {
-    if (rule.path === ignoredPath) continue;
-    const statuses = rule.when_http_status ?? [200];
-    if (!statuses.includes(httpStatus)) continue;
-    const path = assertSafeFieldPath(rule.path);
-    const val = getAtPath(body, path);
-    if (val === undefined) continue;
-    const exactMatch =
-      (rule.equals !== undefined && matchesField(body, path, rule.equals)) ||
-      (rule.in?.includes(val as string | number) && matchesField(body, path, val));
-    let matched =
-      exactMatch ||
-      (rule.not_equals !== undefined && val !== null && !matchesField(body, path, rule.not_equals));
-    if (!matched && rule.regex !== undefined && typeof val === "string") {
-      if (rule.regex.length <= 128 && val.length <= 4096 && new RegExp(rule.regex).test(val))
-        matched = true;
-    }
-    if (!matched) continue;
-    const msgVal = rule.message_path
-      ? getAtPath(body, assertSafeFieldPath(rule.message_path))
-      : undefined;
-    const raVal = rule.retry_after_path
-      ? getAtPath(body, assertSafeFieldPath(rule.retry_after_path))
-      : undefined;
-    const rawMs =
-      typeof raVal === "number" && Number.isFinite(raVal) && raVal >= 0
-        ? Math.round(raVal * 1000)
-        : typeof raVal === "string" && /^\d+(?:\.\d+)?$/.test(raVal.trim())
-          ? Math.round(Number(raVal.trim()) * 1000)
-          : undefined;
-    const retryAfterMs = rawMs !== undefined && Number.isFinite(rawMs) ? rawMs : undefined;
-    const exactEvidence =
-      typeof val !== "number" ||
-      (Number.isSafeInteger(val) && literalAtPath(body, path) === undefined);
-    const configuredCode = exactMatch || (rule.not_equals !== undefined && typeof val === "number");
-    return {
-      retry_kind: rule.retry_kind,
-      ...(rule.health_scope ? { health_scope: rule.health_scope } : {}),
-      ...(configuredCode &&
-        exactEvidence &&
-        (typeof val === "string" || typeof val === "number") && { code: val }),
-      ...(rule.execution === "NOT_EXECUTED" &&
-      exactEvidence &&
-      rule.regex === undefined &&
-      rule.not_equals === undefined &&
-      (rule.equals !== undefined || rule.in?.length)
-        ? { execution: rule.execution }
-        : {}),
-      rule_index: index,
-      ...(typeof msgVal === "string" && msgVal.length > 0 ? { message: msgVal } : {}),
-      ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
-    };
-  }
-  return null;
-}
-
-export function extractUsageAliases(
-  body: unknown,
-  rules: readonly UsageAliasRule[],
-): Record<string, string> | null {
-  if (rules.length === 0 || body === null || typeof body !== "object") return null;
-  const out: Record<string, string> = {};
-  let found = false;
-  for (const rule of rules) {
-    const parts = assertSafeFieldPath(rule.source_path);
-    const key = parts.pop()!;
-    const parent = getAtPath(body, parts);
-    if (
-      parent === null ||
-      typeof parent !== "object" ||
-      Array.isArray(parent) ||
-      !Object.hasOwn(parent, key)
-    )
-      continue;
-    const value = readUsageQuantity(parent as Record<string, unknown>, key, rule.target);
-    if (value === undefined) continue;
-    if (out[rule.target] !== undefined && out[rule.target] !== value) {
-      throw new ModelError(
-        502,
-        "usage_alias_conflict",
-        `Provider usage alias conflict on ${rule.target}`,
-      );
-    }
-    out[rule.target] = value;
-    found = true;
-  }
-  return found ? out : null;
-}
-
-export function mergeUsageWithAliases(
-  baseUsage: Usage | undefined,
-  rawBody: Record<string, unknown>,
-  aliasRules: readonly UsageAliasRule[],
-): Usage | undefined {
-  if (aliasRules.length === 0) return baseUsage;
-  const aliasRaw = extractUsageAliases(rawBody, aliasRules);
-  if (!aliasRaw) return baseUsage;
-  return mergeUsageSources(baseUsage, validateUsageObject(aliasRaw));
-}
-
-export function mergeUsageSources(baseUsage?: Usage, aliasUsage?: Usage): Usage | undefined {
-  if (!aliasUsage) return baseUsage;
-  if (!baseUsage) return aliasUsage;
-  const merged: Record<string, string> = { ...(baseUsage as Record<string, string>) };
-  for (const [k, v] of Object.entries(aliasUsage)) {
-    if (v === undefined) continue;
-    if (merged[k] !== undefined && merged[k] !== v) {
-      throw new ModelError(502, "usage_alias_conflict", `Provider usage alias conflict on ${k}`);
-    }
-    merged[k] = v;
-  }
-  return retainInputEvidence(baseUsage, validateUsageObject(merged));
 }

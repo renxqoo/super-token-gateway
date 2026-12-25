@@ -1,28 +1,7 @@
-import { useMemo, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { channelsApi } from '@/api'
-import { AlertTriangle } from 'lucide-react'
-import { toast } from 'sonner'
-import {
-  type Channel,
-  type ChannelSoftBudgetWindow,
-  type CreateChannelInput,
-  type ProviderPresetItem,
-  type UpdateChannelInput,
-} from '@/api/channels'
-import { describeError } from '@/lib/api-error'
-import {
-  atomsToDecimal,
-  decimalToAtoms,
-  formatBpsMultiplier,
-  formatCurrencyOptionLabel,
-  isValidCurrencyAmount,
-} from '@/lib/money'
-import { PROVIDER_CATEGORY_LABELS } from '@/lib/provider-presets'
-import { cn } from '@/lib/utils'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { formatCurrencyOptionLabel } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -30,9 +9,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
@@ -41,9 +20,13 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
+} from '@gateway/console-ui/ui/select'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import { AlertTriangle } from 'lucide-react'
+import { type Channel, type ProviderPresetItem } from '@/api/channels'
+import { PROVIDER_CATEGORY_LABELS } from '@/lib/provider-presets'
 import { ProviderBadge } from '@/components/display/provider-badge'
+import { useChannelDialogForm } from './use-channel-dialog-form'
 
 type ChannelDialogProps = {
   open: boolean
@@ -58,168 +41,16 @@ export function ChannelDialog({
   channel,
   presets,
 }: ChannelDialogProps) {
-  const isEdit = Boolean(channel)
-  const queryClient = useQueryClient()
-  const { currencies, registry } = useCurrencies()
-
-  const groupedPresets = useMemo(() => {
-    const map = new Map<string, ProviderPresetItem[]>()
-    for (const item of presets) {
-      const list = map.get(item.category) ?? []
-      list.push(item)
-      map.set(item.category, list)
-    }
-    return [...map.entries()]
-  }, [presets])
-
-  const defaultPreset = presets[0]?.key ?? 'openai'
-  const [name, setName] = useState(channel?.name ?? '')
-  const [preset, setPreset] = useState(
-    channel?.provider_preset ?? defaultPreset
-  )
-  const [baseUrl, setBaseUrl] = useState(
-    channel?.base_url ??
-      presets[0]?.default_base_url ??
-      'https://api.openai.com'
-  )
-  const [zdr, setZdr] = useState(Boolean(channel?.routing_policy.zdr))
-  const [region, setRegion] = useState(channel?.routing_policy.region ?? '')
-  const [costMultiplierBps, setCostMultiplierBps] = useState(
-    String(channel?.cost_multiplier_bps ?? 10_000)
-  )
-  const [softBudgetCurrency, setSoftBudgetCurrency] = useState(
-    channel?.soft_budget_currency ?? 'USD'
-  )
-  const [softBudgetAmount, setSoftBudgetAmount] = useState(
-    channel?.soft_budget_usd_atoms
-      ? atomsToDecimal(
-          channel.soft_budget_usd_atoms,
-          channel.soft_budget_currency ?? 'USD',
-          { registry }
-        )
-      : ''
-  )
-  const [softBudgetWindow, setSoftBudgetWindow] =
-    useState<ChannelSoftBudgetWindow>(channel?.soft_budget_window ?? 'DAILY')
-  const [priority, setPriority] = useState(String(channel?.priority ?? 100))
-  const [weight, setWeight] = useState(String(channel?.weight ?? 100))
-  const [enabled, setEnabled] = useState(channel?.enabled ?? true)
-  const [clearAutoDisabled, setClearAutoDisabled] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const parsedBps = Number(costMultiplierBps)
-  const multiplierPreview =
-    costMultiplierBps.trim() !== '' &&
-    Number.isFinite(parsedBps) &&
-    parsedBps > 0
-      ? `= ${formatBpsMultiplier(parsedBps)}`
-      : '= —'
-
-  const mutation = useMutation({
-    mutationFn: async () => {
-      const bps = Number(costMultiplierBps)
-      const prio = Number(priority)
-      const wt = Number(weight)
-      if (!name.trim()) throw new Error('请填写渠道名称')
-      if (!baseUrl.trim()) throw new Error('请填写 Base URL')
-      if (!Number.isInteger(bps) || bps < 1 || bps > 1_000_000) {
-        throw new Error('成本倍率（bps）必须为 1–1,000,000 整数')
-      }
-      if (!Number.isInteger(prio) || prio < 0 || prio > 100_000) {
-        throw new Error('优先级必须为 0–100,000 整数')
-      }
-      if (!Number.isInteger(wt) || wt < 0 || wt > 100_000) {
-        throw new Error('权重必须为 0–100,000 整数')
-      }
-      let softBudgetAtoms: string | null = null
-      let budgetWindow: ChannelSoftBudgetWindow | null = null
-      if (softBudgetAmount.trim()) {
-        if (
-          !isValidCurrencyAmount(softBudgetAmount, softBudgetCurrency, {
-            registry,
-          })
-        ) {
-          throw new Error(`软预算限额格式无效（正数 ${softBudgetCurrency}）`)
-        }
-        softBudgetAtoms = decimalToAtoms(softBudgetAmount, softBudgetCurrency, {
-          registry,
-        })
-        budgetWindow = softBudgetWindow
-      }
-      const routingPolicy = {
-        ...(channel?.routing_policy ?? {}),
-        zdr,
-        ...(region.trim() ? { region: region.trim() } : { region: undefined }),
-      }
-      if (!region.trim()) {
-        delete routingPolicy.region
-      }
-
-      if (channel) {
-        const body: UpdateChannelInput = {
-          name: name.trim(),
-          provider_preset: preset,
-          base_url: baseUrl.trim(),
-          routing_policy: routingPolicy,
-          cost_multiplier_bps: bps,
-          soft_budget_usd_atoms: softBudgetAtoms,
-          soft_budget_currency: softBudgetCurrency,
-          soft_budget_window: budgetWindow,
-          priority: prio,
-          weight: wt,
-          enabled,
-          ...(clearAutoDisabled ? { auto_disabled_reason: null } : {}),
-        }
-        return channelsApi.update(channel.id, body)
-      }
-
-      const body: CreateChannelInput = {
-        name: name.trim(),
-        provider_preset: preset,
-        base_url: baseUrl.trim(),
-        routing_policy: routingPolicy,
-        cost_multiplier_bps: bps,
-        soft_budget_usd_atoms: softBudgetAtoms,
-        soft_budget_currency: softBudgetCurrency,
-        soft_budget_window: budgetWindow,
-        priority: prio,
-        weight: wt,
-        enabled,
-      }
-      return channelsApi.create(body)
-    },
-    onSuccess: () => {
-      toast.success(isEdit ? '渠道已更新' : '渠道已创建')
-      void queryClient.invalidateQueries({ queryKey: ['admin-channels'] })
-      void queryClient.invalidateQueries({
-        queryKey: ['admin-channel-health-summary'],
-      })
-      onClose()
-    },
-    onError: (err) => {
-      setError(describeError(err).message)
-    },
-  })
-
-  function handlePresetChange(nextKey: string) {
-    setPreset(nextKey)
-    if (!isEdit) {
-      const matched = presets.find((item) => item.key === nextKey)
-      if (matched) {
-        setBaseUrl(matched.default_base_url)
-        if (!name.trim()) setName(`${matched.display_name} Channel`)
-      }
-    }
-  }
+  const form = useChannelDialogForm({ channel, presets, onClose })
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className='flex max-h-[90svh] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[680px]'>
         <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-4'>
           <div className='flex items-center gap-2.5'>
-            <ProviderBadge provider={preset} size='md' />
+            <ProviderBadge provider={form.preset} size='md' />
             <DialogTitle>
-              {isEdit ? `编辑渠道 · ${channel!.name}` : '新建渠道'}
+              {form.isEdit ? `编辑渠道 · ${channel!.name}` : '新建渠道'}
             </DialogTitle>
           </div>
           <DialogDescription>
@@ -227,17 +58,13 @@ export function ChannelDialog({
           </DialogDescription>
         </DialogHeader>
         <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setError(null)
-            mutation.mutate()
-          }}
+          onSubmit={form.handleSubmit}
           className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
           <div className='flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5'>
-            {error && (
+            {form.error && (
               <Alert variant='destructive'>
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>{form.error}</AlertDescription>
               </Alert>
             )}
 
@@ -262,8 +89,8 @@ export function ChannelDialog({
                 </div>
                 <Switch
                   id='ch-clear-reason'
-                  checked={clearAutoDisabled}
-                  onCheckedChange={setClearAutoDisabled}
+                  checked={form.clearAutoDisabled}
+                  onCheckedChange={form.setClearAutoDisabled}
                 />
               </div>
             )}
@@ -273,20 +100,23 @@ export function ChannelDialog({
                 <Label htmlFor='ch-name'>渠道名称</Label>
                 <Input
                   id='ch-name'
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  value={form.name}
+                  onChange={(event) => form.setName(event.target.value)}
                   placeholder='OpenAI US Primary'
                   required
                 />
               </div>
               <div className='grid gap-1.5'>
                 <Label htmlFor='ch-preset'>供应商预设</Label>
-                <Select value={preset} onValueChange={handlePresetChange}>
+                <Select
+                  value={form.preset}
+                  onValueChange={form.handlePresetChange}
+                >
                   <SelectTrigger id='ch-preset' className='w-full'>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {groupedPresets.map(([category, items]) => (
+                    {form.groupedPresets.map(([category, items]) => (
                       <SelectGroup key={category}>
                         <SelectLabel>
                           {PROVIDER_CATEGORY_LABELS[
@@ -310,8 +140,8 @@ export function ChannelDialog({
               <Input
                 id='ch-base-url'
                 className='font-mono-tabular'
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
+                value={form.baseUrl}
+                onChange={(event) => form.setBaseUrl(event.target.value)}
                 placeholder='https://api.openai.com'
                 required
               />
@@ -325,8 +155,8 @@ export function ChannelDialog({
                 <Input
                   id='ch-region'
                   className='font-mono-tabular'
-                  value={region}
-                  onChange={(event) => setRegion(event.target.value)}
+                  value={form.region}
+                  onChange={(event) => form.setRegion(event.target.value)}
                   placeholder='us-east / eu-central / cn（可选）'
                 />
               </div>
@@ -338,7 +168,11 @@ export function ChannelDialog({
                   >
                     零数据留存 (ZDR)
                   </Label>
-                  <Switch id='ch-zdr' checked={zdr} onCheckedChange={setZdr} />
+                  <Switch
+                    id='ch-zdr'
+                    checked={form.zdr}
+                    onCheckedChange={form.setZdr}
+                  />
                 </div>
               </div>
             </div>
@@ -351,13 +185,13 @@ export function ChannelDialog({
                     id='ch-bps'
                     type='number'
                     className='font-mono-tabular pr-20'
-                    value={costMultiplierBps}
+                    value={form.costMultiplierBps}
                     onChange={(event) =>
-                      setCostMultiplierBps(event.target.value)
+                      form.setCostMultiplierBps(event.target.value)
                     }
                   />
                   <span className='font-mono-tabular pointer-events-none absolute right-2 rounded-md border border-[var(--brand-border)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--brand-on-soft)]'>
-                    {multiplierPreview}
+                    {form.multiplierPreview}
                   </span>
                 </div>
               </div>
@@ -378,8 +212,8 @@ export function ChannelDialog({
                       type='number'
                       aria-label='优先级'
                       className='font-mono-tabular pl-7'
-                      value={priority}
-                      onChange={(event) => setPriority(event.target.value)}
+                      value={form.priority}
+                      onChange={(event) => form.setPriority(event.target.value)}
                     />
                   </div>
                   <div className='relative flex items-center'>
@@ -394,8 +228,8 @@ export function ChannelDialog({
                       type='number'
                       aria-label='权重'
                       className='font-mono-tabular pl-8'
-                      value={weight}
-                      onChange={(event) => setWeight(event.target.value)}
+                      value={form.weight}
+                      onChange={(event) => form.setWeight(event.target.value)}
                     />
                   </div>
                 </div>
@@ -406,14 +240,14 @@ export function ChannelDialog({
               <div className='grid min-w-0 gap-1.5'>
                 <Label htmlFor='ch-budget-currency'>软预算币种</Label>
                 <Select
-                  value={softBudgetCurrency}
-                  onValueChange={setSoftBudgetCurrency}
+                  value={form.softBudgetCurrency}
+                  onValueChange={form.setSoftBudgetCurrency}
                 >
                   <SelectTrigger id='ch-budget-currency' className='w-full'>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {currencies.map((item) => (
+                    {form.currencies.map((item) => (
                       <SelectItem key={item.code} value={item.code}>
                         {formatCurrencyOptionLabel(item)}
                       </SelectItem>
@@ -423,13 +257,15 @@ export function ChannelDialog({
               </div>
               <div className='grid min-w-0 gap-1.5'>
                 <Label htmlFor='ch-budget'>
-                  软预算限额（{softBudgetCurrency}）
+                  软预算限额（{form.softBudgetCurrency}）
                 </Label>
                 <Input
                   id='ch-budget'
                   className='font-mono-tabular'
-                  value={softBudgetAmount}
-                  onChange={(event) => setSoftBudgetAmount(event.target.value)}
+                  value={form.softBudgetAmount}
+                  onChange={(event) =>
+                    form.setSoftBudgetAmount(event.target.value)
+                  }
                   placeholder='留空不限'
                 />
               </div>
@@ -451,11 +287,11 @@ export function ChannelDialog({
                     <button
                       key={item.value}
                       type='button'
-                      aria-pressed={softBudgetWindow === item.value}
-                      onClick={() => setSoftBudgetWindow(item.value)}
+                      aria-pressed={form.softBudgetWindow === item.value}
+                      onClick={() => form.setSoftBudgetWindow(item.value)}
                       className={cn(
                         'h-full flex-1 rounded-md text-[12px] transition-colors',
-                        softBudgetWindow === item.value
+                        form.softBudgetWindow === item.value
                           ? 'border border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)] shadow-2xs'
                           : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       )}
@@ -481,8 +317,8 @@ export function ChannelDialog({
               </div>
               <Switch
                 id='ch-enabled'
-                checked={enabled}
-                onCheckedChange={setEnabled}
+                checked={form.enabled}
+                onCheckedChange={form.setEnabled}
               />
             </div>
           </div>
@@ -491,10 +327,10 @@ export function ChannelDialog({
             <Button type='button' variant='outline' onClick={onClose}>
               取消
             </Button>
-            <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending
+            <Button type='submit' disabled={form.isPending}>
+              {form.isPending
                 ? '保存中…'
-                : isEdit
+                : form.isEdit
                   ? '保存渠道配置'
                   : '创建渠道'}
             </Button>

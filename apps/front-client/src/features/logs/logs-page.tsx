@@ -1,5 +1,10 @@
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageLayout } from '@/components/page/page-layout'
 import { AsyncTasksPanel } from './async-tasks-panel'
 import { RequestLogsPanel } from './request-logs-panel'

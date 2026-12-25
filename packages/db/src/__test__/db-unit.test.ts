@@ -1,14 +1,25 @@
 import { describe, expect, test } from "bun:test";
+import type { SQL } from "bun";
 import { getTableColumns, getTableName } from "drizzle-orm";
 import {
   DB_POOL_PROFILES,
   MIGRATION_MANIFEST,
   NIL_UUID,
   SCHEMA_VERSION,
+  asyncTasks,
+  computePriceVersionDigest,
+  computePricingTablesDigest,
   createDbPool,
   fastUuidV7,
+  loadCompiledPricingPlan,
+  loadCurrencyDecimalsMap,
+  platformSettings,
+  priceVersions,
+  queryNextPricingTransitionDelayMs,
+  queryPricingRules,
   userTables,
   verifyMigrationChecksums,
+  type LoadedPricingTables,
 } from "../index.ts";
 
 const EXPECTED_USER_TABLES = [
@@ -126,9 +137,9 @@ describe("fastUuidV7 and NIL_UUID", () => {
 });
 
 describe("migration manifest and checksum verification", () => {
-  test("contains 0001 through 0010 migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
-    expect(SCHEMA_VERSION).toBe(2026122501);
-    expect(MIGRATION_MANIFEST.migrations).toHaveLength(10);
+  test("contains 0001 through 0011 migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
+    expect(SCHEMA_VERSION).toBe(2026122502);
+    expect(MIGRATION_MANIFEST.migrations).toHaveLength(11);
     expect(MIGRATION_MANIFEST.migrations[0]?.version).toBe(2026122110);
     expect(MIGRATION_MANIFEST.migrations[1]?.version).toBe(2026122201);
     expect(MIGRATION_MANIFEST.migrations[2]?.version).toBe(2026122301);
@@ -139,9 +150,10 @@ describe("migration manifest and checksum verification", () => {
     expect(MIGRATION_MANIFEST.migrations[7]?.version).toBe(2026122401);
     expect(MIGRATION_MANIFEST.migrations[8]?.version).toBe(2026122402);
     expect(MIGRATION_MANIFEST.migrations[9]?.version).toBe(2026122501);
+    expect(MIGRATION_MANIFEST.migrations[10]?.version).toBe(2026122502);
 
     const verified = await verifyMigrationChecksums();
-    expect(verified).toHaveLength(10);
+    expect(verified).toHaveLength(11);
     const paths: string[] = [];
     for (const entry of verified) {
       expect(entry.files).toHaveLength(1);
@@ -161,6 +173,7 @@ describe("migration manifest and checksum verification", () => {
       "./migrations/0008_v6_field_trial_hardening.sql",
       "./migrations/0009_v6_price_version_lifecycle.sql",
       "./migrations/0010_v6_deep_review_hardening.sql",
+      "./migrations/0011_v6_integrity_and_pricing_hardening.sql",
     ]);
 
     const sqlFiles = await Array.fromAsync(
@@ -209,13 +222,248 @@ describe("47-table Drizzle schema parity and explicit exports", () => {
         .sort();
       expect(drizzleColumns, `Column parity mismatch on ${tableName}`).toEqual(sqlColumns);
     }
+    expect(getTableColumns(priceVersions).isDedicated.name).toBe("is_dedicated");
+    expect(getTableColumns(asyncTasks).requestPricingContext.name).toBe("request_pricing_context");
+  });
+
+  test("pgJsonb preserves string JSONB literals without double-parsing", () => {
+    const col = getTableColumns(platformSettings).value;
+    expect(col.mapFromDriverValue("0")).toBe("0");
+    expect(col.mapFromDriverValue("123")).toBe("123");
+    expect(col.mapFromDriverValue("true")).toBe("true");
+    expect(col.mapFromDriverValue('{"nested":true}')).toBe('{"nested":true}');
+    expect(col.mapFromDriverValue({ ok: true })).toEqual({ ok: true });
+    expect(col.mapFromDriverValue([1, 2])).toEqual([1, 2]);
   });
 
   test("index entry points use explicit exports without export *", async () => {
-    for (const rel of ["../index.ts", "../schema/index.ts"]) {
+    for (const rel of ["../index.ts", "../schema/index.ts", "../partitions.ts"]) {
       const source = await Bun.file(new URL(rel, import.meta.url)).text();
       expect(source).not.toMatch(/\bexport\s*\*/);
     }
+  });
+});
+
+function createMockSql(handler: (sqlText: string, values: readonly unknown[]) => unknown): {
+  db: SQL;
+  queries: { sql: string; values: readonly unknown[] }[];
+} {
+  const queries: { sql: string; values: readonly unknown[] }[] = [];
+  const fn = (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sqlText = strings.join("?");
+    queries.push({ sql: sqlText, values });
+    return Promise.resolve(handler(sqlText, values));
+  };
+  return { db: fn as unknown as SQL, queries };
+}
+
+describe("pricing-store queries, compilation, and canonical digests", () => {
+  test("loadCurrencyDecimalsMap merges defaults with valid database rows", async () => {
+    const { db } = createMockSql(() => [
+      { code: "USD", decimals: 9 },
+      { code: "JPY", decimals: 0 },
+      { code: "POINTS", decimals: 6 },
+    ]);
+    const map = await loadCurrencyDecimalsMap(db);
+    expect(map.USD).toBe(9);
+    expect(map.JPY).toBe(0);
+    expect(map.POINTS).toBe(6);
+  });
+
+  test("queryPricingRules filters is_dedicated inside DISTINCT ON and preserves zero-resurrection outer effective_to check", async () => {
+    const mockNow = createMockSql(() => []);
+    await queryPricingRules(mockNow.db);
+    expect(mockNow.queries).toHaveLength(4);
+    const activeNowSql = mockNow.queries[0]!.sql;
+    expect(activeNowSql).toContain("AND is_dedicated = false");
+    expect(activeNowSql).not.toContain("NOT IN");
+    expect(activeNowSql).toContain("AND effective_from <= now()");
+    expect(activeNowSql).toContain(
+      "WHERE latest.effective_to IS NULL OR latest.effective_to > now()",
+    );
+    expect(mockNow.queries[2]!.sql).toContain("SELECT id, name, layer");
+
+    const cutoff = "2026-06-15T00:00:00.000Z";
+    const mockCutoff = createMockSql(() => []);
+    await queryPricingRules(mockCutoff.db, cutoff);
+    expect(mockCutoff.queries[0]!.sql).toContain("AND is_dedicated = false");
+    expect(mockCutoff.queries[0]!.sql).toContain("effective_from <= ?::timestamptz");
+    expect(mockCutoff.queries[0]!.sql).toContain(
+      "WHERE latest.effective_to IS NULL OR latest.effective_to > ?::timestamptz",
+    );
+    expect(mockCutoff.queries[0]!.values).toEqual([cutoff, cutoff]);
+    expect(mockCutoff.queries[1]!.values).toEqual([cutoff, cutoff]);
+  });
+
+  test("queryNextPricingTransitionDelayMs parses positive integer delays and ignores empty results", async () => {
+    const positive = createMockSql(() => [{ delay_ms: "4250" }]);
+    expect(await queryNextPricingTransitionDelayMs(positive.db)).toBe(4250);
+
+    const empty = createMockSql(() => []);
+    expect(await queryNextPricingTransitionDelayMs(empty.db)).toBeNull();
+  });
+
+  test("loadCompiledPricingPlan compiles plan, modifier names, and rate card metadata via @gateway/kernel", async () => {
+    const modelId = fastUuidV7();
+    const cardId = fastUuidV7();
+    const modifierId = fastUuidV7();
+    const { db } = createMockSql((sqlText) => {
+      if (sqlText.includes("FROM public.models")) {
+        return [
+          {
+            id: modelId,
+            public_id: "gpt-store-test",
+            context_window: 128_000,
+            max_output_tokens: 16_384,
+          },
+        ];
+      }
+      if (sqlText.includes("FROM public.currencies")) {
+        return [{ code: "USD", decimals: 9 }];
+      }
+      if (sqlText.includes("FROM public.fx_rate_versions")) {
+        return [];
+      }
+      if (sqlText.includes("DISTINCT ON")) {
+        return [
+          {
+            id: cardId,
+            model_id: modelId,
+            operation: "*",
+            side: "CUSTOMER",
+            currency: "USD",
+            basis: "PROVIDER_USAGE",
+            rates: { input_tokens: { numerator: "1000", denominator: "1" } },
+            ceilings: { input_tokens: "128000" },
+            pricing_spec: {},
+            version: 1,
+            source_digest: "a".repeat(64),
+          },
+        ];
+      }
+      if (sqlText.includes("FROM public.pricing_modifiers")) {
+        return [
+          {
+            id: modifierId,
+            name: "Night Discount",
+            layer: "COMMERCIAL",
+            kind: "MULTIPLIER",
+            stacking: "MULTIPLY",
+            priority: 10,
+            enabled: true,
+            effective_from: null,
+            effective_to: null,
+            time_windows: [],
+            match: { side: "CUSTOMER", model_id: modelId },
+            multiplier_numerator: "8",
+            multiplier_denominator: "10",
+            rate_card_price_version_id: null,
+          },
+        ];
+      }
+      return [];
+    });
+
+    const loaded = await loadCompiledPricingPlan(db, { ratedAtIso: "2026-06-01T00:00:00.000Z" });
+    expect(loaded.modelsById.get(modelId)?.publicId).toBe("gpt-store-test");
+    expect(loaded.modelsByPublicId.get("gpt-store-test")?.id).toBe(modelId);
+    expect(loaded.modifierNamesById.get(modifierId)).toBe("Night Discount");
+    expect(loaded.rateCardMetaByModelId.get(modelId)).toEqual({
+      modelId,
+      rateCardIds: [cardId],
+      sourceDigests: ["a".repeat(64)],
+    });
+    expect(loaded.pricingPlan.cardsBySideModel.CUSTOMER.get("gpt-store-test")).toHaveLength(1);
+  });
+
+  test("computePriceVersionDigest and computePricingTablesDigest are deterministic and change-sensitive", () => {
+    const modelA = fastUuidV7();
+    const modelB = fastUuidV7();
+    const baseInput = {
+      modelId: modelA,
+      operation: "*",
+      side: "CUSTOMER" as const,
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      rates: { input_tokens: { numerator: "1000", denominator: "1" } },
+      ceilings: { input_tokens: "128000" },
+      pricingSpec: {},
+      version: 1,
+      effectiveFrom: "2026-01-01T00:00:00.000Z",
+    };
+    const digest1 = computePriceVersionDigest(baseInput);
+    expect(digest1).toMatch(/^[0-9a-f]{64}$/);
+    expect(computePriceVersionDigest({ ...baseInput })).toBe(digest1);
+    expect(computePriceVersionDigest({ ...baseInput, version: 2 })).not.toBe(digest1);
+
+    const tables: LoadedPricingTables = {
+      currencyRows: [{ code: "USD", decimals: 9 }],
+      fxRows: [],
+      activePriceRows: [
+        {
+          id: fastUuidV7(),
+          model_id: modelA,
+          operation: "*",
+          side: "CUSTOMER",
+          currency: "USD",
+          basis: "PROVIDER_USAGE",
+          rates: { input_tokens: { numerator: "1000", denominator: "1" } },
+          ceilings: { input_tokens: "128000" },
+          pricing_spec: {},
+          version: 1,
+          source_digest: digest1,
+        },
+      ],
+      referencedPriceRows: [],
+      modifierRows: [
+        {
+          id: fastUuidV7(),
+          name: "Promo A",
+          layer: "COMMERCIAL",
+          kind: "MULTIPLIER",
+          stacking: "MULTIPLY",
+          priority: 1,
+          enabled: true,
+          effective_from: null,
+          effective_to: null,
+          time_windows: [],
+          match: {},
+          multiplier_numerator: "9",
+          multiplier_denominator: "10",
+          rate_card_price_version_id: null,
+        },
+      ],
+      overrideRows: [],
+    };
+    const specA = {
+      id: modelA,
+      publicId: "model-a",
+      contextWindow: 128_000,
+      maxOutputTokens: 8192,
+    };
+    const specB = {
+      id: modelB,
+      publicId: "model-b",
+      contextWindow: 64_000,
+      maxOutputTokens: 4096,
+    };
+    const mapAB = new Map([
+      [modelA, specA],
+      [modelB, specB],
+    ]);
+    const mapBA = new Map([
+      [modelB, specB],
+      [modelA, specA],
+    ]);
+    const tableDigest = computePricingTablesDigest(tables, mapAB);
+    expect(tableDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(computePricingTablesDigest(tables, mapBA)).toBe(tableDigest);
+
+    const renamedTables: LoadedPricingTables = {
+      ...tables,
+      modifierRows: [{ ...tables.modifierRows[0]!, name: "Promo B" }],
+    };
+    expect(computePricingTablesDigest(renamedTables, mapAB)).not.toBe(tableDigest);
   });
 });
 

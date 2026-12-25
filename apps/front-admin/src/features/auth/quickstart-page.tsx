@@ -3,11 +3,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { authApi, channelsApi, quickstartApi } from '@/api'
 import { buildPlaygroundCurl } from '@gateway/ai/playground'
+import { Logo } from '@gateway/console-ui/chrome/logo'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import { publicInferencePath } from '@gateway/contracts/public-inference'
 import { type SettlementCurrency } from '@gateway/kernel'
 import { ArrowRight, Info, Lock } from 'lucide-react'
 import { toast } from 'sonner'
-import { Logo } from '@/assets/logo'
 import {
   type QuickstartBootstrapInput,
   type QuickstartBootstrapResult,
@@ -20,9 +27,6 @@ import {
 } from '@/lib/provider-presets'
 import { resolveGatewayCurlOrigin } from '@/lib/quickstart'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { resolveDocumentTitle } from '@/components/layout/route-title'
 import { QuickstartAdminStep } from './quickstart-admin-step'
 import {

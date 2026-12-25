@@ -1,15 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { observabilityApi } from '@/api'
-import { Check } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AdminAsyncTask } from '@/api/observability'
-import { describeError } from '@/lib/api-error'
-import { formatCurrencyAtoms } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { formatCurrencyAtoms } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -17,10 +13,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
-import { Amount } from '@/components/display/amount'
+} from '@gateway/console-ui/ui/dialog'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { Check } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminAsyncTask } from '@/api/observability'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { ProviderBadge } from '@/components/display/provider-badge'
 
 export function ResolveAsyncTaskDialog({
@@ -32,9 +32,7 @@ export function ResolveAsyncTaskDialog({
 }) {
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
-  const [action, setAction] = useState<'APPROVE_REFUND' | 'DENY_REFUND'>(
-    'APPROVE_REFUND'
-  )
+  const [action, setAction] = useState<'REFUND' | 'DENY'>('REFUND')
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -135,11 +133,11 @@ export function ResolveAsyncTaskDialog({
                 <button
                   type='button'
                   role='radio'
-                  aria-checked={action === 'APPROVE_REFUND'}
-                  onClick={() => setAction('APPROVE_REFUND')}
+                  aria-checked={action === 'REFUND'}
+                  onClick={() => setAction('REFUND')}
                   className={cn(
                     'rounded-xl p-3.5 text-left whitespace-normal transition-colors',
-                    action === 'APPROVE_REFUND'
+                    action === 'REFUND'
                       ? 'border-2 border-[var(--brand-primary)] bg-[var(--brand-soft)]'
                       : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)]'
                   )}
@@ -148,14 +146,14 @@ export function ResolveAsyncTaskDialog({
                     <span
                       className={cn(
                         'text-[13px] font-semibold',
-                        action === 'APPROVE_REFUND'
+                        action === 'REFUND'
                           ? 'text-[var(--brand-on-soft)]'
                           : 'text-[var(--text-primary)]'
                       )}
                     >
                       批准退款
                     </span>
-                    {action === 'APPROVE_REFUND' ? (
+                    {action === 'REFUND' ? (
                       <Check
                         aria-hidden='true'
                         className='size-4 shrink-0 text-[var(--brand-primary)]'
@@ -168,7 +166,7 @@ export function ResolveAsyncTaskDialog({
                     )}
                   </div>
                   <div className='font-mono-tabular mt-1 text-[11px] font-semibold text-[var(--status-success)]'>
-                    APPROVE_REFUND
+                    REFUND
                   </div>
                   <div className='mt-1.5 text-[11.5px] leading-snug text-[var(--text-secondary)]'>
                     {refundDisplay
@@ -180,11 +178,11 @@ export function ResolveAsyncTaskDialog({
                 <button
                   type='button'
                   role='radio'
-                  aria-checked={action === 'DENY_REFUND'}
-                  onClick={() => setAction('DENY_REFUND')}
+                  aria-checked={action === 'DENY'}
+                  onClick={() => setAction('DENY')}
                   className={cn(
                     'rounded-xl p-3.5 text-left whitespace-normal transition-colors',
-                    action === 'DENY_REFUND'
+                    action === 'DENY'
                       ? 'border-2 border-[var(--status-danger)] bg-[var(--status-danger-bg)]'
                       : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)]'
                   )}
@@ -193,14 +191,14 @@ export function ResolveAsyncTaskDialog({
                     <span
                       className={cn(
                         'text-[13px] font-semibold',
-                        action === 'DENY_REFUND'
+                        action === 'DENY'
                           ? 'text-[var(--status-danger)]'
                           : 'text-[var(--text-primary)]'
                       )}
                     >
                       驳回退款
                     </span>
-                    {action === 'DENY_REFUND' ? (
+                    {action === 'DENY' ? (
                       <Check
                         aria-hidden='true'
                         className='size-4 shrink-0 text-[var(--status-danger)]'
@@ -213,12 +211,12 @@ export function ResolveAsyncTaskDialog({
                     )}
                   </div>
                   <div className='font-mono-tabular mt-1 text-[11px] font-semibold text-[var(--status-danger)]'>
-                    DENY_REFUND
+                    DENY
                   </div>
                   <div
                     className={cn(
                       'mt-1.5 text-[11.5px] leading-snug',
-                      action === 'DENY_REFUND'
+                      action === 'DENY'
                         ? 'text-[var(--text-secondary)]'
                         : 'text-[var(--text-muted)]'
                     )}
@@ -262,12 +260,12 @@ export function ResolveAsyncTaskDialog({
             </Button>
             <Button
               type='submit'
-              variant={action === 'DENY_REFUND' ? 'destructive' : 'default'}
+              variant={action === 'DENY' ? 'destructive' : 'default'}
               disabled={mutation.isPending}
             >
               {mutation.isPending
                 ? '提交中…'
-                : action === 'APPROVE_REFUND'
+                : action === 'REFUND'
                   ? '批准退款'
                   : '驳回退款'}
             </Button>

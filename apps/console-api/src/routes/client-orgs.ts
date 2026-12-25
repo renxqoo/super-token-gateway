@@ -1,6 +1,5 @@
 import {
   isOrganizationCurrencyLocked,
-  revokeActiveMemberAllocationInTx,
   switchOrganizationCurrencyInTx,
   type HydratedOrgBalance,
 } from "@gateway/billing";
@@ -9,9 +8,6 @@ import {
   GatewayError,
   ipCidrListSchema,
   settlementCurrencySchema,
-  updateOrgMemberInputSchema,
-  type OrganizationView,
-  type OrgMemberView,
 } from "@gateway/contracts";
 import type { OrganizationKind, OrgMemberRole } from "@gateway/db";
 import { inCidrs, normalizeCidrList } from "@gateway/runtime";
@@ -29,11 +25,20 @@ import {
   TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  buildOrgAuditDiffEntries,
+  formatOrgMemberAllocationSummary,
+  loadDefaultOrgRateLimits,
+  loadOrgBalancesMap,
+  mapOrgRow,
+  orgSelectColumns,
+  type RawOrgRow,
+} from "../lib/org-queries.ts";
 import { createOrgWithWalletInTx, readEnterpriseOnboardingMode } from "../org-provisioning.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { registerClientOrgApiKeyRoutes } from "./client-org-api-keys.ts";
 import { registerClientOrgInvitationRoutes } from "./client-org-invitations.ts";
-import { computeEffectiveOrgLimit, loadDefaultOrgRateLimits } from "./rate-limit-overrides.ts";
+import { registerClientOrgMemberRoutes } from "./client-org-members.ts";
 
 export type OrgMembership = {
   readonly organizationId: string;
@@ -83,24 +88,12 @@ const clientUpdateOrgSchema = z
       v.allowed_ip_cidrs !== undefined ||
       v.enforce_ip_allowlist_on_console !== undefined ||
       v.allow_member_key_creation !== undefined,
-    {
-      message: "At least one field must be provided",
-    },
+    { message: "At least one field must be provided" },
   );
-
-type RawOrgRow = Omit<OrganizationView, "tpm_limit" | "allowed_ip_cidrs"> & {
-  allowed_ip_cidrs: string[] | null;
-  enforce_ip_allowlist_on_console: boolean;
-  allow_member_key_creation: boolean;
-  rpm_limit: number | null;
-  tpm_limit: string | number | null;
-  is_internal: boolean;
-};
 
 type OrgListRow = RawOrgRow & {
   member_role: OrgMemberRole;
   member_suspended: boolean;
-  wallet_available_atoms: string | null;
   alloc_id: string | null;
   alloc_currency: string | null;
   alloc_allocated_atoms: string | null;
@@ -108,50 +101,7 @@ type OrgListRow = RawOrgRow & {
   alloc_expires_at: string | null;
 };
 
-const ORG_COLUMNS = `
-  o.id,
-  o.name,
-  o.slug,
-  o.kind,
-  o.settlement_currency,
-  o.customer_group_id,
-  o.referral_code,
-  o.referred_by_org_id,
-  o.min_balance_atoms::text,
-  o.max_concurrency,
-  o.allowed_ip_cidrs,
-  o.enforce_ip_allowlist_on_console,
-  o.allow_member_key_creation,
-  o.rpm_limit,
-  o.tpm_limit::text AS tpm_limit,
-  o.is_internal,
-  o.disabled,
-  to_char(o.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-`;
-
-function mapClientOrgRow(
-  row: RawOrgRow,
-  defaults?: { readonly defaultOrgRpm: number | null; readonly defaultOrgTpm: number | null },
-): OrganizationView {
-  const cidrs = Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [];
-  const tpmLimit =
-    row.tpm_limit !== null && row.tpm_limit !== undefined ? Number(row.tpm_limit) : null;
-  return {
-    ...row,
-    allowed_ip_cidrs: cidrs,
-    enforce_ip_allowlist_on_console: Boolean(row.enforce_ip_allowlist_on_console),
-    allow_member_key_creation: row.allow_member_key_creation !== false,
-    rpm_limit: row.rpm_limit ?? null,
-    tpm_limit: tpmLimit,
-    is_internal: Boolean(row.is_internal),
-    ...(defaults
-      ? {
-          effective_rpm_limit: computeEffectiveOrgLimit(row.rpm_limit, defaults.defaultOrgRpm),
-          effective_tpm_limit: computeEffectiveOrgLimit(tpmLimit, defaults.defaultOrgTpm),
-        }
-      : {}),
-  };
-}
+const ORG_COLUMNS = orgSelectColumns("o");
 
 export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
@@ -165,31 +115,6 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
            ${ORG_COLUMNS},
            m.role AS member_role,
            m.suspended AS member_suspended,
-           CASE
-             WHEN o.kind = 'PERSONAL' OR m.role IN ('OWNER', 'ADMIN') THEN
-               CASE
-                 WHEN coalesce(w.frozen_debt, false) OR coalesce(w.cash_atoms, 0) < 0 THEN '0'
-                 ELSE (
-                   coalesce(w.cash_atoms, 0)
-                   + coalesce((
-                       SELECT sum(g.remaining_atoms)::bigint
-                       FROM public.wallet_grants g
-                       WHERE g.organization_id = o.id
-                         AND g.remaining_atoms > 0
-                         AND (g.expires_at IS NULL OR g.expires_at > now())
-                     ), 0)
-                   + coalesce((
-                       SELECT sum(s.remaining_atoms)::bigint
-                       FROM public.subscriptions s
-                       WHERE s.organization_id = o.id
-                         AND s.status = 'ACTIVE'
-                         AND s.remaining_atoms > 0
-                         AND s.period_end > now()
-                     ), 0)
-                 )::text
-               END
-             ELSE NULL
-           END AS wallet_available_atoms,
            a.id AS alloc_id,
            a.currency AS alloc_currency,
            a.allocated_atoms::text AS alloc_allocated_atoms,
@@ -197,7 +122,6 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
            to_char(a.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS alloc_expires_at
          FROM public.organizations o
          JOIN public.org_members m ON m.organization_id = o.id
-         LEFT JOIN public.wallets w ON w.organization_id = o.id
          LEFT JOIN public.enterprise_member_allocations a
            ON a.organization_id = o.id
           AND a.user_id = m.user_id
@@ -210,63 +134,46 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       loadDefaultOrgRateLimits(deps.db),
       readEnterpriseOnboardingMode(deps.db),
     ]);
+
+    const balanceOrgIds = rows
+      .filter(
+        (row) =>
+          row.kind === "PERSONAL" || row.member_role === "OWNER" || row.member_role === "ADMIN",
+      )
+      .map((row) => row.id);
+    const balanceMap = await loadOrgBalancesMap(deps.db, balanceOrgIds);
+
     return c.json({
       items: rows.map((row) => {
-        const {
-          member_role,
-          member_suspended,
-          wallet_available_atoms,
-          alloc_id,
-          alloc_currency,
-          alloc_allocated_atoms,
-          alloc_spent_atoms,
-          alloc_expires_at,
-          ...rawOrg
-        } = row;
-        const mapped = mapClientOrgRow(rawOrg, defaults);
+        const mapped = mapOrgRow(row, { defaults });
         const cidrs = mapped.allowed_ip_cidrs ?? [];
         const ipAllowlistEnabled =
           Boolean(mapped.enforce_ip_allowlist_on_console) && cidrs.length > 0;
         const currentIpAllowed =
           !ipAllowlistEnabled || (clientIp !== null && inCidrs(clientIp, cidrs));
-        const redactForMember = mapped.kind === "TEAM" && member_role === "MEMBER";
+        const redactForMember = mapped.kind === "TEAM" && row.member_role === "MEMBER";
         const exposedOrg = redactForMember
-          ? {
-              ...mapped,
-              allowed_ip_cidrs: [],
-              referral_code: null,
-            }
+          ? { ...mapped, allowed_ip_cidrs: [], referral_code: null }
           : mapped;
-        const myAllocation =
-          mapped.kind === "TEAM" &&
-          alloc_id &&
-          alloc_currency &&
-          alloc_allocated_atoms !== null &&
-          alloc_spent_atoms !== null
-            ? (() => {
-                const allocated = BigInt(alloc_allocated_atoms);
-                const spent = BigInt(alloc_spent_atoms);
-                const remaining = allocated > spent ? allocated - spent : 0n;
-                const overspent = spent > allocated ? spent - allocated : 0n;
-                return {
-                  id: alloc_id,
-                  currency: alloc_currency,
-                  allocated_atoms: allocated.toString(),
-                  spent_atoms: spent.toString(),
-                  remaining_atoms: remaining.toString(),
-                  overspent_atoms: overspent.toString(),
-                  expires_at: alloc_expires_at ?? null,
-                };
-              })()
-            : null;
         return {
           ...exposedOrg,
-          member_role,
-          member_suspended,
+          member_role: row.member_role,
+          member_suspended: row.member_suspended,
           ip_allowlist_enabled: ipAllowlistEnabled,
           current_ip_allowed: currentIpAllowed,
-          wallet_available_atoms: redactForMember ? null : (wallet_available_atoms ?? "0"),
-          my_allocation: myAllocation,
+          wallet_available_atoms: redactForMember
+            ? null
+            : (balanceMap.get(mapped.id)?.exactAvailAtoms.toString() ?? "0"),
+          my_allocation:
+            mapped.kind === "TEAM"
+              ? formatOrgMemberAllocationSummary({
+                  id: row.alloc_id,
+                  currency: row.alloc_currency,
+                  allocatedAtoms: row.alloc_allocated_atoms,
+                  spentAtoms: row.alloc_spent_atoms,
+                  expiresAt: row.alloc_expires_at,
+                })
+              : null,
         };
       }),
       request_ip: clientIp,
@@ -301,15 +208,8 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
           FROM public.organizations
           WHERE referral_code = ${trimmedCode}
         `;
-        if (!refOrg) {
+        if (!refOrg || refOrg.disabled) {
           throw new GatewayError(400, "invalid_referral_code", "Referral code is invalid");
-        }
-        if (refOrg.disabled) {
-          throw new GatewayError(
-            400,
-            "self_referral_forbidden",
-            "Referrer organization is disabled",
-          );
         }
         const [selfMember] = await tx<{ role: OrgMemberRole }[]>`
           SELECT role
@@ -337,7 +237,7 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
         [created.id],
       );
-      return mapClientOrgRow(row!);
+      return mapOrgRow(row!);
     });
     return c.json({ organization: org }, 201);
   });
@@ -358,18 +258,14 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       isOrganizationCurrencyLocked(deps.db, orgId),
     ]);
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
-    const mapped = mapClientOrgRow(row, defaults);
+    const mapped = mapOrgRow(row, { defaults });
     const clientIp = getClientIp(c);
     const cidrs = mapped.allowed_ip_cidrs ?? [];
     const ipAllowlistEnabled = Boolean(mapped.enforce_ip_allowlist_on_console) && cidrs.length > 0;
     const currentIpAllowed = !ipAllowlistEnabled || (clientIp !== null && inCidrs(clientIp, cidrs));
     const organization =
       mapped.kind === "TEAM" && membership.role === "MEMBER"
-        ? {
-            ...mapped,
-            allowed_ip_cidrs: [],
-            referral_code: null,
-          }
+        ? { ...mapped, allowed_ip_cidrs: [], referral_code: null }
         : mapped;
     return c.json({
       organization,
@@ -403,29 +299,25 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
           allow_member_key_creation: boolean;
         }[]
       >`
-        SELECT
-          id,
-          kind,
-          name,
-          allowed_ip_cidrs,
-          enforce_ip_allowlist_on_console,
-          allow_member_key_creation
-        FROM public.organizations
-        WHERE id = ${orgId}::uuid
-        FOR UPDATE
+        SELECT id, kind, name, allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation
+        FROM public.organizations WHERE id = ${orgId}::uuid FOR UPDATE
       `;
       if (!existing)
         throw new GatewayError(404, "organization_not_found", "Organization not found");
+      if (input.allow_member_key_creation !== undefined && existing.kind === "PERSONAL") {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "allow_member_key_creation can only be configured for TEAM organizations",
+        );
+      }
 
       const currentCidrs = Array.isArray(existing.allowed_ip_cidrs)
         ? existing.allowed_ip_cidrs
         : [];
-      const nextCidrs = normalizedCidrs !== undefined ? normalizedCidrs : currentCidrs;
+      const nextCidrs = normalizedCidrs ?? currentCidrs;
       const nextEnforce =
-        input.enforce_ip_allowlist_on_console !== undefined
-          ? input.enforce_ip_allowlist_on_console
-          : existing.enforce_ip_allowlist_on_console;
-
+        input.enforce_ip_allowlist_on_console ?? existing.enforce_ip_allowlist_on_console;
       if (nextEnforce && nextCidrs.length === 0) {
         throw new DetailedGatewayError(
           400,
@@ -466,51 +358,30 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       if (input.enforce_ip_allowlist_on_console !== undefined) {
         update.set("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
       }
-      if (input.allow_member_key_creation !== undefined && existing.kind === "TEAM") {
+      if (input.allow_member_key_creation !== undefined) {
         update.set("allow_member_key_creation", input.allow_member_key_creation);
       }
 
-      let fetched: RawOrgRow | undefined;
-      if (!update.isEmpty()) {
-        const orgIdParam = update.addParam(orgId);
-        const [updated] = await tx.unsafe<RawOrgRow[]>(
-          `UPDATE public.organizations o
-           SET ${update.toSetClause()}
-           WHERE o.id = ${orgIdParam}::uuid
-           RETURNING ${ORG_COLUMNS}`,
-          update.params,
-        );
-        fetched = updated;
-      } else {
-        const [current] = await tx.unsafe<RawOrgRow[]>(
-          `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
-          [orgId],
-        );
-        fetched = current;
-      }
+      const [fetched] = !update.isEmpty()
+        ? await tx.unsafe<RawOrgRow[]>(
+            `UPDATE public.organizations o
+             SET ${update.toSetClause()}
+             WHERE o.id = ${update.addParam(orgId)}::uuid
+             RETURNING ${ORG_COLUMNS}`,
+            update.params,
+          )
+        : await tx.unsafe<RawOrgRow[]>(
+            `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
+            [orgId],
+          );
       if (!fetched) throw new GatewayError(404, "organization_not_found", "Organization not found");
-      const diffEntries: [string, unknown, unknown][] = [];
-      if (input.name !== undefined) diffEntries.push(["name", existing.name, input.name]);
-      if (currencySwitchBefore !== undefined && currencySwitchAfter !== undefined) {
-        diffEntries.push(["settlement_currency", currencySwitchBefore, currencySwitchAfter]);
-      }
-      if (normalizedCidrs !== undefined) {
-        diffEntries.push(["allowed_ip_cidrs", currentCidrs, normalizedCidrs]);
-      }
-      if (input.enforce_ip_allowlist_on_console !== undefined) {
-        diffEntries.push([
-          "enforce_ip_allowlist_on_console",
-          existing.enforce_ip_allowlist_on_console,
-          input.enforce_ip_allowlist_on_console,
-        ]);
-      }
-      if (input.allow_member_key_creation !== undefined && existing.kind === "TEAM") {
-        diffEntries.push([
-          "allow_member_key_creation",
-          existing.allow_member_key_creation,
-          input.allow_member_key_creation,
-        ]);
-      }
+
+      const diffEntries = buildOrgAuditDiffEntries(existing, input, {
+        existingCidrs: currentCidrs,
+        normalizedCidrs,
+        currencySwitchBefore,
+        currencySwitchAfter,
+      });
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
@@ -537,253 +408,13 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       await deps.invalidator.bumpConfigEpoch();
     }
     const defaults = await loadDefaultOrgRateLimits(deps.db);
-    return c.json({ organization: mapClientOrgRow(outcome.row, defaults), request_ip: clientIp });
-  });
-
-  app.get("/api/v1/orgs/:orgId/members", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
-    const rows = await deps.db<OrgMemberView[]>`
-      SELECT
-        m.organization_id,
-        m.user_id,
-        m.role,
-        m.suspended,
-        u.email,
-        u.name,
-        to_char(m.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.org_members m
-      JOIN public.users u ON u.id = m.user_id
-      WHERE m.organization_id = ${orgId}::uuid
-      ORDER BY m.created_at ASC
-    `;
-    return c.json({ items: rows });
-  });
-
-  app.patch("/api/v1/orgs/:orgId/members/:userId", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const targetUserId = requireUuid(c.req.param("userId"), "userId");
-    const input = await parseJsonBody(c, updateOrgMemberInputSchema);
-    const ip = getClientIp(c);
-
-    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
-        SELECT kind FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
-      `;
-      if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
-      const members = await tx<{ user_id: string; role: OrgMemberRole; suspended: boolean }[]>`
-        SELECT user_id, role, suspended
-        FROM public.org_members
-        WHERE organization_id = ${orgId}::uuid
-        FOR UPDATE
-      `;
-      const actor = members.find((m) => m.user_id === auth.user.id);
-      if (!actor) {
-        throw new GatewayError(403, "forbidden", "You do not have access to this organization");
-      }
-      if (actor.suspended) {
-        throw new GatewayError(
-          403,
-          "member_suspended",
-          "Your membership in this organization is suspended",
-        );
-      }
-      if (orgRow.kind === "PERSONAL") {
-        throw new GatewayError(
-          400,
-          "personal_org_single_owner",
-          "Personal organization membership cannot be modified",
-        );
-      }
-      const target = members.find((m) => m.user_id === targetUserId);
-      if (!target) throw new GatewayError(404, "member_not_found", "Member not found");
-
-      if (input.role !== undefined && actor.role !== "OWNER") {
-        throw new GatewayError(
-          403,
-          "forbidden",
-          "Only organization owners can change member roles",
-        );
-      }
-      if (input.suspended !== undefined) {
-        if (actor.role === "MEMBER") {
-          throw new GatewayError(
-            403,
-            "forbidden",
-            "Only organization owners or admins can suspend members",
-          );
-        }
-        if (targetUserId === auth.user.id) {
-          throw new GatewayError(400, "cannot_suspend_self", "You cannot suspend yourself");
-        }
-        if (target.role === "OWNER" && actor.role !== "OWNER") {
-          throw new GatewayError(403, "forbidden", "Only an owner can suspend another owner");
-        }
-      }
-
-      const nextRole = input.role ?? target.role;
-      const nextSuspended = input.suspended ?? target.suspended;
-      const activeOwnerCount = members.filter(
-        (m) => m.role === "OWNER" && !m.suspended && m.user_id !== targetUserId,
-      ).length;
-      const targetRemainsActiveOwner = nextRole === "OWNER" && !nextSuspended;
-      if (
-        target.role === "OWNER" &&
-        !target.suspended &&
-        !targetRemainsActiveOwner &&
-        activeOwnerCount < 1
-      ) {
-        throw new GatewayError(
-          409,
-          "cannot_demote_sole_owner",
-          "Organization must keep at least one active owner",
-        );
-      }
-
-      const [row] = await tx<OrgMemberView[]>`
-        UPDATE public.org_members
-        SET role = ${nextRole}, suspended = ${nextSuspended}
-        WHERE organization_id = ${orgId}::uuid AND user_id = ${targetUserId}::uuid
-        RETURNING
-          organization_id,
-          user_id,
-          role,
-          suspended,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: orgId,
-        action:
-          input.suspended !== undefined && input.role === undefined
-            ? input.suspended
-              ? "org_member.suspend"
-              : "org_member.unsuspend"
-            : "org_member.role_update",
-        targetType: "org_member",
-        targetId: targetUserId,
-        payload: {
-          role: nextRole,
-          suspended: nextSuspended,
-        },
-        ip,
-      });
-      return { member: row!, suspendedChanged: nextSuspended !== target.suspended };
+    return c.json({
+      organization: mapOrgRow(outcome.row, { defaults }),
+      request_ip: clientIp,
     });
-
-    if (outcome.suspendedChanged) {
-      await deps.invalidator.bumpConfigEpoch();
-    }
-    return c.json({ member: outcome.member });
   });
 
-  app.delete("/api/v1/orgs/:orgId/members/:userId", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const targetUserId = requireUuid(c.req.param("userId"), "userId");
-    const ip = getClientIp(c);
-
-    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
-        SELECT kind FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
-      `;
-      if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
-      const members = await tx<{ user_id: string; role: OrgMemberRole; suspended: boolean }[]>`
-        SELECT user_id, role, suspended
-        FROM public.org_members
-        WHERE organization_id = ${orgId}::uuid
-        FOR UPDATE
-      `;
-      const actor = members.find((m) => m.user_id === auth.user.id);
-      if (!actor) {
-        throw new GatewayError(403, "forbidden", "You do not have access to this organization");
-      }
-      if (actor.suspended) {
-        throw new GatewayError(
-          403,
-          "member_suspended",
-          "Your membership in this organization is suspended",
-        );
-      }
-      if (orgRow.kind === "PERSONAL") {
-        throw new GatewayError(
-          400,
-          "personal_org_single_owner",
-          "Personal organization owner cannot be removed",
-        );
-      }
-      if (actor.role === "MEMBER" && targetUserId !== auth.user.id) {
-        throw new GatewayError(
-          403,
-          "forbidden",
-          "Only organization owners or admins can remove members",
-        );
-      }
-      const target = members.find((m) => m.user_id === targetUserId);
-      if (!target) throw new GatewayError(404, "member_not_found", "Member not found");
-      if (target.role === "OWNER") {
-        if (actor.role !== "OWNER") {
-          throw new GatewayError(403, "forbidden", "Only an owner can remove another owner");
-        }
-        const remainingActiveOwners = members.filter(
-          (m) => m.role === "OWNER" && !m.suspended && m.user_id !== targetUserId,
-        ).length;
-        if (remainingActiveOwners < 1) {
-          throw new GatewayError(
-            409,
-            "cannot_remove_sole_owner",
-            "Cannot remove sole active organization owner",
-          );
-        }
-      }
-      const memberKeys = await tx<{ key_hash: string }[]>`
-        UPDATE public.api_keys
-        SET enabled = false, revoked_at = COALESCE(revoked_at, now())
-        WHERE organization_id = ${orgId}::uuid AND member_user_id = ${targetUserId}::uuid
-        RETURNING key_hash
-      `;
-      const revokedAlloc = await revokeActiveMemberAllocationInTx(tx, {
-        organizationId: orgId,
-        userId: targetUserId,
-        actorUserId: auth.user.id,
-        reason: "member_removed",
-      });
-      await tx`
-        DELETE FROM public.org_members
-        WHERE organization_id = ${orgId}::uuid AND user_id = ${targetUserId}::uuid
-      `;
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: orgId,
-        action: "org_member.remove",
-        targetType: "org_member",
-        targetId: targetUserId,
-        payload: {
-          removed_user_id: targetUserId,
-          allocation_revoked: revokedAlloc.revoked,
-          revoked_keys_count: memberKeys.length,
-        },
-        ip,
-      });
-      return {
-        revokedHashes: memberKeys.map((row) => row.key_hash),
-        allocationSnapshot: revokedAlloc.snapshot,
-      };
-    });
-
-    if (outcome.allocationSnapshot) {
-      await deps.quotaGuard.syncMemberAllocation(outcome.allocationSnapshot);
-    }
-    if (outcome.revokedHashes.length > 0) {
-      await deps.invalidator.revokeApiKeyHashes(outcome.revokedHashes);
-    } else {
-      await deps.invalidator.bumpConfigEpoch();
-    }
-    return c.json({ removed: true });
-  });
-
+  registerClientOrgMemberRoutes(app, deps);
   registerClientOrgInvitationRoutes(app, deps);
   registerClientOrgApiKeyRoutes(app, deps);
 }

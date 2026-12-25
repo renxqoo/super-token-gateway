@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { authApi } from '@/api'
-import { safeRedirect } from '@/lib/safe-redirect'
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import { SignInPage } from '@/features/auth/sign-in-page'
 
 const signInSearchSchema = z.object({

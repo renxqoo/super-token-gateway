@@ -1,7 +1,7 @@
+import { assertSafeRelativePath } from "@gateway/ai/values";
 import { z } from "zod";
-import { CHANNEL_FAILURE_KINDS, NON_CHANNEL_FAILURE_KINDS } from "@gateway/kernel";
-import { atomsSchema } from "./billing.ts";
-import { headerNameSchema, headerValueSchema } from "./provider-rule-schemas.ts";
+import { atomsSchema, currencySchema } from "./billing.ts";
+import { hasControlChar, headerNameSchema, headerValueSchema } from "./url.ts";
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 export const DEFAULT_FIRST_CONTENT_TIMEOUT_MS = 60_000;
@@ -21,6 +21,42 @@ export const DEFAULT_PROBE_INTERVAL_MS = 30_000;
 export const DEFAULT_SLOW_START_WINDOW_MS = 60_000;
 export const DEFAULT_EXPLORATION_RATE = 0.02;
 export const DEFAULT_CHANNEL_HEALTH_RETENTION_DAYS = 30;
+
+function isSafeBalanceProbePath(value: string): boolean {
+  if (hasControlChar(value)) return false;
+  try {
+    assertSafeRelativePath(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const channelBalanceProbeConfigSchema = z
+  .object({
+    path: z
+      .string()
+      .refine((v) => !hasControlChar(v), "Invalid relative balance_probe path")
+      .pipe(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(256)
+          .refine(isSafeBalanceProbePath, "Invalid relative balance_probe path"),
+      ),
+    format: z.enum(["deepseek", "openrouter", "moonshot", "siliconflow", "oneapi"]).optional(),
+    currency: currencySchema.optional(),
+    origin_relative: z.boolean().optional(),
+    user_id: z
+      .string()
+      .refine((v) => !hasControlChar(v), "Invalid user_id header value")
+      .pipe(z.string().trim().min(1).max(128))
+      .optional(),
+  })
+  .strict();
+
+export type ChannelBalanceProbeConfig = z.infer<typeof channelBalanceProbeConfigSchema>;
 
 export const channelTimeoutsSchema = z
   .object({
@@ -72,8 +108,9 @@ export const channelRoutingPolicySchema = z
     cache_affinity: channelCacheAffinitySchema.optional(),
     health_probe: channelHealthProbeConfigSchema.optional(),
     quarantine: channelQuarantineConfigSchema.optional(),
+    balance_probe: channelBalanceProbeConfigSchema.optional(),
   })
-  .passthrough();
+  .strict();
 
 export type ChannelRoutingPolicy = z.infer<typeof channelRoutingPolicySchema>;
 
@@ -101,83 +138,3 @@ export const routeRetryPolicySchema = z
   .strict();
 
 export type RouteRetryPolicyContract = z.infer<typeof routeRetryPolicySchema>;
-
-export const CHANNEL_RUNTIME_OVERRIDE_MODES = ["NORMAL", "DRAINED", "DEWEIGHTED"] as const;
-export type ChannelRuntimeOverrideMode = (typeof CHANNEL_RUNTIME_OVERRIDE_MODES)[number];
-
-export const channelRuntimeOverrideInputSchema = z
-  .object({
-    mode: z.enum(CHANNEL_RUNTIME_OVERRIDE_MODES),
-    weight_factor: z.number().min(0.0001).max(1).multipleOf(0.0001).optional(),
-    reason: z.string().trim().max(500).nullable().optional(),
-    expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
-  })
-  .strict()
-  .superRefine((value, ctx) => {
-    if (value.mode === "DEWEIGHTED" && value.weight_factor === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["weight_factor"],
-        message: "DEWEIGHTED mode requires weight_factor",
-      });
-    }
-  });
-
-export type ChannelRuntimeOverrideInput = z.infer<typeof channelRuntimeOverrideInputSchema>;
-
-export const CHANNEL_HEALTH_EVENT_TYPES = [
-  "CIRCUIT_OPEN",
-  "CIRCUIT_HALF_OPEN",
-  "CIRCUIT_SLOW_START",
-  "CIRCUIT_CLOSED",
-  "RATE_LIMIT_COOLDOWN",
-  "KEY_COOLDOWN",
-  "QUOTA_QUARANTINE",
-  "AUTH_QUARANTINE",
-  "PROBE_SUCCEEDED",
-  "PROBE_FAILED",
-  "MANUAL_RESET",
-  "MANUAL_OVERRIDE",
-  "SOFT_BUDGET_WARN",
-  "SOFT_BUDGET_DISABLED",
-] as const;
-
-export type ChannelHealthEventType = (typeof CHANNEL_HEALTH_EVENT_TYPES)[number];
-
-export const CHANNEL_HEALTH_EVENT_SEVERITIES = ["info", "warn", "critical"] as const;
-export type ChannelHealthEventSeverity = (typeof CHANNEL_HEALTH_EVENT_SEVERITIES)[number];
-
-export const ALL_REQUEST_FAILURE_KINDS = [
-  ...CHANNEL_FAILURE_KINDS,
-  ...NON_CHANNEL_FAILURE_KINDS,
-] as const;
-
-export const channelHealthSummaryQuerySchema = z.object({
-  window: z.enum(["15m", "1h", "6h", "24h", "7d"]).default("1h"),
-  channel_id: z.uuid().optional(),
-  model: z.string().min(1).max(150).optional(),
-  node_id: z.string().min(1).max(128).optional(),
-});
-
-export const channelHealthTimeseriesQuerySchema = z.object({
-  from: z.iso.datetime({ offset: true }).optional(),
-  to: z.iso.datetime({ offset: true }).optional(),
-  window: z.enum(["15m", "1h", "6h", "24h", "7d"]).optional(),
-  granularity: z.enum(["minute", "hour"]).default("minute"),
-  channel_id: z.uuid().optional(),
-  model: z.string().min(1).max(150).optional(),
-  node_id: z.string().min(1).max(128).optional(),
-});
-
-export const channelHealthEventsQuerySchema = z
-  .object({
-    limit: z.coerce.number().int().min(1).max(200).default(50),
-    channel_id: z.uuid().optional(),
-    event_type: z.enum(CHANNEL_HEALTH_EVENT_TYPES).optional(),
-    severity: z.enum(CHANNEL_HEALTH_EVENT_SEVERITIES).optional(),
-    before_occurred_at: z.iso.datetime({ offset: true }).optional(),
-    before_id: z.uuid().optional(),
-  })
-  .refine((q) => (q.before_occurred_at === undefined) === (q.before_id === undefined), {
-    message: "before_occurred_at and before_id must be provided together",
-  });

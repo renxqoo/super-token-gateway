@@ -127,6 +127,7 @@ export type AsyncTaskRefundEligibility =
 
 export type ClientAsyncTask = {
   id: string
+  public_id?: string
   request_id: string
   charge_id: string | null
   organization_id: string

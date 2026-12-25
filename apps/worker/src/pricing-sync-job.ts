@@ -1,11 +1,15 @@
 import type { Dimension } from "@gateway/ai/values";
 import type { ModelPricingRates } from "@gateway/contracts";
-import { fastUuidV7 } from "@gateway/db";
+import {
+  computePriceVersionDigest,
+  fastUuidV7,
+  loadCurrencyDecimalsMap,
+  type PricingSource,
+} from "@gateway/db";
 import {
   DEFAULT_CURRENCY_DECIMALS,
   convertLegacyRatesToPriceVersionPayload,
   extractLegacyRatesFromPriceVersion,
-  type CurrencyDecimalsMap,
   type PricingSpec,
   type Rational,
 } from "@gateway/kernel";
@@ -43,60 +47,18 @@ type ExistingModelPriceRow = {
   pricing_spec: PricingSpec | string | null;
 };
 
-type CurrencyDecimalRow = {
-  code?: string;
-  decimals?: number | string;
+type ActiveCustomerSourceRow = {
+  model_id: string;
+  source: PricingSource;
 };
 
 const ISO_US_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"';
-
-function computeSourceDigest(input: {
-  readonly modelId: string | null;
-  readonly operation: string;
-  readonly side: "SUPPLIER" | "CUSTOMER";
-  readonly currency: string;
-  readonly basis: string;
-  readonly rates: unknown;
-  readonly ceilings: unknown;
-  readonly pricingSpec: unknown;
-  readonly version: number;
-  readonly effectiveFrom: string;
-}): string {
-  return new Bun.CryptoHasher("sha256")
-    .update(
-      JSON.stringify({
-        model_id: input.modelId,
-        operation: input.operation,
-        side: input.side,
-        currency: input.currency,
-        basis: input.basis,
-        rates: input.rates,
-        ceilings: input.ceilings,
-        pricing_spec: input.pricingSpec,
-        version: input.version,
-        effective_from: input.effectiveFrom,
-      }),
-    )
-    .digest("hex");
-}
-
-function buildDecimalsMap(rows: readonly CurrencyDecimalRow[]): CurrencyDecimalsMap {
-  const mutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
-  for (const row of rows) {
-    if (typeof row.code !== "string" || !row.code) continue;
-    const dec = Number(row.decimals);
-    if (Number.isInteger(dec) && dec >= 0 && dec <= 18) {
-      mutable[row.code] = dec;
-    }
-  }
-  return mutable;
-}
 
 export async function runPricingSyncJob(
   db: SQL,
   options: PricingSyncJobOptions,
 ): Promise<PricingSyncJobSummary> {
-  const [rows, currencyRows] = await Promise.all([
+  const [rows, decimalsMap] = await Promise.all([
     db<ExistingModelPriceRow[]>`
       SELECT
         m.id AS model_id,
@@ -106,44 +68,35 @@ export async function runPricingSyncJob(
         p.rates,
         p.pricing_spec
       FROM public.models m
-      LEFT JOIN LATERAL (
-        SELECT rates, pricing_spec
+      LEFT JOIN (
+        SELECT model_id, rates, pricing_spec
         FROM (
-          SELECT rates, pricing_spec, effective_to
+          SELECT DISTINCT ON (pv.model_id)
+            pv.model_id,
+            pv.rates,
+            pv.pricing_spec,
+            pv.effective_to
           FROM public.price_versions pv
-          WHERE pv.model_id = m.id
+          WHERE pv.model_id IS NOT NULL
             AND pv.operation = '*'
             AND pv.side = 'SUPPLIER'
             AND pv.currency = 'USD'
             AND pv.cancelled_at IS NULL
+            AND pv.is_dedicated = false
             AND pv.effective_from <= now()
-            AND pv.id NOT IN (
-              SELECT rate_card_price_version_id
-              FROM public.pricing_modifiers
-              WHERE rate_card_price_version_id IS NOT NULL
-              UNION
-              SELECT price_version_id
-              FROM public.org_pricing_overrides
-              WHERE price_version_id IS NOT NULL
-            )
-          ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
-          LIMIT 1
+          ORDER BY pv.model_id, pv.effective_from DESC, pv.version DESC, pv.id DESC
         ) latest
         WHERE latest.effective_to IS NULL OR latest.effective_to > now()
-      ) p ON true
+      ) p ON p.model_id = m.id
       WHERE m.enabled = true
       ORDER BY m.public_id ASC
     `,
-    db<CurrencyDecimalRow[]>`
-      SELECT code, decimals
-      FROM public.currencies
-    `.catch(() => []),
+    loadCurrencyDecimalsMap(db).catch(() => ({ ...DEFAULT_CURRENCY_DECIMALS })),
   ]);
   if (rows.length === 0) {
     return { source: options.source, checkedModels: 0, updatedModels: 0 };
   }
 
-  const decimalsMap = buildDecimalsMap(currencyRows);
   const currentCatalog: CurrentPricingCatalogModel[] = rows.map((row) => ({
     model_id: row.model_id,
     public_id: row.public_id,
@@ -199,13 +152,44 @@ export async function runPricingSyncJob(
       ORDER BY id ASC
       FOR UPDATE
     `;
+    const activeCustomerRows = await tx<ActiveCustomerSourceRow[]>`
+      SELECT model_id, source
+      FROM (
+        SELECT DISTINCT ON (pv.model_id)
+          pv.model_id,
+          pv.source,
+          pv.effective_to
+        FROM public.price_versions pv
+        WHERE pv.model_id = ANY(${tx.array(targetIds, "UUID")})
+          AND pv.operation = '*'
+          AND pv.side = 'CUSTOMER'
+          AND pv.currency = 'USD'
+          AND pv.cancelled_at IS NULL
+          AND pv.is_dedicated = false
+          AND pv.effective_from <= now()
+        ORDER BY pv.model_id, pv.effective_from DESC, pv.version DESC, pv.id DESC
+      ) latest
+      WHERE latest.effective_to IS NULL OR latest.effective_to > now()
+    `;
+    const activeCustomerSourceByModel = new Map<string, PricingSource>();
+    for (const row of activeCustomerRows) {
+      if (row.model_id && (row.source === "MANUAL" || row.source === "SYNC")) {
+        activeCustomerSourceByModel.set(row.model_id, row.source);
+      }
+    }
+
     let priceVersionsCreated = 0;
     for (const item of sorted) {
       const modelId = item.model_id!;
-      const sides: readonly (readonly ["SUPPLIER" | "CUSTOMER", ModelPricingRates])[] = [
+      const existingCustomerSource = activeCustomerSourceByModel.get(modelId);
+      const shouldSyncCustomer =
+        existingCustomerSource === undefined || existingCustomerSource === "SYNC";
+      const sides: (readonly ["SUPPLIER" | "CUSTOMER", ModelPricingRates])[] = [
         ["SUPPLIER", item.proposed_supplier_rates_usd!],
-        ["CUSTOMER", item.proposed_customer_rates_usd!],
       ];
+      if (shouldSyncCustomer) {
+        sides.push(["CUSTOMER", item.proposed_customer_rates_usd!]);
+      }
       for (const [side, sideRates] of sides) {
         const [verRow] = await tx<{ next_version: number }[]>`
           SELECT coalesce(max(version), 0) + 1 AS next_version
@@ -218,7 +202,7 @@ export async function runPricingSyncJob(
         const nextVersion = verRow?.next_version ?? 1;
         const payload = convertLegacyRatesToPriceVersionPayload(sideRates, "USD", decimalsMap);
         const versionId = fastUuidV7();
-        const digest = computeSourceDigest({
+        const digest = computePriceVersionDigest({
           modelId,
           operation: "*",
           side,

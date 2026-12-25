@@ -495,12 +495,18 @@ export class SSEParser {
   }
 }
 
-export const encodeSSE = (data: unknown, event?: string): Uint8Array =>
-  !event && data === "[DONE]"
-    ? DONE_SSE_BYTES.slice()
-    : encoder.encode(
-        `${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : stringifyExact(data)}\n\n`,
-      );
+export function encodeSSE(data: unknown, event?: string): Uint8Array {
+  const safeEvent = event ? event.replace(/[\r\n]/g, "") : "";
+  if (!safeEvent && data === "[DONE]") return DONE_SSE_BYTES.slice();
+  const payload =
+    typeof data === "string"
+      ? data
+          .split(/\r\n|\r|\n/)
+          .map((line) => `data: ${line}`)
+          .join("\n")
+      : `data: ${stringifyExact(data)}`;
+  return encoder.encode(`${safeEvent ? `event: ${safeEvent}\n` : ""}${payload}\n\n`);
+}
 
 export function hasAdaptedStreamContent(
   chunk: Record<string, unknown>,

@@ -55,8 +55,9 @@ export function createEpayAdapter(cfg: P.EpayAdapterConfig): P.PaymentAdapter {
         out_trade_no: orderId,
       }).toString();
       const res = await H.paymentFetch(qUrl, { method: "GET" }, cfg.http);
+      const bodyText = await H.readBoundedText(res);
       if (!res.ok) fail("EPAY_ACTIVE_VERIFY_FAILED", `EPay query HTTP ${res.status}`, 401);
-      const v = H.parseJsonRecord(await res.text(), "epay verify");
+      const v = H.parseJsonRecord(bodyText, "epay verify");
       let moneyOk = false;
       try {
         moneyOk = H.parseFiatDecimalToCents(String(v.money ?? "")) === fiatAmountCents;
@@ -88,6 +89,7 @@ export function createEpayAdapter(cfg: P.EpayAdapterConfig): P.PaymentAdapter {
         key: cfg.merchantKey,
         trade_no: i.externalOrderId,
         out_trade_no: i.orderId,
+        out_refund_no: i.refundRequestId,
         money: H.formatCentsToDecimal(i.fiatCents),
       }).toString();
       const init = {
@@ -96,8 +98,10 @@ export function createEpayAdapter(cfg: P.EpayAdapterConfig): P.PaymentAdapter {
         body,
       };
       const res = await H.paymentFetch(new URL(`${apiBase}/api.php?act=refund`), init, cfg.http);
-      if (!res.ok) fail("EPAY_API_ERROR", `EPay refund HTTP ${res.status}`, 502);
-      const d = H.parseJsonRecord(await res.text(), "epay refund");
+      const bodyText = await H.readBoundedText(res);
+      if (!res.ok)
+        fail("EPAY_API_ERROR", `EPay refund HTTP ${res.status}`, H.upstreamErrorStatus(res.status));
+      const d = H.parseJsonRecord(bodyText, "epay refund");
       if (Number(d.code) !== 1)
         fail("EPAY_REFUND_FAILED", `EPay refund rejected: ${String(d.msg ?? "err")}`, 502);
       return { externalRefundId: i.refundRequestId, status: "SUCCEEDED" };

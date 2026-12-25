@@ -520,13 +520,21 @@ describe("console-api security primitives", () => {
       error: {
         code: string;
         message: string;
-        details?: { issues?: { path: string[]; message: string }[] };
+        details?: { issues?: Record<string, unknown>[] };
       };
     };
     expect(body.error.code).toBe("validation_error");
     expect(body.error.message).toBe("slug: Invalid format");
     expect(body.error.message).not.toContain("/^[a-z0-9-]+$/");
-    expect(body.error.details?.issues).toEqual([{ path: ["slug"], message: "Invalid format" }]);
+    expect(body.error.details?.issues).toEqual([
+      {
+        path: ["slug"],
+        code: "invalid_format",
+        message: "Invalid format",
+        origin: "string",
+        format: "regex",
+      },
+    ]);
   });
 
   test("clearApiKeyTombstones removes only targeted tombstones and bumps config epoch", async () => {

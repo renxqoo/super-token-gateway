@@ -1,15 +1,12 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { channelHealthApi } from '@/api'
-import { toast } from 'sonner'
 import {
-  type ChannelForcedStatus,
-  type ChannelHealthSummaryItem,
-} from '@/api/channel-health'
-import { describeError } from '@/lib/api-error'
-import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+  isoToLocalInput,
+  localInputToIso,
+} from '@gateway/console-ui/lib/datetime'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -17,16 +14,22 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { toast } from 'sonner'
+import {
+  type ChannelForcedStatus,
+  type ChannelHealthSummaryItem,
+} from '@/api/channel-health'
+import { describeError } from '@/lib/api-error'
 import { ProviderBadge } from '@/components/display/provider-badge'
 
 type RuntimeOverrideDialogProps = {
@@ -196,6 +199,7 @@ export function RuntimeOverrideDialog({
               <Input
                 id='ro-expires'
                 type='datetime-local'
+                step={1}
                 className='font-mono-tabular'
                 value={expiresAt}
                 onChange={(event) => setExpiresAt(event.target.value)}

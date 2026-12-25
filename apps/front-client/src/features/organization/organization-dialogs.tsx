@@ -1,20 +1,24 @@
 import { z } from 'zod'
 import { orgsApi } from '@/api'
 import {
+  ConfirmAction,
+  FormDialog,
+  SelectField,
+  TextField,
+} from '@gateway/console-ui/form'
+import { type Option } from '@gateway/console-ui/form/fields'
+import {
+  currencyCodeSchema,
+  emailSchema,
+  requiredText,
+} from '@gateway/console-ui/lib/validation'
+import {
   type CreateInvitationResponse,
   type EnterpriseOnboardingMode,
   type Organization,
   type OrgMember,
 } from '@/api/orgs'
 import { describeError } from '@/lib/api-error'
-import { currencyCodeSchema, emailSchema, requiredText } from '@/lib/validation'
-import {
-  ConfirmAction,
-  FormDialog,
-  SelectField,
-  TextField,
-} from '@/components/form'
-import { type Option } from '@/components/form/fields'
 import { EnterpriseApplicationDialog } from '@/components/layout/enterprise-application-dialog'
 
 export type OrgModalState =

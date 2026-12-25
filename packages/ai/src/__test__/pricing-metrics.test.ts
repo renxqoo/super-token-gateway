@@ -40,6 +40,28 @@ describe("packages/ai request & custom pricing metrics extraction", () => {
     expect(vid.fps).toBe("24");
   });
 
+  test("symptom: computeExactMegapixels emits 19-20 fractional digits for non-multiple-of-4 pixel counts", () => {
+    const decimal18Re = /^(0|[1-9][0-9]{0,20})(\.[0-9]{1,18})?$/;
+    const cases: readonly [number, number, string | undefined][] = [
+      [1024, 1024, "1"],
+      [512, 512, "0.25"],
+      [1023, 1023, "0.998047828675"],
+      [514, 513, "0.251466751099"],
+      [1, 1, "0.000000953675"],
+    ];
+    for (const [width, height, expected] of cases) {
+      const { megapixels } = extractRequestPricingMetrics("images", { width, height });
+      expect(megapixels, `${width}x${height}`).toMatch(decimal18Re);
+      if (expected !== undefined) expect(megapixels).toBe(expected);
+      const [intStr, fracStr = ""] = megapixels.split(".");
+      expect(fracStr.length).toBeLessThanOrEqual(18);
+      const scale = 10n ** BigInt(fracStr.length);
+      const scaledVal = BigInt(intStr!) * scale + BigInt(fracStr || "0");
+      const exactPixels = BigInt(width) * BigInt(height);
+      expect(scaledVal * (1n << 20n)).toBeGreaterThanOrEqual(exactPixels * scale);
+    }
+  });
+
   test("extracts safe dot-path custom metrics and blocks prototype pollution paths", () => {
     const extracted = extractCustomMetrics(
       { usage: { compute_seconds: 12.5 }, extra: { quality: "2" } },

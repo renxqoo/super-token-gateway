@@ -1,12 +1,12 @@
 import { useState } from 'react'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
 import {
   type ChannelHealthStatusSlot,
   type ChannelHealthWindow,
   type ChannelRouteHealthSlaItem,
 } from '@/api/channel-health'
-import { cn } from '@/lib/utils'
 import { ProviderBadge } from '@/components/display/provider-badge'
-import { EmptyState } from '@/components/page/empty-state'
 import {
   formatCount,
   formatPercent,

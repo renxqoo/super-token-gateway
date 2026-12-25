@@ -1,6 +1,28 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
+import { IdempotencyField } from '@gateway/console-ui/form/idempotency-field'
+import {
+  formatCurrencyAtoms,
+  formatFiatCents,
+  parseFiatToCents,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { createIdempotencyKey } from '@gateway/console-ui/lib/validation'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
 import { Info } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -10,28 +32,7 @@ import {
   type PaymentRefundKind,
 } from '@/api/billing'
 import { describeError } from '@/lib/api-error'
-import {
-  formatCurrencyAtoms,
-  formatFiatCents,
-  parseFiatToCents,
-} from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { createIdempotencyKey } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 
 const PROVIDER_DISPLAY: Record<PaymentProvider, string> = {
   stripe: 'Stripe',
@@ -281,31 +282,26 @@ export function OrderRefundDialog({
                 />
               </div>
 
-              <div className='grid gap-3 sm:grid-cols-2'>
-                <div className='space-y-1.5'>
-                  <Label htmlFor='ref-idem'>幂等键（idempotency_key）</Label>
-                  <Input
-                    id='ref-idem'
-                    value={idempotencyKey}
-                    onChange={(event) => setIdempotencyKey(event.target.value)}
-                    className='font-mono-tabular bg-[var(--bg-surface-subtle)] text-[11.5px]'
-                    spellCheck={false}
-                    required
-                  />
-                </div>
-                <div className='space-y-1.5'>
-                  <Label htmlFor='ref-ext'>外部渠道退款号（可选）</Label>
-                  <Input
-                    id='ref-ext'
-                    value={externalRefundId}
-                    onChange={(event) =>
-                      setExternalRefundId(event.target.value)
-                    }
-                    placeholder='如 Stripe re_…'
-                    className='font-mono-tabular text-[12px]'
-                    spellCheck={false}
-                  />
-                </div>
+              <IdempotencyField
+                id='ref-idem'
+                label='幂等键（idempotency_key）'
+                value={idempotencyKey}
+                onChange={setIdempotencyKey}
+                onRegenerate={() =>
+                  setIdempotencyKey(createOrderRefundIdempotencyKey())
+                }
+              />
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='ref-ext'>外部渠道退款号（可选）</Label>
+                <Input
+                  id='ref-ext'
+                  value={externalRefundId}
+                  onChange={(event) => setExternalRefundId(event.target.value)}
+                  placeholder='如 Stripe re_…'
+                  className='font-mono-tabular text-[12px]'
+                  spellCheck={false}
+                />
               </div>
 
               {estimatedCreditAtoms !== null &&

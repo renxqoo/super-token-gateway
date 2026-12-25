@@ -1,10 +1,10 @@
 import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
-import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -132,7 +132,7 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
-  useCurrencyStore.getState().reset()
+  resetCurrencyRegistry()
 })
 
 describe('v6 billing and commercialization flows', () => {

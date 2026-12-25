@@ -6,7 +6,10 @@ import { createWorkerHttpHandler, createWorkerRunner } from "./runner.ts";
 const config = loadWorkerConfig();
 const db = createDbPool(config.databaseUrl, "worker", { max: config.dbMaxConnections });
 const quotaGuard = config.redisUrl
-  ? createRedisQuotaGuard(config.redisUrl, { keyPrefix: config.redisKeyPrefix })
+  ? createRedisQuotaGuard(config.redisUrl, {
+      keyPrefix: config.redisKeyPrefix,
+      enableEscrowLeases: false,
+    })
   : null;
 
 const runner = createWorkerRunner({

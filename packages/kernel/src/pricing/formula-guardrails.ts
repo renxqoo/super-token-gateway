@@ -352,7 +352,7 @@ export function previewAndValidateFormula(input: {
         });
 
   const checks: FormulaGuardrailCheck[] = [
-    { id: "compile", ok: true, message: "公式编译与静态类型检查通过" },
+    { id: "compile", ok: true, message: "Formula compiled and passed static type checks" },
   ];
   const samples: FormulaPreviewSample[] = [];
   let nonNegOk = true;
@@ -462,7 +462,8 @@ export function previewAndValidateFormula(input: {
     checks.push({
       id: "baseline_supplier",
       ok: false,
-      message: "公式引用了 supplier_cost，但当前模型缺少基准供应商定价",
+      message:
+        "Formula references supplier_cost, but no baseline supplier rate card is configured for this model",
     });
   }
 
@@ -511,23 +512,31 @@ export function previewAndValidateFormula(input: {
   checks.push({
     id: "non_negative",
     ok: nonNegOk,
-    message: nonNegOk ? "全探针计费结果非负" : "存在负费用或非法求值探针",
+    message: nonNegOk
+      ? "All probe evaluations are non-negative"
+      : "One or more probes failed or produced a negative cost",
   });
   checks.push({
     id: "reserve_soundness",
     ok: reserveSoundOk,
-    message: reserveSoundOk ? "全探针预扣覆盖实扣（防刷穿）" : "存在预扣低于实扣的探针",
+    message: reserveSoundOk
+      ? "Reservation upper bound covers actual cost on all probes"
+      : "One or more probes under-reserved relative to actual cost",
   });
   checks.push({
     id: "output_monotonicity",
     ok: monotoneOk,
-    message: monotoneOk ? "预扣随 outputBound 单调不减" : "预扣不满足输出上限单调性",
+    message: monotoneOk
+      ? "Reservation is monotonically non-decreasing with outputBound"
+      : "Reservation decreased as outputBound increased",
   });
   if (input.side === "CUSTOMER" && samples.some((s) => s.supplier_atoms !== null)) {
     checks.push({
       id: "margin_positive",
       ok: marginOk,
-      message: marginOk ? "全探针毛利为正" : "存在负毛利探针（发布需显式确认允许负毛利）",
+      message: marginOk
+        ? "Gross margin is non-negative on all probes"
+        : "One or more probes have negative gross margin (explicit override required to publish)",
     });
   }
 

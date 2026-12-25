@@ -69,13 +69,14 @@ export type EscrowOpsCtx = {
   readonly trackPendingOp: <T>(lease: EscrowLease, p: Promise<T>) => Promise<T>;
   readonly releaseLeaseInRedis: (lease: EscrowLease) => Promise<void>;
   readonly shrinkUnusedLeaseAtoms: (lease: EscrowLease) => Promise<void>;
+  readonly ensureIdleTimer: () => void;
   readonly maybeStopIdleTimer: () => void;
 };
 
 export function isReserveEscrowEligible(
   req: B.ReserveRequest,
   n: NormalizedReserve,
-  revokedHashes: ReadonlySet<string>,
+  revokedHashes: ReadonlyMap<string, number> | ReadonlySet<string>,
 ): boolean {
   if (
     n.orgRpmLimit > 0 ||
@@ -145,6 +146,80 @@ export function makeLeaseKey(n: NormalizedReserve): string {
 export function computeTargetAtoms(maxEst: bigint): bigint {
   const raw = maxEst * LEASE_TARGET_MULTIPLIER;
   return raw > MAX_LEASE_TARGET ? MAX_LEASE_TARGET : raw;
+}
+
+export function buildAcquireLeaseArgs(
+  prefix: string,
+  n: NormalizedReserve,
+  lid: string,
+  gwId: string,
+  target: bigint,
+  leaseTtlMs: number,
+  isTopUp: boolean,
+): string[] {
+  return [
+    prefix,
+    n.orgId,
+    lid,
+    gwId,
+    `${target}`,
+    `${n.maxEst}`,
+    `${n.minBal}`,
+    `${n.orgMaxConc}`,
+    `${leaseTtlMs}`,
+    n.spendLimit !== null ? n.apiKeyId : "",
+    `${n.spendLimit ?? -1n}`,
+    n.explicitWindowKey ? n.windowKey : "",
+    `${n.explicitWindowKey ? n.winExpSec : 0}`,
+    n.spendWindow ?? "",
+    isTopUp ? "1" : "0",
+  ];
+}
+
+export function buildEscrowLeaseRecord(input: {
+  readonly leaseId: string;
+  readonly leaseKey: string;
+  readonly n: NormalizedReserve;
+  readonly gwId: string;
+  readonly targetAtoms: bigint;
+  readonly granted: bigint;
+  readonly windowKey: string;
+  readonly localMaxConc: number;
+  readonly balanceVersion: bigint;
+  readonly configEpoch: number;
+  readonly localExpiresAtMs: number;
+  readonly localNow: number;
+  readonly initialKeyHash: string;
+}): EscrowLease {
+  return {
+    leaseId: input.leaseId,
+    leaseKey: input.leaseKey,
+    orgId: input.n.orgId,
+    apiKeyId: input.windowKey !== "" ? input.n.apiKeyId : "",
+    windowKey: input.windowKey,
+    windowEndMs: input.windowKey !== "" ? computeWindowEndMs(input.windowKey) : 0,
+    gwId: input.gwId,
+    minBal: input.n.minBal,
+    orgMaxConc: input.n.orgMaxConc,
+    localMaxConc: input.localMaxConc,
+    spendLimitAtoms: input.n.spendLimit,
+    targetAtoms: input.targetAtoms,
+    keyHashes: new Set(input.initialKeyHash ? [input.initialKeyHash] : []),
+    pendingOps: new Set(),
+    redisReservedAtoms: input.granted,
+    remainingAtoms: input.granted,
+    inFlightAtoms: 0n,
+    inFlightCount: 0,
+    balanceVersion: input.balanceVersion,
+    configEpoch: input.configEpoch,
+    orgNextExpiryMs: 0,
+    localExpiresAtMs: input.localExpiresAtMs,
+    lastActivityMs: input.localNow,
+    invalidated: false,
+    releasing: false,
+    gone: false,
+    releasePromise: null,
+  };
 }
 
 export function pruneBoundedMap<K, V>(
@@ -515,6 +590,7 @@ export function execSyncSettleEscrow(
         if (ctx.activeLeases.get(lease.leaseKey) === lease) ctx.activeLeases.delete(lease.leaseKey);
         ctx.drainingLeases.add(lease);
       }
+      ctx.ensureIdleTimer();
       throw err;
     });
 

@@ -2,6 +2,41 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { authApi, billingApi } from '@/api'
+import { Logo } from '@gateway/console-ui/chrome/logo'
+import { SkipToMain } from '@gateway/console-ui/chrome/skip-to-main'
+import { ThemeSwitch } from '@gateway/console-ui/chrome/theme-switch'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
+import { currencyBadgeLabel } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@gateway/console-ui/ui/command'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@gateway/console-ui/ui/dropdown-menu'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
+import { Sheet, SheetContent, SheetTitle } from '@gateway/console-ui/ui/sheet'
 import {
   AlertTriangle,
   Command,
@@ -11,45 +46,12 @@ import {
   Shield,
   Wallet,
 } from 'lucide-react'
-import { Logo } from '@/assets/logo'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { currencyBadgeLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
-import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
-import { Amount } from '@/components/display/amount'
 import { FrozenDebtBanner } from '@/components/display/frozen-debt-banner'
-import { ThemeSwitch } from '@/components/theme-switch'
 import { EnterpriseApplicationDialog } from './enterprise-application-dialog'
 import { clientNavGroups } from './nav-items'
 
@@ -244,6 +246,7 @@ export function ClientShell() {
     queryClient.clear()
     clearSession()
     resetWorkspace()
+    resetCurrencyRegistry()
     void navigate({ to: '/sign-in' })
   }
 
@@ -269,6 +272,7 @@ export function ClientShell() {
 
   return (
     <div className='flex min-h-svh w-full bg-[var(--bg-canvas)] text-[var(--text-primary)]'>
+      <SkipToMain />
       <aside className='hidden w-[var(--sidebar-width-token)] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:block'>
         <div className='sticky top-0 h-svh'>
           <SidebarBody onCreateOrg={() => setCreatingOrg(true)} />
@@ -444,6 +448,7 @@ export function ClientShell() {
         </header>
 
         <main
+          id='content'
           className={cn(
             'w-full flex-1 p-4 lg:p-6',
             !isWidePage && 'mx-auto max-w-7xl'

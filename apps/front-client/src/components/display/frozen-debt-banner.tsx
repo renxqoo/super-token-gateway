@@ -1,8 +1,12 @@
+import { Amount } from '@gateway/console-ui/display/amount'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import { AlertTriangle } from 'lucide-react'
 import { type ClientWallet } from '@/api/billing'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Amount } from './amount'
 
 type FrozenDebtBannerProps = {
   wallet:

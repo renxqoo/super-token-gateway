@@ -1,5 +1,6 @@
 export { ModelError, object, optionalObject, providerObject, text } from "./errors.ts";
 export { cacheWritePartitionMatches, count, normalizedNumber } from "./numbers.ts";
+export { assertSafeRelativePath } from "./paths.ts";
 export {
   type AttrValue,
   type AuthSchemeConfig,
@@ -25,6 +26,7 @@ export {
   protocols,
   providerHealthScopes,
   providerRetryKinds,
+  type RequestPolicy,
   streamFramings,
   type Usage,
   usageAliasTargets,

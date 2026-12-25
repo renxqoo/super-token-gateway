@@ -1,19 +1,26 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { commerceApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { Ban, ExternalLink, Sparkles } from 'lucide-react'
-import { toast } from 'sonner'
-import { type PaymentProvider } from '@/api/commerce'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { atomsShare, formatFiatCents } from '@/lib/money'
-import { isWechatPayUri, safeExternalHttpUrl } from '@/lib/safe-url'
-import { statusLabel } from '@/lib/status'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { ConfirmAction } from '@gateway/console-ui/form'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { atomsShare, formatFiatCents } from '@gateway/console-ui/lib/money'
+import {
+  isWechatPayUri,
+  safeExternalHttpUrl,
+} from '@gateway/console-ui/lib/safe-url'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Card,
   CardContent,
@@ -21,23 +28,23 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
-} from '@/components/ui/card'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/card'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
-import { ErrorAlert } from '@/components/display/error-alert'
+} from '@gateway/console-ui/ui/select'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { Ban, ExternalLink, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+import { type PaymentProvider } from '@/api/commerce'
+import { describeError } from '@/lib/api-error'
+import { statusLabel } from '@/lib/status'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { StatusBadge } from '@/components/display/status-badge'
-import { ConfirmAction } from '@/components/form'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 
 const fallbackProviders: PaymentProvider[] = [
   'stripe',
@@ -73,10 +80,12 @@ export function SubscriptionsPanel({
     queryKey: ['client-payment-providers'],
     queryFn: () => commerceApi.listPaymentProviders(),
   })
+  const providersLoading = providersQuery.isPending
   const availableProviders = useMemo(() => {
-    if (!providersQuery.data) return fallbackProviders
-    return providersQuery.data.enabled_providers
-  }, [providersQuery.data])
+    if (providersQuery.isPending) return []
+    if (providersQuery.data) return providersQuery.data.enabled_providers
+    return fallbackProviders
+  }, [providersQuery.isPending, providersQuery.data])
   const activeProvider: PaymentProvider | null = useMemo(() => {
     if (availableProviders.length === 0) return null
     if (availableProviders.includes(provider)) return provider
@@ -94,7 +103,7 @@ export function SubscriptionsPanel({
 
   const checkoutMutation = useMutation({
     mutationFn: (planId: string) => {
-      if (!activeProvider) {
+      if (providersLoading || !activeProvider) {
         throw new Error('平台暂未配置可用的在线支付渠道')
       }
       const returnUrl = `${window.location.origin}/billing?tab=subscriptions`
@@ -352,6 +361,7 @@ export function SubscriptionsPanel({
                           className='w-full'
                           variant={isCurrent ? 'secondary' : 'default'}
                           disabled={
+                            providersLoading ||
                             !canManageBilling ||
                             !activeProvider ||
                             isCurrent ||
@@ -360,11 +370,13 @@ export function SubscriptionsPanel({
                           onClick={() => checkoutMutation.mutate(plan.id)}
                         >
                           <Sparkles />
-                          {isCurrent
-                            ? '当前生效套餐'
-                            : canManageBilling
-                              ? '订阅此套餐'
-                              : '仅管理员可订阅'}
+                          {providersLoading
+                            ? '正在加载支付渠道…'
+                            : isCurrent
+                              ? '当前生效套餐'
+                              : canManageBilling
+                                ? '订阅此套餐'
+                                : '仅管理员可订阅'}
                         </Button>
                       </CardFooter>
                     </Card>

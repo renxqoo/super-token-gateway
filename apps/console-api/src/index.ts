@@ -23,6 +23,12 @@ export {
 export { isAllowedPlaygroundPath } from "./routes/client-playground.ts";
 export { RateLimitExceededError } from "./http.ts";
 export {
+  createConsoleRedis,
+  type ConsoleRedis,
+  type ConsoleRedisClient,
+  type ConsoleRedisOptions,
+} from "./redis.ts";
+export {
   clearHostOnlyCookie,
   createAuthRateLimiter,
   createCsrfMiddleware,
@@ -46,4 +52,5 @@ export {
   type AuthRateLimiterOptions,
   type CsrfCheckResult,
   type GatewayInvalidator,
+  type IpRateLimitInput,
 } from "./security.ts";

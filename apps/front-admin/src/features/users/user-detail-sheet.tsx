@@ -1,16 +1,16 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { opsApi } from '@/api'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import { KeyRound, Link2, Mail } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminUser } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailSheet } from '@/components/display/detail-sheet'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
 
 function OAuthProviderIcon({ provider }: { provider: string }) {
   if (provider === 'github') {

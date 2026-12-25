@@ -627,7 +627,7 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
           await db`UPDATE public.wallet_grants SET expires_at = now() - interval '1 second' WHERE id IN (${bonusGrant!.id}::uuid, ${refGrant!.id}::uuid)`;
           const expRes = await expireDueGrants(db, redis);
           expect(expRes.expiredGrantCount).toBe(2);
-          return new Response("psp failure", { status: 500 });
+          return new Response("psp rejection", { status: 400 });
         },
       },
     });

@@ -1,15 +1,16 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { opsApi } from '@/api'
-import { Eye, Search, X } from 'lucide-react'
-import { type AdminAuditLog } from '@/api/ops'
-import { type JsonObject, type KeysetCursor } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
-import { uuidSchema } from '@/lib/validation'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { FilterToolbar } from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
 import {
   Table,
   TableBody,
@@ -17,59 +18,15 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { FilterToolbar } from '@/components/page/filter-toolbar'
+} from '@gateway/console-ui/ui/table'
+import { Eye, Search, X } from 'lucide-react'
+import { type AdminAuditLog } from '@/api/ops'
+import { type KeysetCursor } from '@/api/shared'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
+import { AuditLogDetailSheet } from './audit-log-detail-sheet'
 
 function isDestructiveAuditAction(action: string): boolean {
   return /(revoke|delete|void|disable|remove|ban)/i.test(action)
-}
-
-type AuditDiffEntry = {
-  field: string
-  before: unknown
-  after: unknown
-}
-
-function extractAuditChanges(payload: JsonObject): AuditDiffEntry[] {
-  const raw = payload.changes
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
-  const result: AuditDiffEntry[] = []
-  for (const [field, value] of Object.entries(raw)) {
-    if (
-      value &&
-      typeof value === 'object' &&
-      !Array.isArray(value) &&
-      ('before' in value || 'after' in value)
-    ) {
-      const record = value as Record<string, unknown>
-      result.push({
-        field,
-        before: record.before,
-        after: record.after,
-      })
-    }
-  }
-  return result
-}
-
-function formatAuditDiffValue(value: unknown): string {
-  if (value === undefined) return '—'
-  if (value === null) return 'null'
-  if (typeof value === 'string') return value === '' ? '""' : value
-  if (typeof value === 'boolean' || typeof value === 'number') {
-    return String(value)
-  }
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
 }
 
 export function AuditLogsPage() {
@@ -360,196 +317,10 @@ export function AuditLogsPage() {
         </QueryContent>
       )}
 
-      <DetailSheet
-        open={Boolean(inspecting)}
+      <AuditLogDetailSheet
+        entry={inspecting}
         onClose={() => setInspecting(null)}
-        size='sm'
-        className='sm:max-w-[580px]'
-        title={inspecting ? `审计详情：${inspecting.action}` : '审计详情'}
-        copyableId={inspecting?.id}
-        description={
-          inspecting ? formatDateTime(inspecting.created_at, true) : ''
-        }
-      >
-        {inspecting &&
-          (() => {
-            const changes = extractAuditChanges(inspecting.payload)
-            return (
-              <div className='space-y-5'>
-                <section className='token-well divide-y divide-[var(--border-subtle)] overflow-hidden text-[12.5px]'>
-                  <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      记录 ID
-                    </span>
-                    <CopyableText
-                      value={inspecting.id}
-                      className='max-w-none font-medium text-[var(--text-primary)]'
-                    />
-                  </div>
-                  <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      操作动作
-                    </span>
-                    <span className='font-mono-tabular font-semibold text-[var(--brand-text)]'>
-                      {inspecting.action}
-                    </span>
-                  </div>
-                  {(inspecting.organization_name ||
-                    inspecting.organization_slug ||
-                    inspecting.organization_id) && (
-                    <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                      <span className='shrink-0 text-[var(--text-muted)]'>
-                        所属组织
-                      </span>
-                      <div className='flex flex-wrap items-center justify-end gap-1.5'>
-                        {inspecting.organization_name && (
-                          <span className='font-semibold text-[var(--text-primary)]'>
-                            {inspecting.organization_name}
-                          </span>
-                        )}
-                        {inspecting.organization_slug && (
-                          <Badge
-                            variant='outline'
-                            className='font-mono-tabular px-1.5 py-0 text-[10.5px]'
-                          >
-                            {inspecting.organization_slug}
-                          </Badge>
-                        )}
-                        {!inspecting.organization_name &&
-                          inspecting.organization_id && (
-                            <CopyableText
-                              value={inspecting.organization_id}
-                              className='max-w-none font-medium text-[var(--text-primary)]'
-                            />
-                          )}
-                      </div>
-                    </div>
-                  )}
-                  <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      目标类型
-                    </span>
-                    <span className='font-mono-tabular font-medium text-[var(--text-primary)]'>
-                      {inspecting.target_type}
-                    </span>
-                  </div>
-                  <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      目标 ID
-                    </span>
-                    <CopyableText
-                      value={inspecting.target_id}
-                      className='max-w-none font-medium text-[var(--text-primary)]'
-                    />
-                  </div>
-                  <div className='flex items-start justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      操作人
-                    </span>
-                    <div className='flex flex-col items-end gap-0.5 text-right'>
-                      {(inspecting.actor_name || inspecting.actor_email) && (
-                        <div className='flex flex-wrap items-center justify-end gap-1.5'>
-                          <span className='font-medium text-[var(--text-primary)]'>
-                            {inspecting.actor_name || inspecting.actor_email}
-                          </span>
-                          {inspecting.actor_role && (
-                            <Badge
-                              variant={
-                                inspecting.actor_role === 'SUPER_ADMIN'
-                                  ? 'brand'
-                                  : 'secondary'
-                              }
-                              className='font-mono-tabular px-1.5 py-0 text-[10px]'
-                            >
-                              {inspecting.actor_role}
-                            </Badge>
-                          )}
-                        </div>
-                      )}
-                      {inspecting.actor_name && inspecting.actor_email && (
-                        <span className='font-mono-tabular text-[11.5px] text-[var(--text-secondary)]'>
-                          {inspecting.actor_email}
-                        </span>
-                      )}
-                      {inspecting.actor_user_id ? (
-                        <CopyableText
-                          value={inspecting.actor_user_id}
-                          className='max-w-none text-[11.5px] text-[var(--text-muted)]'
-                        />
-                      ) : (
-                        !(inspecting.actor_name || inspecting.actor_email) && (
-                          <span className='text-[var(--text-muted)]'>—</span>
-                        )
-                      )}
-                    </div>
-                  </div>
-                  <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      客户端 IP
-                    </span>
-                    <span className='font-mono-tabular font-medium text-[var(--text-primary)]'>
-                      {inspecting.ip ?? '—'}
-                    </span>
-                  </div>
-                  <div className='flex items-center justify-between gap-4 px-4 py-2.5'>
-                    <span className='shrink-0 text-[var(--text-muted)]'>
-                      发生时间
-                    </span>
-                    <span className='font-mono-tabular font-medium text-[var(--text-primary)]'>
-                      {formatDateTime(inspecting.created_at, true)}
-                    </span>
-                  </div>
-                </section>
-
-                {changes.length > 0 && (
-                  <section className='space-y-2'>
-                    <div className='flex items-center justify-between gap-2'>
-                      <h3 className='text-[13px] font-semibold text-[var(--text-primary)]'>
-                        字段变更对照 (Before → After)
-                      </h3>
-                      <Badge variant='secondary' className='font-mono-tabular'>
-                        {changes.length} 项
-                      </Badge>
-                    </div>
-                    <div className='overflow-hidden rounded-xl border border-[var(--border-subtle)]'>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>字段</TableHead>
-                            <TableHead>变更前</TableHead>
-                            <TableHead>变更后</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {changes.map((diff) => (
-                            <TableRow key={diff.field}>
-                              <TableCell className='font-mono-tabular text-[12px] font-medium whitespace-nowrap text-[var(--text-primary)]'>
-                                {diff.field}
-                              </TableCell>
-                              <TableCell className='font-mono-tabular text-[12px] break-all text-[var(--status-danger)]'>
-                                {formatAuditDiffValue(diff.before)}
-                              </TableCell>
-                              <TableCell className='font-mono-tabular text-[12px] font-medium break-all text-[var(--status-success)]'>
-                                {formatAuditDiffValue(diff.after)}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  </section>
-                )}
-
-                <section className='space-y-2'>
-                  <h3 className='text-[13px] font-semibold text-[var(--text-primary)]'>
-                    Payload JSON
-                  </h3>
-                  <JsonView title='Payload JSON' value={inspecting.payload} />
-                </section>
-              </div>
-            )
-          })()}
-      </DetailSheet>
+      />
     </PageLayout>
   )
 }

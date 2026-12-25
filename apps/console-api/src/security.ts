@@ -1,18 +1,29 @@
 import { randomBytes } from "node:crypto";
-import type { QuotaGuard } from "@gateway/billing";
 import type { AuthSessionResponse, AuthUserView } from "@gateway/contracts";
-type AuthSessionInfo = AuthSessionResponse["session"];
 import type { SessionAudience, UserRole } from "@gateway/db";
-import { verifier, sha256 } from "@gateway/runtime";
-import { RedisClient, type SQL } from "bun";
+import { verifier } from "@gateway/runtime";
+import type { SQL } from "bun";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ConsoleConfig } from "./config.ts";
 import type { AuthContext, ConsoleEnv } from "./deps.ts";
 import { errorJson, TS_ISO_FMT } from "./http.ts";
 
+export {
+  createAuthRateLimiter,
+  type AuthRateLimitDecision,
+  type AuthRateLimiter,
+  type AuthRateLimiterInput,
+  type AuthRateLimiterOptions,
+  type IpRateLimitInput,
+} from "./rate-limiter.ts";
+export { createGatewayInvalidator, type GatewayInvalidator } from "./redis.ts";
+
+type AuthSessionInfo = AuthSessionResponse["session"];
+
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const PAYMENT_WEBHOOK_CSRF_EXEMPT_RE =
   /^\/api\/v1\/webhooks\/payments\/(stripe|alipay|wechat|epay)$/;
+
 export const PUBLIC_CLIENT_ROUTES: ReadonlySet<string> = new Set<string>([
   "POST /api/v1/auth/register",
   "POST /api/v1/auth/login",
@@ -40,8 +51,7 @@ function compileRouteTemplate(template: string): RegExp {
     if (index > cursor) {
       pattern += template.slice(cursor, index).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
-    const custom = match[2];
-    pattern += custom ? `(?:${custom})` : "[^/]+";
+    pattern += match[2] ? `(?:${match[2]})` : "[^/]+";
     cursor = index + match[0].length;
   }
   if (cursor < template.length) {
@@ -81,6 +91,7 @@ export const PUBLIC_ADMIN_ROUTES: ReadonlySet<string> = new Set<string>([
 export function isPublicAdminRoute(method: string, path: string): boolean {
   return PUBLIC_ADMIN_ROUTES.has(`${method.toUpperCase()} ${path}`);
 }
+
 let dummyPasswordHashPromise: Promise<string> | null = null;
 
 export function getSessionCookieName(audience: SessionAudience, insecureLocalDev: boolean): string {
@@ -101,28 +112,15 @@ export function formatHostOnlyCookie(
     readonly sameSite?: "Lax" | "Strict" | undefined;
   },
 ): string {
-  const parts = [
-    `${name}=${value}`,
-    "Path=/",
-    "HttpOnly",
-    `SameSite=${options.sameSite ?? "Lax"}`,
-    `Max-Age=${Math.max(0, Math.trunc(options.maxAgeSec))}`,
-  ];
-  if (!options.insecureLocalDev) parts.push("Secure");
-  return parts.join("; ");
+  const sameSite = options.sameSite ?? "Lax";
+  const maxAge = Math.max(0, Math.trunc(options.maxAgeSec));
+  const secure = options.insecureLocalDev ? "" : "; Secure";
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`;
 }
 
 export function clearHostOnlyCookie(name: string, insecureLocalDev: boolean): string {
-  const parts = [
-    `${name}=`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    "Max-Age=0",
-    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
-  ];
-  if (!insecureLocalDev) parts.push("Secure");
-  return parts.join("; ");
+  const secure = insecureLocalDev ? "" : "; Secure";
+  return `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure}`;
 }
 
 export function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
@@ -130,8 +128,7 @@ export function readCookieValue(cookieHeader: string | undefined, name: string):
   for (const segment of cookieHeader.split(";")) {
     const eqIdx = segment.indexOf("=");
     if (eqIdx <= 0) continue;
-    const key = segment.slice(0, eqIdx).trim();
-    if (key === name) {
+    if (segment.slice(0, eqIdx).trim() === name) {
       const value = segment.slice(eqIdx + 1).trim();
       return value.length > 0 ? value : null;
     }
@@ -167,11 +164,7 @@ export function maskSecret(secret: string): string {
 }
 
 export function hashPassword(password: string): Promise<string> {
-  return Bun.password.hash(password, {
-    algorithm: "argon2id",
-    memoryCost: 19_456,
-    timeCost: 2,
-  });
+  return Bun.password.hash(password, { algorithm: "argon2id", memoryCost: 19_456, timeCost: 2 });
 }
 
 export function verifyPassword(password: string, hash: string): Promise<boolean> {
@@ -213,17 +206,14 @@ export function evaluateCsrfRequest(input: {
   readonly exemptPathPrefixes?: readonly string[] | undefined;
   readonly exemptPathPatterns?: readonly RegExp[] | undefined;
 }): CsrfCheckResult {
-  if (SAFE_HTTP_METHODS.has(input.method.toUpperCase())) {
-    return { allowed: true };
-  }
+  if (SAFE_HTTP_METHODS.has(input.method.toUpperCase())) return { allowed: true };
   if (
     input.exemptPathPatterns?.some((pattern) => pattern.test(input.path)) ||
     input.exemptPathPrefixes?.some((prefix) => input.path.startsWith(prefix))
   ) {
     return { allowed: true };
   }
-  const secFetchSite = input.secFetchSiteHeader?.trim().toLowerCase();
-  if (secFetchSite === "cross-site") {
+  if (input.secFetchSiteHeader?.trim().toLowerCase() === "cross-site") {
     return { allowed: false, reason: "Cross-site mutation rejected by Sec-Fetch-Site" };
   }
   const rawOrigin = input.originHeader?.trim();
@@ -261,9 +251,7 @@ export function createCsrfMiddleware(options: {
       exemptPathPrefixes: options.exemptPathPrefixes,
       exemptPathPatterns: options.exemptPathPatterns,
     });
-    if (!verdict.allowed) {
-      return errorJson(c, 403, "csrf_forbidden", verdict.reason);
-    }
+    if (!verdict.allowed) return errorJson(c, 403, "csrf_forbidden", verdict.reason);
     await next();
   };
 }
@@ -325,12 +313,7 @@ export async function resolveSessionFromRequest(input: {
       AND s.audience = ${input.audience}
   `;
   if (!row || row.expired) {
-    return {
-      ok: false,
-      status: 401,
-      code: "unauthorized",
-      message: "Invalid or expired session",
-    };
+    return { ok: false, status: 401, code: "unauthorized", message: "Invalid or expired session" };
   }
   if (row.disabled) {
     return {
@@ -384,9 +367,7 @@ export function createSessionMiddleware(
       audience,
       cookieHeader: c.req.header("cookie"),
     });
-    if (!resolved.ok) {
-      return errorJson(c, resolved.status, resolved.code, resolved.message);
-    }
+    if (!resolved.ok) return errorJson(c, resolved.status, resolved.code, resolved.message);
     c.set("auth", resolved.auth);
     await next();
   };
@@ -432,326 +413,4 @@ export async function createSessionRecord(input: {
     insecureLocalDev: input.config.insecureLocalDev,
   });
   return { session: row!, cookieHeader };
-}
-
-export type GatewayInvalidator = {
-  bumpConfigEpoch(): Promise<number>;
-  revokeApiKeyHashes(hashes: readonly string[]): Promise<number>;
-  clearApiKeyTombstones(hashes: readonly string[]): Promise<number>;
-  close(): Promise<void>;
-};
-
-export function createGatewayInvalidator(options: {
-  readonly quotaGuard: QuotaGuard;
-  readonly redisUrl: string | undefined;
-  readonly redisKeyPrefix: string;
-}): GatewayInvalidator {
-  const { quotaGuard, redisUrl, redisKeyPrefix } = options;
-  let pubClient: RedisClient | null = null;
-  let connecting: Promise<void> | null = null;
-  let closed = false;
-
-  async function publishMessage(channel: string, payload: string): Promise<void> {
-    if (!redisUrl || closed) return;
-    if (!pubClient) {
-      pubClient = new RedisClient(redisUrl, {
-        connectionTimeout: 2000,
-        enableOfflineQueue: false,
-        autoReconnect: true,
-        maxRetries: 2,
-      });
-    }
-    try {
-      if (!pubClient.connected) {
-        if (!connecting) {
-          connecting = pubClient.connect().finally(() => {
-            connecting = null;
-          });
-        }
-        await connecting;
-      }
-      await pubClient.send("PUBLISH", [channel, payload]);
-    } catch {
-      return;
-    }
-  }
-
-  async function bumpConfigEpoch(): Promise<number> {
-    const epoch = await quotaGuard.publishConfigEpoch();
-    const payload = String(epoch);
-    await Promise.all([
-      publishMessage(`${redisKeyPrefix}:config:invalidate`, payload),
-      publishMessage(`${redisKeyPrefix}:config:epoch`, payload),
-    ]);
-    return epoch;
-  }
-
-  async function revokeApiKeyHashes(hashes: readonly string[]): Promise<number> {
-    const unique = [...new Set(hashes.filter((hash) => hash.length > 0))];
-    if (unique.length > 0) {
-      await Promise.all(unique.map((hash) => quotaGuard.revokeKeyTombstone(hash)));
-    }
-    return bumpConfigEpoch();
-  }
-
-  async function clearApiKeyTombstones(hashes: readonly string[]): Promise<number> {
-    const unique = [...new Set(hashes.filter((hash) => hash.length > 0))];
-    if (unique.length > 0) {
-      await Promise.all(unique.map((hash) => quotaGuard.clearKeyTombstone(hash)));
-    }
-    return bumpConfigEpoch();
-  }
-
-  return {
-    bumpConfigEpoch,
-    revokeApiKeyHashes,
-    clearApiKeyTombstones,
-    async close() {
-      closed = true;
-      if (pubClient) {
-        pubClient.close();
-        pubClient = null;
-      }
-    },
-  };
-}
-
-export type AuthRateLimitDecision =
-  | { readonly allowed: true }
-  | {
-      readonly allowed: false;
-      readonly reason: "ip_rate_limit" | "account_lockout";
-      readonly retryAfterSec: number;
-    };
-
-export type AuthRateLimiterOptions = {
-  readonly redisUrl?: string | undefined;
-  readonly redisKeyPrefix?: string | undefined;
-  readonly ipMaxAttempts?: number | undefined;
-  readonly ipWindowSec?: number | undefined;
-  readonly maxConsecutiveFailures?: number | undefined;
-  readonly lockoutWindowSec?: number | undefined;
-  readonly now?: (() => number) | undefined;
-};
-
-export type AuthRateLimiterInput = {
-  readonly scope: SessionAudience;
-  readonly ip: string;
-  readonly email: string;
-};
-
-export type AuthRateLimiter = {
-  checkAndConsumeAttempt(input: AuthRateLimiterInput): Promise<AuthRateLimitDecision>;
-  recordFailure(input: AuthRateLimiterInput): Promise<{
-    readonly locked: boolean;
-    readonly failures: number;
-    readonly retryAfterSec: number;
-  }>;
-  recordSuccess(input: AuthRateLimiterInput): Promise<void>;
-  close(): Promise<void>;
-};
-
-const MAX_MEMORY_RATE_LIMIT_KEYS = 10_000;
-
-type WindowEntry = {
-  count: number;
-  expiresAtMs: number;
-};
-
-function pruneWindowMap(map: Map<string, WindowEntry>, nowMs: number): void {
-  for (const [key, entry] of map) {
-    if (entry.expiresAtMs <= nowMs) map.delete(key);
-  }
-  while (map.size >= MAX_MEMORY_RATE_LIMIT_KEYS) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-  }
-}
-
-export function createAuthRateLimiter(options: AuthRateLimiterOptions = {}): AuthRateLimiter {
-  const redisUrl = options.redisUrl;
-  const redisKeyPrefix = options.redisKeyPrefix ?? "stg";
-  const ipMaxAttempts = Math.max(1, Math.trunc(options.ipMaxAttempts ?? 60));
-  const ipWindowSec = Math.max(1, Math.trunc(options.ipWindowSec ?? 900));
-  const maxConsecutiveFailures = Math.max(1, Math.trunc(options.maxConsecutiveFailures ?? 5));
-  const lockoutWindowSec = Math.max(1, Math.trunc(options.lockoutWindowSec ?? 900));
-  const clock = options.now ?? (() => Date.now());
-
-  const ipMap = new Map<string, WindowEntry>();
-  const failMap = new Map<string, WindowEntry>();
-
-  let redisClient: RedisClient | null = null;
-  let connecting: Promise<void> | null = null;
-  let closed = false;
-
-  const normalizeKeys = (input: AuthRateLimiterInput) => {
-    const ip = input.ip.trim() || "unknown";
-    const email = input.email.trim().toLowerCase();
-    const ipDigest = sha256(ip);
-    const pairDigest = sha256(`${ip}\0${email}`);
-    return {
-      ipKey: `${redisKeyPrefix}:auth_rl:ip:${input.scope}:${ipDigest}`,
-      failKey: `${redisKeyPrefix}:auth_rl:fail:${input.scope}:${pairDigest}`,
-    };
-  };
-
-  async function sendRedis(cmd: string, args: readonly (string | number)[]): Promise<unknown> {
-    if (!redisUrl || closed) {
-      throw new Error("Redis auth rate limiter unavailable");
-    }
-    if (!redisClient) {
-      redisClient = new RedisClient(redisUrl, {
-        connectionTimeout: 2000,
-        enableOfflineQueue: false,
-        autoReconnect: true,
-        maxRetries: 2,
-      });
-    }
-    if (!redisClient.connected) {
-      if (!connecting) {
-        connecting = redisClient.connect().finally(() => {
-          connecting = null;
-        });
-      }
-      await connecting;
-    }
-    return redisClient.send(cmd, args) as Promise<unknown>;
-  }
-
-  function checkMemoryAttempt(ipKey: string, failKey: string): AuthRateLimitDecision {
-    const nowMs = clock();
-    const failEntry = failMap.get(failKey);
-    if (failEntry) {
-      if (failEntry.expiresAtMs <= nowMs) {
-        failMap.delete(failKey);
-      } else if (failEntry.count >= maxConsecutiveFailures) {
-        return {
-          allowed: false,
-          reason: "account_lockout",
-          retryAfterSec: Math.max(1, Math.ceil((failEntry.expiresAtMs - nowMs) / 1000)),
-        };
-      }
-    }
-
-    const existingIp = ipMap.get(ipKey);
-    let nextIpEntry: WindowEntry;
-    if (!existingIp || existingIp.expiresAtMs <= nowMs) {
-      pruneWindowMap(ipMap, nowMs);
-      nextIpEntry = { count: 1, expiresAtMs: nowMs + ipWindowSec * 1000 };
-      ipMap.set(ipKey, nextIpEntry);
-    } else {
-      existingIp.count += 1;
-      nextIpEntry = existingIp;
-    }
-
-    if (nextIpEntry.count > ipMaxAttempts) {
-      return {
-        allowed: false,
-        reason: "ip_rate_limit",
-        retryAfterSec: Math.max(1, Math.ceil((nextIpEntry.expiresAtMs - nowMs) / 1000)),
-      };
-    }
-    return { allowed: true };
-  }
-
-  function recordMemoryFailure(failKey: string) {
-    const nowMs = clock();
-    const existing = failMap.get(failKey);
-    let entry: WindowEntry;
-    if (!existing || existing.expiresAtMs <= nowMs) {
-      pruneWindowMap(failMap, nowMs);
-      entry = { count: 1, expiresAtMs: nowMs + lockoutWindowSec * 1000 };
-      failMap.set(failKey, entry);
-    } else {
-      existing.count += 1;
-      if (existing.count === maxConsecutiveFailures) {
-        existing.expiresAtMs = nowMs + lockoutWindowSec * 1000;
-      }
-      entry = existing;
-    }
-    return {
-      locked: entry.count >= maxConsecutiveFailures,
-      failures: entry.count,
-      retryAfterSec: Math.max(1, Math.ceil((entry.expiresAtMs - nowMs) / 1000)),
-    };
-  }
-
-  return {
-    async checkAndConsumeAttempt(input) {
-      const { ipKey, failKey } = normalizeKeys(input);
-      if (redisUrl && !closed) {
-        try {
-          const rawFail = await sendRedis("GET", [failKey]);
-          const failCount =
-            typeof rawFail === "string" || typeof rawFail === "number" ? Number(rawFail) : 0;
-          if (Number.isFinite(failCount) && failCount >= maxConsecutiveFailures) {
-            const rawTtl = Number(await sendRedis("TTL", [failKey]));
-            const retryAfterSec = rawTtl > 0 ? rawTtl : lockoutWindowSec;
-            if (rawTtl < 0) await sendRedis("EXPIRE", [failKey, lockoutWindowSec]);
-            return { allowed: false, reason: "account_lockout", retryAfterSec };
-          }
-
-          const ipCount = Number(await sendRedis("INCR", [ipKey]));
-          if (ipCount === 1) {
-            await sendRedis("EXPIRE", [ipKey, ipWindowSec]);
-          }
-          if (ipCount > ipMaxAttempts) {
-            const rawTtl = Number(await sendRedis("TTL", [ipKey]));
-            const retryAfterSec = rawTtl > 0 ? rawTtl : ipWindowSec;
-            if (rawTtl < 0) await sendRedis("EXPIRE", [ipKey, ipWindowSec]);
-            return { allowed: false, reason: "ip_rate_limit", retryAfterSec };
-          }
-          return { allowed: true };
-        } catch {
-          return checkMemoryAttempt(ipKey, failKey);
-        }
-      }
-      return checkMemoryAttempt(ipKey, failKey);
-    },
-
-    async recordFailure(input) {
-      const { failKey } = normalizeKeys(input);
-      if (redisUrl && !closed) {
-        try {
-          const failures = Number(await sendRedis("INCR", [failKey]));
-          if (failures === 1 || failures === maxConsecutiveFailures) {
-            await sendRedis("EXPIRE", [failKey, lockoutWindowSec]);
-          }
-          const rawTtl = Number(await sendRedis("TTL", [failKey]));
-          const retryAfterSec = rawTtl > 0 ? rawTtl : lockoutWindowSec;
-          return {
-            locked: failures >= maxConsecutiveFailures,
-            failures,
-            retryAfterSec,
-          };
-        } catch {
-          return recordMemoryFailure(failKey);
-        }
-      }
-      return recordMemoryFailure(failKey);
-    },
-
-    async recordSuccess(input) {
-      const { failKey } = normalizeKeys(input);
-      failMap.delete(failKey);
-      if (redisUrl && !closed) {
-        try {
-          await sendRedis("DEL", [failKey]);
-        } catch {
-          return;
-        }
-      }
-    },
-
-    async close() {
-      closed = true;
-      ipMap.clear();
-      failMap.clear();
-      if (redisClient) {
-        redisClient.close();
-        redisClient = null;
-      }
-    },
-  };
 }

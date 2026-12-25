@@ -2,6 +2,17 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { orgsApi } from '@/api'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { currencySelectLabel } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid, RowActions } from '@gateway/console-ui/table'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import { LogOut, Plus, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -12,17 +23,11 @@ import {
 } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { currencySelectLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { DataGrid, RowActions } from '@/components/resource-table'
 import { AllocationsPanel } from './allocations-panel'
 import { BillingProfilePanel } from './billing-profile-panel'
 import { InvitationsPanel } from './invitations-panel'
@@ -75,15 +80,15 @@ function OrganizationContent() {
   const acceptPendingMutation = useMutation({
     mutationFn: (inv: PendingOrgInvitation) =>
       orgsApi.acceptInvitationById(inv.id),
-    onSuccess: ({ data }, inv) => {
+    onSuccess: async ({ data }, inv) => {
       toast.success(`已成功加入组织「${inv.organization_name}」`)
       void queryClient.invalidateQueries({
         queryKey: ['client-pending-invitations'],
       })
-      void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
       if (data.organization_id) {
         workspace.setOrg(data.organization_id)
       }
+      await queryClient.refetchQueries({ queryKey: ['client-orgs'] })
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -147,6 +152,9 @@ function OrganizationContent() {
       void queryClient.invalidateQueries({ queryKey: ['client-org-members'] })
       void queryClient.invalidateQueries({
         queryKey: ['client-org-member-usage'],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['client-org-allocations'],
       })
     },
     onError: (err) => toast.error(describeError(err).message),

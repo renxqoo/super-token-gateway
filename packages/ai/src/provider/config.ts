@@ -4,10 +4,12 @@ import type {
   AuthSchemeConfig,
   BinaryResponseOperation,
   Operation,
+  ParameterPolicy,
   PricingAttributeKey,
   Protocol,
   ProviderHealthScope,
   ProviderRetryKind,
+  RequestPolicy,
   StreamFraming,
   UsageAliasTarget,
   UsageCachePartition,
@@ -15,14 +17,13 @@ import type {
   WireDialect,
 } from "../values/vocabulary.ts";
 
-export type { AuthSchemeConfig, StreamFraming, UsageAliasTarget, WireDialect };
-
-export type ParameterPolicy = {
-  allowed_parameters?: string[] | undefined;
-  blocked_parameters?: string[] | undefined;
-  parameter_ranges?:
-    Record<string, { minimum?: number | undefined; maximum?: number | undefined }> | undefined;
-  parameter_values?: Record<string, string[]> | undefined;
+export type {
+  AuthSchemeConfig,
+  ParameterPolicy,
+  RequestPolicy,
+  StreamFraming,
+  UsageAliasTarget,
+  WireDialect,
 };
 
 export type ReasoningProfile =
@@ -70,13 +71,6 @@ export type ConditionalParameterPolicy = {
   path: string;
   values: string[];
   policy: ParameterPolicy;
-};
-
-type RequestParameterPolicy = Omit<ParameterPolicy, "parameter_values">;
-
-export type RequestPolicy = RequestParameterPolicy & {
-  conversion_mode?: "strict" | "compat" | undefined;
-  upstream?: Partial<Record<Protocol, ParameterPolicy>> | undefined;
 };
 
 export type BodyTransformArrayItem = {

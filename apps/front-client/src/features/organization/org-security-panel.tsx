@@ -1,15 +1,17 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { orgsApi } from '@/api'
-import { KeyRound, Plus, Shield, ShieldAlert } from 'lucide-react'
-import { toast } from 'sonner'
-import { type Organization } from '@/api/orgs'
-import { describeError } from '@/lib/api-error'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
 import {
   Table,
   TableBody,
@@ -17,10 +19,12 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
+} from '@gateway/console-ui/ui/table'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { KeyRound, Plus, Shield, ShieldAlert } from 'lucide-react'
+import { toast } from 'sonner'
+import { type Organization } from '@/api/orgs'
+import { describeError } from '@/lib/api-error'
 
 function normalizeIp(raw: string): string {
   const trimmed = raw.trim().toLowerCase()

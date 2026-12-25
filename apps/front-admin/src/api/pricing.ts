@@ -65,7 +65,6 @@ export type CreatePriceVersionInput = {
   effective_from?: string
   source?: PricingSource
   allow_negative_margin?: boolean
-  confirm_negative_margin?: boolean
 }
 
 export type PriceVersionsQuery = {

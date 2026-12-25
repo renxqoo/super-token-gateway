@@ -54,6 +54,7 @@ type TimeseriesChargeRow = {
   settled_count: string;
   error_count: string;
   unlogged_error_count?: string | undefined;
+  unlogged_429_count?: string | undefined;
   avg_latency_ms: string | null;
   p50_latency_ms: string | null;
   p95_latency_ms: string | null;
@@ -263,27 +264,39 @@ export async function queryChannelHealthTimeseries(
 
   const [chargeRows, failRows] = await Promise.all([
     db<TimeseriesChargeRow[]>`
+      WITH logged_failures AS MATERIALIZED (
+        SELECT DISTINCT
+          l.request_id,
+          (att->>'channel_id') AS channel_id
+        FROM public.inference_request_logs l
+        CROSS JOIN LATERAL jsonb_array_elements(l.attempts) AS att
+        WHERE l.started_at >= ${fromIso}::timestamptz
+          AND l.started_at <= ${toIso}::timestamptz
+          AND (att->>'channel_id') IS NOT NULL
+          AND (
+            coalesce((att->>'status')::int, l.http_status) >= 400
+            OR (
+              coalesce((att->>'status')::int, 0) <= 0
+              AND (
+                att->>'retry_kind' IS NOT NULL
+                OR coalesce(att->>'error_code', l.error_code) IS NOT NULL
+              )
+            )
+          )
+          AND (${filterChannelId}::uuid IS NULL OR (att->>'channel_id') = ${filterChannelId}::text)
+          AND (${filterModel}::text IS NULL OR l.model_public_id = ${filterModel}::text)
+      )
       SELECT
         to_char(date_trunc(${truncUnit}, uc.created_at AT TIME ZONE 'UTC'), ${TS_ISO_FMT}) AS bucket,
         count(*)::text AS request_count,
         count(*) FILTER (WHERE uc.status = 'SETTLED')::text AS settled_count,
         count(*) FILTER (WHERE uc.status = 'ERROR')::text AS error_count,
+        count(*) FILTER (WHERE uc.status = 'ERROR' AND lf.request_id IS NULL)::text AS unlogged_error_count,
         count(*) FILTER (
           WHERE uc.status = 'ERROR'
-            AND NOT EXISTS (
-              SELECT 1
-              FROM public.inference_request_logs l
-              WHERE l.request_id = uc.request_id
-                AND l.started_at >= ${fromIso}::timestamptz
-                AND l.started_at <= ${toIso}::timestamptz
-                AND EXISTS (
-                  SELECT 1
-                  FROM jsonb_array_elements(l.attempts) AS att
-                  WHERE (att->>'channel_id') = uc.channel_id::text
-                    AND coalesce((att->>'status')::int, l.http_status) >= 400
-                )
-            )
-        )::text AS unlogged_error_count,
+            AND lf.request_id IS NULL
+            AND lower(coalesce(uc.error_code, '')) ~ '(rate_limit|429)'
+        )::text AS unlogged_429_count,
         avg(uc.latency_ms)::text AS avg_latency_ms,
         percentile_cont(0.5) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p50_latency_ms,
         percentile_cont(0.95) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p95_latency_ms,
@@ -294,6 +307,10 @@ export async function queryChannelHealthTimeseries(
         coalesce(sum(uc.cache_read_tokens), 0)::text AS cache_read_tokens
       FROM public.usage_charges uc
       LEFT JOIN public.models m ON m.id = uc.model_id
+      LEFT JOIN logged_failures lf
+        ON uc.status = 'ERROR'
+       AND lf.request_id = uc.request_id
+       AND lf.channel_id = uc.channel_id::text
       WHERE uc.channel_id IS NOT NULL
         AND uc.created_at >= ${fromIso}::timestamptz
         AND uc.created_at <= ${toIso}::timestamptz
@@ -307,18 +324,31 @@ export async function queryChannelHealthTimeseries(
         to_char(date_trunc(${truncUnit}, l.started_at AT TIME ZONE 'UTC'), ${TS_ISO_FMT}) AS bucket,
         count(*) FILTER (
           WHERE coalesce((att->>'status')::int, l.http_status) >= 500
+             OR coalesce((att->>'status')::int, l.http_status) < 400
              OR coalesce((att->>'status')::int, l.http_status) IN (401, 403, 408, 429)
+             OR lower(coalesce(att->>'retry_kind', '')) IN ('rate_limit', 'auth_error', 'network', 'upstream_5xx')
+             OR lower(coalesce(att->>'error_code', l.error_code, '')) ~ '(rate_limit|429|auth|timeout|connect|dns|econn|stream|truncat|abort|5xx)'
         )::text AS channel_failures,
         count(*) FILTER (
           WHERE coalesce((att->>'status')::int, l.http_status) = 429
-             OR att->>'retry_kind' = 'rate_limit'
+             OR lower(coalesce(att->>'retry_kind', '')) = 'rate_limit'
+             OR lower(coalesce(att->>'error_code', l.error_code, '')) ~ '(rate_limit|429)'
         )::text AS rate_limited_429
       FROM public.inference_request_logs l
       CROSS JOIN LATERAL jsonb_array_elements(l.attempts) AS att
       WHERE l.started_at >= ${fromIso}::timestamptz
         AND l.started_at <= ${toIso}::timestamptz
-        AND coalesce((att->>'status')::int, l.http_status) >= 400
         AND (att->>'channel_id') IS NOT NULL
+        AND (
+          coalesce((att->>'status')::int, l.http_status) >= 400
+          OR (
+            coalesce((att->>'status')::int, 0) <= 0
+            AND (
+              att->>'retry_kind' IS NOT NULL
+              OR coalesce(att->>'error_code', l.error_code) IS NOT NULL
+            )
+          )
+        )
         AND (${filterChannelId}::uuid IS NULL OR (att->>'channel_id') = ${filterChannelId}::text)
         AND (${filterModel}::text IS NULL OR l.model_public_id = ${filterModel}::text)
       GROUP BY 1
@@ -339,8 +369,9 @@ export async function queryChannelHealthTimeseries(
     const settled = Number(cr?.settled_count ?? "0");
     const chargeErrs = Number(cr?.error_count ?? "0");
     const unloggedChargeErrs = Number(cr?.unlogged_error_count ?? cr?.error_count ?? "0");
+    const unlogged429 = Number(cr?.unlogged_429_count ?? "0");
     const logFails = Number(fr?.channel_failures ?? "0");
-    const rate429 = Number(fr?.rate_limited_429 ?? "0");
+    const rate429 = Number(fr?.rate_limited_429 ?? "0") + unlogged429;
     const totalFailures = unloggedChargeErrs + logFails;
     const attemptsTotal = settled + totalFailures;
     return {

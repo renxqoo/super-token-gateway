@@ -8,7 +8,7 @@ import {
 import { readBounded, type FastUpstreamResult } from "@gateway/contracts";
 import { stripRoutingExtensions, type DispatchCandidate } from "../routing.ts";
 import { createKeySigner } from "./ai.ts";
-import type { GatewayDeps } from "./types.ts";
+import { sanitizeUpstreamContentType, type GatewayDeps } from "./types.ts";
 
 const utf8Decoder = new TextDecoder("utf-8");
 
@@ -137,7 +137,14 @@ export async function dispatchCountTokens(input: {
           {
             status,
             headers: {
-              "content-type": contentType || "application/json",
+              "content-type":
+                bytes.byteLength > 0
+                  ? sanitizeUpstreamContentType(
+                      contentType,
+                      "application/json",
+                      "application/octet-stream",
+                    )
+                  : "application/json",
               "x-request-id": requestId,
               "x-gateway-channel": candidate.route.channel.name,
             },

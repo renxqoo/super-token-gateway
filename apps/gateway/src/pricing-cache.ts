@@ -29,14 +29,7 @@ export type PlanResolutionCache = {
   readonly routeRank: Map<string, bigint | null>;
 };
 
-export type SnapshotUsageFlags = {
-  readonly hasSplitCacheWrites: boolean;
-  readonly hasAggregateCacheWrite: boolean;
-  readonly hasReasoningRate: boolean;
-};
-
 const planResolutionCaches = new WeakMap<CompiledRatingPlan, PlanResolutionCache>();
-const snapshotUsageFlagsCache = new WeakMap<CompiledSnapshot, SnapshotUsageFlags>();
 
 function cardUsesCharacters(card: RateCard): boolean {
   if (card.basis === "INPUT_CHARACTERS" || card.formula !== undefined) return true;
@@ -221,23 +214,6 @@ export function serializeDecimalsCacheKey(decimals: CurrencyDecimalsMap | undefi
 export function putBounded<V>(map: Map<string, V>, key: string, value: V): void {
   if (map.size >= MAX_PLAN_CACHE_ENTRIES) map.clear();
   map.set(key, value);
-}
-
-export function getSnapshotUsageFlags(compiled: CompiledSnapshot): SnapshotUsageFlags {
-  let flags = snapshotUsageFlagsCache.get(compiled);
-  if (flags) return flags;
-  const { card } = compiled;
-  flags = {
-    hasSplitCacheWrites:
-      card.activeDimensions.includes("cache_write_5m_tokens") ||
-      card.activeDimensions.includes("cache_write_1h_tokens"),
-    hasAggregateCacheWrite: card.activeDimensions.includes("cache_write_tokens"),
-    hasReasoningRate:
-      card.reasoningRate !== null ||
-      (card.cliff?.tiers.some((tier) => tier.reasoningRate !== null) ?? false),
-  };
-  snapshotUsageFlagsCache.set(compiled, flags);
-  return flags;
 }
 
 type FastLinearPlan = {

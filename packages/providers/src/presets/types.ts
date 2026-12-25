@@ -32,6 +32,8 @@ export const OPENAI_CHAT_ENDPOINTS: DeclarativeProviderConfig["endpoints"] = {
   speech: { path: "/v1/audio/speech" },
   transcription: { path: "/v1/audio/transcriptions" },
   translation: { path: "/v1/audio/translations" },
+  files: { path: "/v1/files" },
+  batches: { path: "/v1/batches" },
   default: { path: "/v1/chat/completions" },
 };
 

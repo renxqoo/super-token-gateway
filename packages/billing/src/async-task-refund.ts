@@ -9,6 +9,7 @@ import type { SQL } from "bun";
 import { readOrgBalanceInTx } from "./hydration.ts";
 import {
   BillingError,
+  type HydratedKeySpend,
   type HydratedMemberAllocation,
   type HydratedOrgBalance,
   type QuotaGuard,
@@ -170,6 +171,7 @@ export async function reconcileAsyncTaskRefund(
   type TxOut = {
     readonly result: ReconcileAsyncTaskRefundResult;
     readonly orgSnap: HydratedOrgBalance | null;
+    readonly keySnap: HydratedKeySpend | null;
     readonly memberSnap: HydratedMemberAllocation | null;
   };
 
@@ -187,6 +189,7 @@ export async function reconcileAsyncTaskRefund(
           transactionId: finalTask.refund_tx_id,
         },
         orgSnap: null,
+        keySnap: null,
         memberSnap: null,
       });
       if (task.refund_eligibility !== "PENDING") {
@@ -195,14 +198,14 @@ export async function reconcileAsyncTaskRefund(
       if (task.status === "SUCCEEDED") {
         return done(await updatePendingDecisionInTx(tx, task, "NOT_APPLICABLE"));
       }
-      if (task.status === "CANCELLED" || task.user_cancelled) {
+      if (task.user_cancelled) {
         return done(
           await updatePendingDecisionInTx(tx, task, "DENIED_USER_CANCELLED", {
             failureCategory: "USER_CANCELLED",
           }),
         );
       }
-      if (task.status !== "FAILED") {
+      if (task.status !== "FAILED" && task.status !== "CANCELLED") {
         return done(task);
       }
       if (task.upstream_billed || task.failure_category === "UPSTREAM_BILLED") {
@@ -213,18 +216,31 @@ export async function reconcileAsyncTaskRefund(
           }),
         );
       }
-      if (task.failure_category === "USER_CANCELLED") {
-        return done(await updatePendingDecisionInTx(tx, task, "DENIED_USER_CANCELLED"));
-      }
-      if (task.failure_category === "CONTENT_POLICY" || task.failure_category === "INVALID_INPUT") {
-        return done(await updatePendingDecisionInTx(tx, task, "DENIED_POLICY_OR_CLIENT"));
-      }
-      if (task.failure_category !== "UPSTREAM_SYSTEM" && task.failure_category !== "TIMEOUT") {
-        return done(
-          await updatePendingDecisionInTx(tx, task, "MANUAL_REVIEW", {
-            failureCategory: "UNKNOWN",
-          }),
-        );
+      if (task.status === "CANCELLED") {
+        if (task.failure_category !== "UPSTREAM_SYSTEM") {
+          return done(
+            await updatePendingDecisionInTx(tx, task, "MANUAL_REVIEW", {
+              failureCategory:
+                task.failure_category && task.failure_category !== "USER_CANCELLED"
+                  ? task.failure_category
+                  : "UNKNOWN",
+            }),
+          );
+        }
+      } else {
+        if (
+          task.failure_category === "CONTENT_POLICY" ||
+          task.failure_category === "INVALID_INPUT"
+        ) {
+          return done(await updatePendingDecisionInTx(tx, task, "DENIED_POLICY_OR_CLIENT"));
+        }
+        if (task.failure_category !== "UPSTREAM_SYSTEM" && task.failure_category !== "TIMEOUT") {
+          return done(
+            await updatePendingDecisionInTx(tx, task, "MANUAL_REVIEW", {
+              failureCategory: "UNKNOWN",
+            }),
+          );
+        }
       }
       if (!task.charge_id) {
         return done(await updatePendingDecisionInTx(tx, task, "NOT_APPLICABLE"));
@@ -276,6 +292,7 @@ export async function reconcileAsyncTaskRefund(
           transactionId: refundRes.transactionId,
         },
         orgSnap,
+        keySnap: refundRes.keySpendSnapshot,
         memberSnap: refundRes.memberAllocationSnapshot,
       };
     },
@@ -284,6 +301,7 @@ export async function reconcileAsyncTaskRefund(
   if (!txOut) return null;
   if (quotaGuard) {
     if (txOut.orgSnap) await quotaGuard.syncBalance(txOut.orgSnap);
+    if (txOut.keySnap) await quotaGuard.hydrateKey(txOut.keySnap).catch(() => undefined);
     if (txOut.memberSnap) await quotaGuard.syncMemberAllocation(txOut.memberSnap);
   }
   return txOut.result;
@@ -338,10 +356,11 @@ export async function resolveManualReviewAsyncTask(
         );
       }
       await tx`
-        INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip)
+        INSERT INTO public.admin_audit_logs (id, actor_user_id, organization_id, action, target_type, target_id, payload, ip)
         VALUES (
           ${fastUuidV7()}::uuid,
           ${input.actorUserId ?? null}::uuid,
+          ${w.organizationId}::uuid,
           'async_task.resolve.deny',
           'async_task',
           ${taskUuid},
@@ -360,6 +379,7 @@ export async function resolveManualReviewAsyncTask(
           transactionId: null,
         },
         orgSnap: null as HydratedOrgBalance | null,
+        keySnap: null as HydratedKeySpend | null,
         memberSnap: null as HydratedMemberAllocation | null,
       };
     }
@@ -391,10 +411,11 @@ export async function resolveManualReviewAsyncTask(
       throw new BillingError("ASYNC_TASK_ALREADY_RESOLVED", "Async task was already resolved", 409);
     }
     await tx`
-      INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip)
+      INSERT INTO public.admin_audit_logs (id, actor_user_id, organization_id, action, target_type, target_id, payload, ip)
       VALUES (
         ${fastUuidV7()}::uuid,
         ${input.actorUserId ?? null}::uuid,
+        ${w.organizationId}::uuid,
         'async_task.resolve.refund',
         'async_task',
         ${taskUuid},
@@ -419,12 +440,14 @@ export async function resolveManualReviewAsyncTask(
         transactionId: refundRes.transactionId,
       },
       orgSnap,
+      keySnap: refundRes.keySpendSnapshot,
       memberSnap: refundRes.memberAllocationSnapshot,
     };
   });
 
   if (quotaGuard) {
     if (txOut.orgSnap) await quotaGuard.syncBalance(txOut.orgSnap);
+    if (txOut.keySnap) await quotaGuard.hydrateKey(txOut.keySnap).catch(() => undefined);
     if (txOut.memberSnap) await quotaGuard.syncMemberAllocation(txOut.memberSnap);
   }
   return txOut.result;

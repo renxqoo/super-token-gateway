@@ -1,14 +1,21 @@
+import { Amount } from '@gateway/console-ui/display/amount'
+import {
+  formatCurrencyAtoms,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
 import { AlertTriangle } from 'lucide-react'
 import {
   type AdminOrgBudgetSummary,
   type AdminMemberAllocation,
   type AdminOrg,
 } from '@/api/ops'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Amount } from '@/components/display/amount'
 import {
   computeAllocationUsage,
   formatBudgetAvailableBreakdown,

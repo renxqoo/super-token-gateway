@@ -2,6 +2,25 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { alertsApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { ConfirmAction } from '@gateway/console-ui/form'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { currencyBadgeLabel } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid, RowActions } from '@gateway/console-ui/table'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,20 +32,10 @@ import {
 import { toast } from 'sonner'
 import { type AlertRule } from '@/api/alerts'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { currencyBadgeLabel } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Amount } from '@/components/display/amount'
 import { StatusBadge } from '@/components/display/status-badge'
-import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { DataGrid, RowActions } from '@/components/resource-table'
 import { AlertDeliveriesPanel } from './alert-deliveries-panel'
 import { AlertRuleDialog } from './alert-rule-dialog'
 

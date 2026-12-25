@@ -1,6 +1,12 @@
+import { assertSafeRelativePath, sanitizeProviderHeaders } from "@gateway/ai";
 import { readBounded, UpstreamPreDispatchError } from "@gateway/contracts";
 import { safeFetch } from "@gateway/runtime";
-import { applyProbeAuth, joinProviderUrl, type ChannelProbeInput } from "./channel-probe.ts";
+import {
+  applyProbeAuth,
+  joinProviderUrl,
+  redactProbeErrorMessage,
+  type ChannelProbeInput,
+} from "./channel-probe.ts";
 import { resolveChannelProvider } from "./resolve.ts";
 
 const DEFAULT_BALANCE_TIMEOUT_MS = 10_000;
@@ -38,7 +44,7 @@ const BUILTIN_BALANCE_ADAPTERS: Readonly<Record<string, BalanceProbeDescriptor>>
   deepseek: {
     path: "/user/balance",
     format: "deepseek",
-    originRelative: false,
+    originRelative: true,
     defaultCurrency: "CNY",
   },
   openrouter: {
@@ -66,11 +72,30 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function asAmountString(value: unknown): string | null {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
 }
@@ -89,8 +114,24 @@ function resolveBalanceDescriptor(
 ): BalanceProbeDescriptor | null {
   const custom = asRecord(routingPolicy?.balance_probe);
   if (custom) {
-    const rawPath = typeof custom.path === "string" ? custom.path.trim() : "";
-    const path = rawPath.startsWith("/") ? rawPath : "/api/user/self";
+    let path = "/api/user/self";
+    if (custom.path !== undefined && custom.path !== null) {
+      if (typeof custom.path !== "string" || hasAsciiControlChar(custom.path)) {
+        throw new UpstreamPreDispatchError("unsafe_upstream", "Unsafe balance probe path");
+      }
+      const trimmedPath = custom.path.trim();
+      if (trimmedPath.length > 0) {
+        try {
+          path = assertSafeRelativePath(trimmedPath);
+        } catch (error) {
+          throw new UpstreamPreDispatchError(
+            "unsafe_upstream",
+            error instanceof Error ? error.message : "Unsafe balance probe path",
+            error,
+          );
+        }
+      }
+    }
     const rawFormat = typeof custom.format === "string" ? custom.format.trim().toLowerCase() : "";
     const format: BalanceAdapterFormat =
       rawFormat === "deepseek" ||
@@ -101,10 +142,17 @@ function resolveBalanceDescriptor(
         ? rawFormat
         : "oneapi";
     const defaultCurrency = normalizeCurrency(custom.currency, "USD");
-    const extraHeaders: Record<string, string> = {};
-    if (typeof custom.user_id === "string" && custom.user_id.trim()) {
-      extraHeaders["New-Api-User"] = custom.user_id.trim();
+    const rawExtraHeaders: Record<string, string> = {};
+    if (custom.user_id !== undefined && custom.user_id !== null) {
+      if (typeof custom.user_id !== "string" || hasAsciiControlChar(custom.user_id)) {
+        throw new UpstreamPreDispatchError("unsafe_upstream", "Unsafe balance probe user_id");
+      }
+      const trimmedUserId = custom.user_id.trim();
+      if (trimmedUserId.length > 0) {
+        rawExtraHeaders["New-Api-User"] = trimmedUserId;
+      }
     }
+    const extraHeaders = sanitizeProviderHeaders(rawExtraHeaders);
     return {
       path,
       format,
@@ -147,9 +195,12 @@ function parseBalancePayload(
 
   if (format === "openrouter") {
     const data = asRecord(root.data) ?? root;
-    const totalCredits = Number(data.total_credits);
-    const totalUsage = Number(data.total_usage ?? 0);
-    if (!Number.isFinite(totalCredits) || !Number.isFinite(totalUsage)) return null;
+    const totalCredits = asFiniteNumber(data.total_credits);
+    const totalUsage =
+      data.total_usage === undefined || data.total_usage === null
+        ? 0
+        : asFiniteNumber(data.total_usage);
+    if (totalCredits === null || totalUsage === null) return null;
     const remaining = Math.max(0, totalCredits - totalUsage);
     return [
       {
@@ -197,10 +248,13 @@ function parseBalancePayload(
   if (directBalance !== null) {
     return [{ currency: normalizeCurrency(data.currency, defaultCurrency), total: directBalance }];
   }
-  const quota = Number(data.quota);
-  if (Number.isFinite(quota)) {
-    const divisor = Number(data.quota_per_unit ?? 500_000);
-    const safeDivisor = Number.isFinite(divisor) && divisor > 0 ? divisor : 500_000;
+  const quota = asFiniteNumber(data.quota);
+  if (quota !== null) {
+    const divisor =
+      data.quota_per_unit === undefined || data.quota_per_unit === null
+        ? 500_000
+        : asFiniteNumber(data.quota_per_unit);
+    const safeDivisor = divisor !== null && divisor > 0 ? divisor : 500_000;
     const usd = quota / safeDivisor;
     return [
       {
@@ -244,10 +298,13 @@ export async function fetchProviderBalance(
   const url = joinProviderUrl(resolved.baseUrl, descriptor.path, descriptor.originRelative);
   const headers: Record<string, string> = {
     accept: "application/json",
-    ...resolved.provider.config.extra_headers,
-    ...descriptor.extraHeaders,
+    ...sanitizeProviderHeaders({
+      ...resolved.provider.config.extra_headers,
+      ...descriptor.extraHeaders,
+    }),
   };
-  if (!applyProbeAuth(url, headers, resolved.provider.config.auth, input.secret)) {
+  const auth = resolved.provider.config.auth;
+  if (!applyProbeAuth(url, headers, auth, input.secret)) {
     return {
       status: "unsupported",
       balances: [],
@@ -275,26 +332,28 @@ export async function fetchProviderBalance(
       input.privateUpstreamCidrs ?? [],
       send ? (u, init) => send(u, init) : fetch,
     );
-    const bytes = await readBounded(response.body, MAX_BALANCE_BODY_BYTES, controller.signal).catch(
-      () => new Uint8Array(0),
-    );
-    const text = bytes.byteLength > 0 ? utf8Decoder.decode(bytes) : "";
-    let parsed: unknown;
-    try {
-      parsed = text.trim() ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
-
     if (response.status < 200 || response.status >= 300) {
+      void response.body?.cancel().catch(() => undefined);
       return {
         status: "error",
         balances: [],
         currency: null,
         balance: null,
         checked_at: checkedAt,
-        error_message: `Upstream balance probe returned HTTP ${response.status}`,
+        error_message: redactProbeErrorMessage(
+          `Upstream balance probe returned HTTP ${response.status}`,
+          auth,
+          input.secret,
+        ),
       };
+    }
+    const bytes = await readBounded(response.body, MAX_BALANCE_BODY_BYTES, controller.signal);
+    const text = bytes.byteLength > 0 ? utf8Decoder.decode(bytes) : "";
+    let parsed: unknown;
+    try {
+      parsed = text.trim() ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
     }
 
     const balances = parseBalancePayload(descriptor.format, parsed, descriptor.defaultCurrency);
@@ -322,13 +381,14 @@ export async function fetchProviderBalance(
     if (error instanceof UpstreamPreDispatchError && error.code === "unsafe_upstream") {
       throw error;
     }
+    const rawMessage = error instanceof Error ? error.message : String(error);
     return {
       status: "error",
       balances: [],
       currency: null,
       balance: null,
       checked_at: checkedAt,
-      error_message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+      error_message: redactProbeErrorMessage(rawMessage, auth, input.secret).slice(0, 500),
     };
   } finally {
     clearTimeout(timer);

@@ -1,9 +1,13 @@
 import { Link } from '@tanstack/react-router'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
 import { KeyRound, Play, Square } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
-import { SectionCard } from '@/components/page/section-card'
 
 export function PlaygroundMissingKeyAlert({
   scopeLabel,

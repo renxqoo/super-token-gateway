@@ -1,9 +1,9 @@
 import { Link } from '@tanstack/react-router'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
 import { ArrowUpRight } from 'lucide-react'
 import { type EffectiveFxRateInfo, type EffectiveFxSummary } from '@/api/ops'
-import { formatDateTime } from '@/lib/datetime'
 import { formatRationalDisplay } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
 
 function formatFxSourceMeta(source: EffectiveFxRateInfo['source']): {
   label: string

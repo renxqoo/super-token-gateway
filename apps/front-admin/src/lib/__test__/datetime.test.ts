@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest'
 import {
   formatDateTime,
   isoToLocalInput,
   localInputToIso,
   nowLocalInput,
-} from '../datetime'
+} from '@gateway/console-ui/lib/datetime'
+import { describe, expect, it } from 'vitest'
 
 const iso = new Date(2026, 11, 1, 22, 19, 28, 516).toISOString()
 

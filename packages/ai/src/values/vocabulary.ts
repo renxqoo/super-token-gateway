@@ -48,6 +48,10 @@ export const pricingAttributeKeys = [
   "has_audio",
   "response_format",
   "voice",
+  "reasoning_effort",
+  "thinking_mode",
+  "speed",
+  "inference_geo",
 ] as const;
 export type PricingAttributeKey = (typeof pricingAttributeKeys)[number];
 export type UsageCachePartition = {
@@ -246,3 +250,18 @@ export function modalitiesForOperations(modelOperations: readonly Operation[]): 
   }
   return { input, output };
 }
+
+export type ParameterPolicy = {
+  allowed_parameters?: string[] | undefined;
+  blocked_parameters?: string[] | undefined;
+  parameter_ranges?:
+    Record<string, { minimum?: number | undefined; maximum?: number | undefined }> | undefined;
+  parameter_values?: Record<string, string[]> | undefined;
+};
+
+type RequestParameterPolicy = Omit<ParameterPolicy, "parameter_values">;
+
+export type RequestPolicy = RequestParameterPolicy & {
+  conversion_mode?: "strict" | "compat" | undefined;
+  upstream?: Partial<Record<Protocol, ParameterPolicy>> | undefined;
+};

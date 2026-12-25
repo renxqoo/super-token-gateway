@@ -2,19 +2,26 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { Link, useRouter } from '@tanstack/react-router'
 import { authApi } from '@/api'
-import { Logo } from '@/assets/logo'
-import { emailSchema, newPasswordSchema } from '@/lib/validation'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Logo } from '@gateway/console-ui/chrome/logo'
+import { ThemeSwitch } from '@gateway/console-ui/chrome/theme-switch'
+import { ApiForm, PasswordField, TextField } from '@gateway/console-ui/form'
+import {
+  emailSchema,
+  newPasswordSchema,
+} from '@gateway/console-ui/lib/validation'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from '@/components/ui/card'
-import { ApiForm, PasswordField, TextField } from '@/components/form'
-import { ThemeSwitch } from '@/components/theme-switch'
+} from '@gateway/console-ui/ui/card'
 
 const requestResetSchema = z.object({
   email: emailSchema,

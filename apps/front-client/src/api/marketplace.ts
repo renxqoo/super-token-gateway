@@ -25,6 +25,7 @@ export type MarketplaceDisplayRates = {
   currency: string
   source_currency: string
   fx_applied: boolean
+  fx_atom_rate?: Rational
   operation: string
   basis: PricingBasis
   pricing_mode?: 'STANDARD' | 'FORMULA'
@@ -83,6 +84,7 @@ export type MarketplaceModelPricing = {
   display_currency: string
   customer_rates: MarketplaceDisplayRates | null
   rate_cards: PublicRateCardView[]
+  fx_atom_rates?: Record<string, Rational>
   time_window_modifiers: PublicTimeWindowModifierView[]
 }
 

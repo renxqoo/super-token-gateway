@@ -1,12 +1,8 @@
-import { Check } from 'lucide-react'
-import {
-  PROVIDER_CATEGORY_LABELS,
-  type ProviderPresetSummary,
-} from '@/lib/provider-presets'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { PasswordInput } from '@gateway/console-ui/form/password-input'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
@@ -15,9 +11,13 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { Check } from 'lucide-react'
+import {
+  PROVIDER_CATEGORY_LABELS,
+  type ProviderPresetSummary,
+} from '@/lib/provider-presets'
 import { ProviderBadge } from '@/components/display/provider-badge'
-import { PasswordInput } from '@/components/password-input'
 
 type QuickstartProviderStepProps = {
   groupedPresets: readonly (readonly [

@@ -1,5 +1,11 @@
 import { type Dimension, type Operation } from '@gateway/ai/values'
 import {
+  buildDecimalsMap,
+  currencyDecimalsFor,
+  formatRateWithCurrency,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import {
   formatDecimalRational,
   formatRational,
   parseRateInput,
@@ -10,12 +16,6 @@ import {
   type TimeWindow,
 } from '@gateway/kernel'
 import { type PricingOperation, type PriceVersionView } from '@/api/pricing'
-import {
-  buildDecimalsMap,
-  currencyDecimalsFor,
-  formatRateWithCurrency,
-  type CurrencyRegistry,
-} from './money'
 
 export type OperationOption = {
   readonly value: PricingOperation

@@ -37,6 +37,28 @@ export {
   type UsageChargesCurrencyAggregate,
 } from "./partitions.ts";
 
+export {
+  computePriceVersionDigest,
+  computePricingTablesDigest,
+  loadCompiledPricingPlan,
+  loadCurrencyDecimalsMap,
+  queryNextPricingTransitionDelayMs,
+  queryPricingMetadata,
+  queryPricingRules,
+  queryPricingTables,
+  type CurrencyRow,
+  type FxRateRow,
+  type LoadCompiledPricingPlanOptions,
+  type LoadedCompiledPricingPlan,
+  type LoadedPricingMetadata,
+  type LoadedPricingRules,
+  type LoadedPricingTables,
+  type OrgPricingOverrideRow,
+  type PriceVersionDigestInput,
+  type PriceVersionRow,
+  type PricingModifierRow,
+} from "./pricing-store.ts";
+
 export { NIL_UUID, fastUuidV7 } from "./uuidv7.ts";
 
 export {

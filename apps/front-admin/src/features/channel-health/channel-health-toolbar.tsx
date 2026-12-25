@@ -1,3 +1,12 @@
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Input } from '@gateway/console-ui/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
 import { Search } from 'lucide-react'
 import {
   type ChannelHealthOverall,
@@ -5,15 +14,6 @@ import {
   type ChannelHealthSummaryItem,
   type ChannelHealthWindow,
 } from '@/api/channel-health'
-import { cn } from '@/lib/utils'
-import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import {
   formatPercent,
   formatSubsidyLossByCurrency,

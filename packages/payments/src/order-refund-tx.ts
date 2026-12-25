@@ -228,6 +228,7 @@ export async function applySubscriptionRefundInTx(
   tx: SQL,
   params: {
     order: OrderRow;
+    fiatCents: number;
     kind: PaymentRefundKind;
     transactionKey: string;
     refundReference: readonly [string, string];
@@ -238,6 +239,13 @@ export async function applySubscriptionRefundInTx(
   subscriptionRevertState?: SubscriptionRevertState | undefined;
 }> {
   const { order, refereeWallet } = params;
+  if (params.kind === "REFUND" && params.fiatCents !== order.fiat_amount_cents) {
+    failPayment(
+      "PARTIAL_SUBSCRIPTION_REFUND_UNSUPPORTED",
+      "Subscription refunds must be for the full order amount",
+      400,
+    );
+  }
   const [subscription]: LockedSubscriptionRow[] = order.plan_id
     ? await tx`SELECT id, status, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${order.organization_id}::uuid AND plan_id = ${order.plan_id}::uuid AND status IN ('ACTIVE', 'PAST_DUE') ORDER BY (status = 'ACTIVE') DESC, updated_at DESC LIMIT 1 FOR UPDATE`
     : [];
@@ -303,7 +311,33 @@ export async function compensateFailedRefund(
       return { value: undefined, touchedOrgIds: [] as string[] };
     }
     await tx`UPDATE public.payment_refunds SET status = 'FAILED' WHERE id = ${compensation.refundId}::uuid`;
-    await tx`UPDATE public.payment_orders SET refunded_fiat_cents = ${compensation.order.refunded_fiat_cents}, refunded_credit_atoms = ${compensation.order.refunded_credit_atoms}::bigint, status = ${compensation.order.status} WHERE id = ${compensation.order.id}::uuid`;
+    const [currentOrder]: {
+      status: PaymentOrderStatus;
+      refunded_fiat_cents: number;
+      refunded_credit_atoms: string;
+    }[] =
+      await tx`SELECT status, refunded_fiat_cents, refunded_credit_atoms::text FROM public.payment_orders WHERE id = ${compensation.order.id}::uuid FOR UPDATE`;
+    if (currentOrder) {
+      const nextRefundedFiat = Math.max(
+        0,
+        currentOrder.refunded_fiat_cents - compensation.fiatCents,
+      );
+      const currentRefundedCredit = toBigInt(
+        currentOrder.refunded_credit_atoms,
+        "refunded_credit_atoms",
+      );
+      const nextRefundedCredit =
+        currentRefundedCredit > compensation.creditAtoms
+          ? currentRefundedCredit - compensation.creditAtoms
+          : 0n;
+      const nextStatus: PaymentOrderStatus =
+        currentOrder.status === "CHARGEBACK"
+          ? "CHARGEBACK"
+          : nextRefundedFiat === 0
+            ? "PAID"
+            : "PARTIALLY_REFUNDED";
+      await tx`UPDATE public.payment_orders SET refunded_fiat_cents = ${nextRefundedFiat}, refunded_credit_atoms = ${`${nextRefundedCredit}`}::bigint, status = ${nextStatus} WHERE id = ${compensation.order.id}::uuid`;
+    }
 
     const refereeWallet = locked.get(compensation.order.organization_id)!;
     const transactionKey = `payment_refund:${compensation.order.provider}:${compensation.idempotencyKey}`;

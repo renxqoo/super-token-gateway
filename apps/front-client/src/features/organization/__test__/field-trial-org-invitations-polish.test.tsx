@@ -1,10 +1,13 @@
 import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
+import {
+  DEFAULT_CURRENCIES,
+  resetCurrencyRegistry,
+} from '@gateway/console-ui/lib/currency-registry'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
-import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -21,19 +24,9 @@ const member2Id = '10000000-0000-4000-8000-000000000332'
 function seedCurrencies() {
   clientServer.on('GET /currencies', () => ({
     body: {
-      items: [
-        {
-          code: 'USD',
-          name: 'US Dollar',
-          symbol: '$',
-          decimals: 9,
-          minor_digits: 2,
-          kind: 'FIAT',
-          settlement_enabled: true,
-          fiat_payment_enabled: true,
-          created_at: '2026-12-01T00:00:00.000Z',
-        },
-      ],
+      items: DEFAULT_CURRENCIES.filter((item) => item.code === 'USD').map(
+        (item) => ({ ...item, created_at: '2026-12-01T00:00:00.000Z' })
+      ),
     },
   }))
 }
@@ -64,7 +57,7 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
-  useCurrencyStore.getState().reset()
+  resetCurrencyRegistry()
   document.documentElement.classList.remove('dark', 'light')
   delete document.documentElement.dataset.theme
   delete document.documentElement.dataset.brand

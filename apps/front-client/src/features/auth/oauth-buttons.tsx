@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { authApi } from '@/api'
-import { Button } from '@/components/ui/button'
-import { Separator } from '@/components/ui/separator'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Separator } from '@gateway/console-ui/ui/separator'
 
 function GitHubIcon() {
   return (

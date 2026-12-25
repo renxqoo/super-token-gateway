@@ -91,11 +91,31 @@ export function maxR(a: ExactRational, b: ExactRational): ExactRational {
   return compareRational(a, b) >= 0 ? a : b;
 }
 
+function finiteNonNegNumberToRational(value: number): ExactRational {
+  if (value === 0) return ZERO_RATIONAL;
+  const raw = String(value);
+  const match = /^([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(raw);
+  if (!match) {
+    throw new DomainError("invalid_formula_metric", `Invalid numeric attribute: ${raw}`);
+  }
+  const intDigits = match[1]!;
+  const fracDigits = match[2] ?? "";
+  const exp = match[3] ? Number.parseInt(match[3], 10) : 0;
+  const combined = `${intDigits}${fracDigits}`.replace(/^0+/, "");
+  if (combined.length === 0) return ZERO_RATIONAL;
+  const digits = BigInt(combined);
+  const exp10 = exp - fracDigits.length;
+  if (exp10 >= 0) {
+    return { numerator: digits * 10n ** BigInt(exp10), denominator: 1n };
+  }
+  return reduceRational(digits, 10n ** BigInt(-exp10));
+}
+
 export function parseQtyString(raw: string | undefined): ExactRational {
-  if (!raw || raw === "0") return ZERO_RATIONAL;
+  if (raw === undefined || raw === "" || raw === "0") return ZERO_RATIONAL;
   if (/^[0-9]+$/.test(raw)) return { numerator: BigInt(raw), denominator: 1n };
   if (isDecimalString(raw)) return parseDecimalToRational(raw);
-  return ZERO_RATIONAL;
+  throw new DomainError("invalid_formula_metric", `Invalid numeric formula metric: ${raw}`);
 }
 
 export function readAttrValue(
@@ -110,8 +130,14 @@ export function readAttrValue(
     return false;
   }
   if (expectedType === "number") {
-    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
-      return parseQtyString(String(raw));
+    if (typeof raw === "number") {
+      if (Number.isFinite(raw) && raw >= 0) {
+        return finiteNonNegNumberToRational(raw);
+      }
+      throw new DomainError(
+        "invalid_formula_metric",
+        `Invalid numeric attribute ${key}: ${String(raw)}`,
+      );
     }
     if (typeof raw === "string") return parseQtyString(raw);
     return ZERO_RATIONAL;

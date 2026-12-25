@@ -1,20 +1,21 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { marketplaceApi } from '@/api'
-import { generateSdkTabs, type SdkTab } from '@/lib/sdk-snippets'
-import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { resolveGatewayPublicOrigin } from '@gateway/console-ui/lib/gateway-origin'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { DetailList } from '@/components/display/detail-list'
+} from '@gateway/console-ui/ui/select'
+import { generateSdkTabs, type SdkTab } from '@/lib/sdk-snippets'
+import { useWorkspace } from '@/hooks/use-workspace'
 import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
-import { SectionCard } from '@/components/page/section-card'
 
 function buildMetadataAndAsyncTabs(baseUrl: string, modelId: string): SdkTab[] {
   const base = baseUrl.replace(/\/+$/, '')
@@ -64,8 +65,9 @@ curl -sS -X POST "${base}/v1/videos/$TASK_ID/cancel" \\
 
 export function DocsPage() {
   const workspace = useWorkspace()
-  const baseUrl =
-    import.meta.env.VITE_GATEWAY_PUBLIC_URL ?? 'http://127.0.0.1:8080'
+  const baseUrl = resolveGatewayPublicOrigin(
+    import.meta.env.VITE_GATEWAY_PUBLIC_URL
+  )
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
 
   const modelsQuery = useQuery({

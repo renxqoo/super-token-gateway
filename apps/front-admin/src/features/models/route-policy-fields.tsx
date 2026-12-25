@@ -1,13 +1,13 @@
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
+} from '@gateway/console-ui/ui/select'
+import { Switch } from '@gateway/console-ui/ui/switch'
 import { type RoutePolicyFormState } from './route-policy-helpers'
 
 export function RoutePolicyFields({

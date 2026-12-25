@@ -1,6 +1,29 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { FilterToolbar } from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
 import {
   type ModifierKind,
   type ModifierLayer,
@@ -18,30 +41,7 @@ import {
   formatRationalDisplay,
   formatTimeWindowsSummary,
 } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/display/status-badge'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { FilterToolbar } from '@/components/page/filter-toolbar'
-import { QueryContent } from '@/components/page/query-content'
 import { PricingModifierDialog } from './pricing-modifier-dialog'
 
 function formatMatchSummary(match: PricingModifierMatch): string[] {
@@ -151,8 +151,9 @@ export function PricingModifiersPanel() {
     queryFn: () => catalogApi.listModels(),
   })
   const orgsQuery = useQuery({
-    queryKey: ['admin-orgs'],
+    queryKey: ['admin-orgs-selector', ''],
     queryFn: () => opsApi.listOrgs({ limit: 100 }),
+    staleTime: 30_000,
   })
   const channelsQuery = useQuery({
     queryKey: ['admin-channels'],

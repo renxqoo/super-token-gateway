@@ -131,6 +131,7 @@ export async function queryOrgMemberUsage(
   }
 
   const includeBudgetSummary = input.includeBudgetSummary ?? true;
+  const filterUserId = input.filterUserId ?? null;
   const [budgetSummary, currencyRow, rows] = await Promise.all([
     includeBudgetSummary
       ? queryOrgBudgetSummary(db, input.organizationId)
@@ -176,6 +177,7 @@ export async function queryOrgMemberUsage(
         FROM public.usage_charges
         WHERE organization_id = ${input.organizationId}::uuid
           AND member_user_id IS NOT NULL
+          AND (${filterUserId}::uuid IS NULL OR member_user_id = ${filterUserId}::uuid)
           AND created_at >= ${input.fromIso}::timestamptz
           AND created_at <= ${input.toIso}::timestamptz
         GROUP BY member_user_id
@@ -194,6 +196,7 @@ export async function queryOrgMemberUsage(
           AND l.started_at >= ${input.fromIso}::timestamptz
           AND l.started_at <= ${input.toIso}::timestamptz
           AND k.member_user_id IS NOT NULL
+          AND (${filterUserId}::uuid IS NULL OR k.member_user_id = ${filterUserId}::uuid)
         GROUP BY k.member_user_id
       ),
       key_agg AS (
@@ -201,6 +204,7 @@ export async function queryOrgMemberUsage(
         FROM public.api_keys
         WHERE organization_id = ${input.organizationId}::uuid
           AND member_user_id IS NOT NULL
+          AND (${filterUserId}::uuid IS NULL OR member_user_id = ${filterUserId}::uuid)
         GROUP BY member_user_id
       )
       SELECT
@@ -233,7 +237,7 @@ export async function queryOrgMemberUsage(
         AND a.revoked_at IS NULL
         AND (a.expires_at IS NULL OR a.expires_at > now())
       WHERE m.organization_id = ${input.organizationId}::uuid
-        AND (${input.filterUserId ?? null}::uuid IS NULL OR m.user_id = ${input.filterUserId ?? null}::uuid)
+        AND (${filterUserId}::uuid IS NULL OR m.user_id = ${filterUserId}::uuid)
       ORDER BY coalesce(ua.customer_cost_atoms, 0) DESC, m.created_at ASC
     `,
   ]);

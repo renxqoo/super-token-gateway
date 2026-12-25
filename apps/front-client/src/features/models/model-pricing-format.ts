@@ -1,5 +1,12 @@
 import { type AttrValue, type Dimension } from '@gateway/ai/values'
 import {
+  currencyDecimalsFor,
+  formatDisplayRateNumber,
+  formatWithCurrencySymbol,
+  parseRatePerMillionNumber,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import {
   formatDecimalRational,
   parseRational,
   reduceRational,
@@ -11,13 +18,6 @@ import {
   type PricingBasis,
   type PublicTimeWindowModifierView,
 } from '@/api/marketplace'
-import {
-  currencyDecimalsFor,
-  formatDisplayRateNumber,
-  formatWithCurrencySymbol,
-  parseRatePerMillionNumber,
-  type CurrencyCatalog,
-} from '@/lib/money'
 import {
   formatOperationLabel,
   localizedOperationLabels,
@@ -59,6 +59,7 @@ export const operationLabels: Record<string, string> = {
 
 export const attrKeyLabels: Record<string, string> = {
   size: '尺寸',
+  image_size_tier: '尺寸档位',
   quality: '画质',
   background: '背景',
   style: '风格',

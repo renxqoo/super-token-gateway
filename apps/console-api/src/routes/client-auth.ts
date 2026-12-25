@@ -2,10 +2,9 @@ import {
   emailLoginInputSchema,
   emailRegisterInputSchema,
   GatewayError,
-  type AuthUserView,
   type OrganizationView,
 } from "@gateway/contracts";
-import type { OAuthProvider, UserRole } from "@gateway/db";
+import type { OAuthProvider } from "@gateway/db";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
@@ -21,12 +20,11 @@ import { registerOAuthRoutes } from "../oauth.ts";
 import {
   createOrgWithWalletInTx,
   defaultPersonalOrgName,
-  maybeApplySignupBonus,
+  maybeApplySignupBonusInTx,
   readDefaultSettlementCurrency,
   resolveReferralOrgId,
+  syncSignupBonusBalanceBestEffort,
 } from "../org-provisioning.ts";
-import { registerAccountSecurityRoutes } from "./auth-account.ts";
-import { registerClientPasswordResetRoutes } from "./client-password-reset.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -38,18 +36,8 @@ import {
   revokePriorSessionCookie,
   verifyPassword,
 } from "../security.ts";
-
-type UserAuthRow = {
-  id: string;
-  email: string;
-  email_verified: boolean;
-  password_hash: string | null;
-  name: string;
-  avatar_url: string | null;
-  role: UserRole;
-  disabled: boolean;
-  created_at: string;
-};
+import { registerAccountSecurityRoutes, toUserView, type UserAuthRow } from "./auth-account.ts";
+import { registerClientPasswordResetRoutes } from "./client-password-reset.ts";
 
 type OAuthAccountRow = {
   id: string;
@@ -58,29 +46,15 @@ type OAuthAccountRow = {
   created_at: string;
 };
 
-function toUserView(row: UserAuthRow): AuthUserView {
-  return {
-    id: row.id,
-    email: row.email,
-    email_verified: row.email_verified,
-    name: row.name,
-    avatar_url: row.avatar_url,
-    role: row.role,
-    disabled: row.disabled,
-    created_at: row.created_at,
-  };
-}
-
 export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
 
   app.post("/api/v1/auth/register", async (c) => {
     const input = await parseJsonBody(c, emailRegisterInputSchema);
     const ip = getClientIp(c);
-    const decision = await deps.authRateLimiter.checkAndConsumeAttempt({
+    const decision = await deps.authRateLimiter.checkAndConsumeIpAttempt({
       scope: "client",
       ip: ip ?? "unknown",
-      email: `register:${input.email}`,
     });
     if (!decision.allowed) {
       throw new RateLimitExceededError(
@@ -136,6 +110,7 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
         settlementCurrency: currency,
         referredByOrgId,
       });
+      const signupBonusSnapshot = await maybeApplySignupBonusInTx(tx, createdOrg.id, currency);
       const [orgRow] = await tx<OrganizationView[]>`
         SELECT
           id,
@@ -172,11 +147,11 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
         organization: orgRow!,
         session: sessionResult.session,
         cookieHeader: sessionResult.cookieHeader,
-        currency,
+        signupBonusSnapshot,
       };
     });
 
-    await maybeApplySignupBonus(deps, result.organization.id, result.currency);
+    await syncSignupBonusBalanceBestEffort(deps.quotaGuard, result.signupBonusSnapshot);
     appendSetCookie(c, result.cookieHeader);
     return c.json(
       {
@@ -241,19 +216,23 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
       ip: rateLimitIp,
       email: input.email,
     });
-    await revokePriorSessionCookie({
-      sql: deps.db,
-      config: deps.config,
-      audience: "client",
-      cookieHeader: c.req.header("cookie"),
-    });
-    const sessionResult = await createSessionRecord({
-      sql: deps.db,
-      config: deps.config,
-      userId: row.id,
-      audience: "client",
-      ip,
-      userAgent: c.req.header("user-agent")?.slice(0, 512) ?? null,
+    const cookieHeader = c.req.header("cookie");
+    const userAgent = c.req.header("user-agent")?.slice(0, 512) ?? null;
+    const sessionResult = await deps.db.begin("isolation level read committed", async (tx) => {
+      await revokePriorSessionCookie({
+        sql: tx,
+        config: deps.config,
+        audience: "client",
+        cookieHeader,
+      });
+      return createSessionRecord({
+        sql: tx,
+        config: deps.config,
+        userId: row.id,
+        audience: "client",
+        ip,
+        userAgent,
+      });
     });
     appendSetCookie(c, sessionResult.cookieHeader);
     return c.json({ user: toUserView(row), session: sessionResult.session });

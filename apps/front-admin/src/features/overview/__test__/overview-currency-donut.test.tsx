@@ -1,8 +1,8 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
+import { DEFAULT_CURRENCY_REGISTRY } from '@gateway/console-ui/lib/money'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth-store'
-import { DEFAULT_CURRENCY_REGISTRY } from '@/lib/money'
 import {
   computeCurrencyDonutSlices,
   formatCompactCenterTotal,

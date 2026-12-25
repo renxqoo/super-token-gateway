@@ -4,28 +4,51 @@ import {
   unlockOrgIpAllowlistInputSchema,
   upsertKeyModelLimitInputSchema,
   upsertRateLimitOverrideInputSchema,
-  type OrganizationView,
   type RateLimitOverrideView,
 } from "@gateway/contracts";
 import { inCidrs } from "@gateway/runtime";
 import type { SQL } from "bun";
 import type { Hono, MiddlewareHandler } from "hono";
+import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   errorJson,
   getClientIp,
   parseJsonBody,
   parseOptionalJsonBody,
-  parsePlatformSettingValue,
   parseQuery,
   requireUuid,
+  sliceCursorPage,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  computeEffectiveOrgLimit,
+  loadDefaultOrgRateLimits,
+  mapOrgRow,
+  orgSelectColumns,
+  parseNullablePositiveInt,
+  type RawOrgRow,
+} from "../lib/org-queries.ts";
 import { createSessionMiddleware, resolveSessionFromRequest } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
+export { computeEffectiveOrgLimit, loadDefaultOrgRateLimits, parseNullablePositiveInt };
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ORG_COLUMNS_BARE = orgSelectColumns("");
+
+const adminRateLimitOverridesQuerySchema = rateLimitOverridesQuerySchema
+  .extend({
+    limit: z.coerce.number().int().min(1).max(200).default(100),
+    before_updated_at: z.iso.datetime({ offset: true }).optional(),
+    before_id: z.uuid().optional(),
+  })
+  .strict()
+  .refine((q) => (q.before_updated_at === undefined) === (q.before_id === undefined), {
+    message: "before_updated_at and before_id must be provided together",
+  });
 
 type RawOverrideRow = {
   id: string;
@@ -43,6 +66,7 @@ type RawOverrideRow = {
   max_concurrency: number | null;
   created_at: string;
   updated_at: string;
+  cursor_updated_at?: string | undefined;
 };
 
 function mapOverrideRow(row: RawOverrideRow): RateLimitOverrideView & {
@@ -69,39 +93,48 @@ function mapOverrideRow(row: RawOverrideRow): RateLimitOverrideView & {
   };
 }
 
-export function parseNullablePositiveInt(raw: unknown): number | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) return raw;
-  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw.trim())) {
-    const num = Number(raw.trim());
-    return Number.isSafeInteger(num) && num > 0 ? num : null;
-  }
-  return null;
-}
-
-export async function loadDefaultOrgRateLimits(sql: SQL): Promise<{
-  readonly defaultOrgRpm: number | null;
-  readonly defaultOrgTpm: number | null;
-}> {
-  const rows = await sql<{ key: string; value: unknown }[]>`
-    SELECT key, value
-    FROM public.platform_settings
-    WHERE key IN ('default_org_rpm', 'default_org_tpm')
+async function upsertOverrideRowInTx(
+  tx: SQL,
+  params: {
+    readonly scopeType: "ORG" | "API_KEY";
+    readonly scopeId: string;
+    readonly organizationId: string;
+    readonly apiKeyId: string | null;
+    readonly modelId: string;
+    readonly modelPublicId: string;
+    readonly rpmLimit: number | null;
+    readonly tpmLimit: number | null;
+    readonly maxConcurrency: number | null;
+  },
+) {
+  const [row] = await tx<RawOverrideRow[]>`
+    INSERT INTO public.rate_limit_overrides (
+      scope_type, scope_id, organization_id, api_key_id, model_id,
+      rpm_limit, tpm_limit, max_concurrency, updated_at
+    )
+    VALUES (
+      ${params.scopeType},
+      ${params.scopeId}::uuid,
+      ${params.organizationId}::uuid,
+      ${params.apiKeyId}::uuid,
+      ${params.modelId}::uuid,
+      ${params.rpmLimit},
+      ${params.tpmLimit !== null ? String(params.tpmLimit) : null}::bigint,
+      ${params.maxConcurrency},
+      now()
+    )
+    ON CONFLICT (scope_type, scope_id, model_id) DO UPDATE SET
+      rpm_limit = EXCLUDED.rpm_limit,
+      tpm_limit = EXCLUDED.tpm_limit,
+      max_concurrency = EXCLUDED.max_concurrency,
+      updated_at = now()
+    RETURNING
+      id, scope_type, scope_id, organization_id, api_key_id, model_id,
+      rpm_limit, tpm_limit::text AS tpm_limit, max_concurrency,
+      to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+      to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
   `;
-  const byKey = new Map(rows.map((r) => [r.key, parsePlatformSettingValue(r.value)]));
-  return {
-    defaultOrgRpm: parseNullablePositiveInt(byKey.get("default_org_rpm")),
-    defaultOrgTpm: parseNullablePositiveInt(byKey.get("default_org_tpm")),
-  };
-}
-
-export function computeEffectiveOrgLimit(
-  orgLimit: number | null | undefined,
-  globalDefault: number | null,
-): number | null {
-  if (orgLimit === 0) return 0;
-  if (orgLimit !== null && orgLimit !== undefined) return orgLimit;
-  return globalDefault;
+  return mapOverrideRow({ ...row!, model_public_id: params.modelPublicId });
 }
 
 export function createOrgIpAllowlistMiddleware(deps: ConsoleDeps): MiddlewareHandler<ConsoleEnv> {
@@ -172,34 +205,22 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
         WHERE id = ${orgId}::uuid
         FOR UPDATE
       `;
-      if (!existing)
+      if (!existing) {
         throw new GatewayError(404, "organization_not_found", "Organization not found");
+      }
 
-      const [updated] = input.clear_cidrs
-        ? await tx<(Omit<OrganizationView, "tpm_limit"> & { tpm_limit: string | null })[]>`
-            UPDATE public.organizations
-            SET enforce_ip_allowlist_on_console = false, allowed_ip_cidrs = '{}'::text[]
-            WHERE id = ${orgId}::uuid
-            RETURNING
-              id, name, slug, kind, settlement_currency, customer_group_id,
-              referral_code, referred_by_org_id,
-              min_balance_atoms::text, max_concurrency,
-              allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation,
-              rpm_limit, tpm_limit::text, disabled,
-              to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-          `
-        : await tx<(Omit<OrganizationView, "tpm_limit"> & { tpm_limit: string | null })[]>`
-            UPDATE public.organizations
-            SET enforce_ip_allowlist_on_console = false
-            WHERE id = ${orgId}::uuid
-            RETURNING
-              id, name, slug, kind, settlement_currency, customer_group_id,
-              referral_code, referred_by_org_id,
-              min_balance_atoms::text, max_concurrency,
-              allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation,
-              rpm_limit, tpm_limit::text, disabled,
-              to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-          `;
+      const [updated] = await tx.unsafe<RawOrgRow[]>(
+        input.clear_cidrs
+          ? `UPDATE public.organizations
+             SET enforce_ip_allowlist_on_console = false, allowed_ip_cidrs = '{}'::text[]
+             WHERE id = $1::uuid
+             RETURNING ${ORG_COLUMNS_BARE}`
+          : `UPDATE public.organizations
+             SET enforce_ip_allowlist_on_console = false
+             WHERE id = $1::uuid
+             RETURNING ${ORG_COLUMNS_BARE}`,
+        [orgId],
+      );
 
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
@@ -217,13 +238,7 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
         },
         ip,
       });
-
-      const row = updated!;
-      return {
-        ...row,
-        allowed_ip_cidrs: Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [],
-        tpm_limit: row.tpm_limit !== null ? Number(row.tpm_limit) : null,
-      };
+      return mapOrgRow(updated!);
     });
 
     await deps.invalidator.bumpConfigEpoch();
@@ -231,7 +246,7 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
   });
 
   app.get("/admin/v1/rate-limit-overrides", requireAdmin, async (c) => {
-    const query = parseQuery(c, rateLimitOverridesQuerySchema);
+    const query = parseQuery(c, adminRateLimitOverridesQuerySchema);
     const rows = await deps.db<RawOverrideRow[]>`
       SELECT
         r.id,
@@ -248,7 +263,8 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
         r.tpm_limit::text AS tpm_limit,
         r.max_concurrency,
         to_char(r.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-        to_char(r.updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+        to_char(r.updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at,
+        to_char(r.updated_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_updated_at
       FROM public.rate_limit_overrides r
       JOIN public.models m ON m.id = r.model_id
       JOIN public.organizations o ON o.id = r.organization_id
@@ -257,9 +273,23 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
         AND (${query.api_key_id ?? null}::uuid IS NULL OR r.api_key_id = ${query.api_key_id ?? null}::uuid)
         AND (${query.model_id ?? null}::uuid IS NULL OR r.model_id = ${query.model_id ?? null}::uuid)
         AND (${query.scope_type ?? null}::text IS NULL OR r.scope_type = ${query.scope_type ?? null}::text)
+        AND (
+          ${query.before_updated_at ?? null}::timestamptz IS NULL
+          OR (r.updated_at, r.id) < (${query.before_updated_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+        )
       ORDER BY r.updated_at DESC, r.id DESC
+      LIMIT ${query.limit + 1}
     `;
-    return c.json({ items: rows.map(mapOverrideRow) });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (last) => ({
+        before_updated_at: last.cursor_updated_at ?? last.updated_at,
+        before_id: last.id,
+      }),
+      mapOverrideRow,
+    );
+    return c.json({ items: page.items, next_cursor: page.nextCursor });
   });
 
   app.put("/admin/v1/rate-limit-overrides", requireAdmin, async (c) => {
@@ -290,40 +320,24 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
         apiKeyId = key.id;
       }
 
-      const [row] = await tx<RawOverrideRow[]>`
-        INSERT INTO public.rate_limit_overrides (
-          scope_type, scope_id, organization_id, api_key_id, model_id,
-          rpm_limit, tpm_limit, max_concurrency, updated_at
-        )
-        VALUES (
-          ${input.scope_type},
-          ${input.scope_id}::uuid,
-          ${organizationId}::uuid,
-          ${apiKeyId}::uuid,
-          ${input.model_id}::uuid,
-          ${input.rpm_limit ?? null},
-          ${input.tpm_limit !== undefined && input.tpm_limit !== null ? String(input.tpm_limit) : null}::bigint,
-          ${input.max_concurrency ?? null},
-          now()
-        )
-        ON CONFLICT (scope_type, scope_id, model_id) DO UPDATE SET
-          rpm_limit = EXCLUDED.rpm_limit,
-          tpm_limit = EXCLUDED.tpm_limit,
-          max_concurrency = EXCLUDED.max_concurrency,
-          updated_at = now()
-        RETURNING
-          id, scope_type, scope_id, organization_id, api_key_id, model_id,
-          rpm_limit, tpm_limit::text AS tpm_limit, max_concurrency,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
-      `;
+      const mapped = await upsertOverrideRowInTx(tx, {
+        scopeType: input.scope_type,
+        scopeId: input.scope_id,
+        organizationId,
+        apiKeyId,
+        modelId: input.model_id,
+        modelPublicId: model.public_id,
+        rpmLimit: input.rpm_limit ?? null,
+        tpmLimit: input.tpm_limit ?? null,
+        maxConcurrency: input.max_concurrency ?? null,
+      });
 
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId,
         action: "rate_limit_override.upsert",
         targetType: "rate_limit_override",
-        targetId: row!.id,
+        targetId: mapped.id,
         payload: {
           scope_type: input.scope_type,
           scope_id: input.scope_id,
@@ -335,8 +349,7 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
         },
         ip,
       });
-
-      return mapOverrideRow({ ...row!, model_public_id: model.public_id });
+      return mapped;
     });
 
     await deps.invalidator.bumpConfigEpoch();
@@ -457,10 +470,6 @@ export function registerClientRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Con
         const om = orgModelOverrideByModelId.get(m.id);
         const defTpm = m.default_tpm_limit !== null ? Number(m.default_tpm_limit) : null;
         const omTpm = om && om.tpm_limit !== null ? Number(om.tpm_limit) : null;
-        const effRpm = om && om.rpm_limit !== null ? om.rpm_limit : m.default_rpm_limit;
-        const effTpm = om && om.tpm_limit !== null ? omTpm : defTpm;
-        const effConc =
-          om && om.max_concurrency !== null ? om.max_concurrency : m.default_max_concurrency;
         return {
           model_id: m.id,
           model_public_id: m.public_id,
@@ -468,9 +477,10 @@ export function registerClientRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Con
           default_rpm_limit: m.default_rpm_limit,
           default_tpm_limit: defTpm,
           default_max_concurrency: m.default_max_concurrency,
-          effective_org_rpm_limit: effRpm,
-          effective_org_tpm_limit: effTpm,
-          effective_org_max_concurrency: effConc,
+          effective_org_rpm_limit: om && om.rpm_limit !== null ? om.rpm_limit : m.default_rpm_limit,
+          effective_org_tpm_limit: om && om.tpm_limit !== null ? omTpm : defTpm,
+          effective_org_max_concurrency:
+            om && om.max_concurrency !== null ? om.max_concurrency : m.default_max_concurrency,
         };
       })
       .filter(
@@ -507,49 +517,33 @@ export function registerClientRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Con
 
     const override = await deps.db.begin("isolation level read committed", async (tx) => {
       const [key] = await tx<{ id: string }[]>`
-          SELECT id FROM public.api_keys
-          WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
-        `;
+        SELECT id FROM public.api_keys
+        WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
+      `;
       if (!key) throw new GatewayError(404, "api_key_not_found", "API key not found");
       const [model] = await tx<{ id: string; public_id: string }[]>`
-          SELECT id, public_id FROM public.models WHERE id = ${modelId}::uuid
-        `;
+        SELECT id, public_id FROM public.models WHERE id = ${modelId}::uuid
+      `;
       if (!model) throw new GatewayError(404, "model_not_found", "Model not found");
 
-      const [row] = await tx<RawOverrideRow[]>`
-          INSERT INTO public.rate_limit_overrides (
-            scope_type, scope_id, organization_id, api_key_id, model_id,
-            rpm_limit, tpm_limit, max_concurrency, updated_at
-          )
-          VALUES (
-            'API_KEY',
-            ${keyId}::uuid,
-            ${orgId}::uuid,
-            ${keyId}::uuid,
-            ${modelId}::uuid,
-            ${input.rpm_limit ?? null},
-            ${input.tpm_limit !== undefined && input.tpm_limit !== null ? String(input.tpm_limit) : null}::bigint,
-            ${input.max_concurrency ?? null},
-            now()
-          )
-          ON CONFLICT (scope_type, scope_id, model_id) DO UPDATE SET
-            rpm_limit = EXCLUDED.rpm_limit,
-            tpm_limit = EXCLUDED.tpm_limit,
-            max_concurrency = EXCLUDED.max_concurrency,
-            updated_at = now()
-          RETURNING
-            id, scope_type, scope_id, organization_id, api_key_id, model_id,
-            rpm_limit, tpm_limit::text AS tpm_limit, max_concurrency,
-            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-            to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
-        `;
+      const mapped = await upsertOverrideRowInTx(tx, {
+        scopeType: "API_KEY",
+        scopeId: keyId,
+        organizationId: orgId,
+        apiKeyId: keyId,
+        modelId,
+        modelPublicId: model.public_id,
+        rpmLimit: input.rpm_limit ?? null,
+        tpmLimit: input.tpm_limit ?? null,
+        maxConcurrency: input.max_concurrency ?? null,
+      });
 
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
         action: "key_model_limit.upsert",
         targetType: "rate_limit_override",
-        targetId: row!.id,
+        targetId: mapped.id,
         payload: {
           api_key_id: keyId,
           model_id: modelId,
@@ -560,7 +554,7 @@ export function registerClientRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Con
         },
         ip,
       });
-      return mapOverrideRow({ ...row!, model_public_id: model.public_id });
+      return mapped;
     });
 
     await deps.invalidator.bumpConfigEpoch();

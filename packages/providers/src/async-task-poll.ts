@@ -1,5 +1,5 @@
-import type { DeclarativeProviderConfig } from "@gateway/ai";
-import { publicInferencePaths } from "@gateway/contracts";
+import { joinBase, type DeclarativeProviderConfig } from "@gateway/ai";
+import { publicInferencePaths, UpstreamPreDispatchError } from "@gateway/contracts";
 
 export type PolledAsyncTaskStatus = "QUEUED" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
 
@@ -46,18 +46,22 @@ function readDotPath(obj: Record<string, unknown>, path: string): unknown {
   return cur;
 }
 
-function joinChannelPath(baseUrl: string, relativePath: string): URL {
-  const base = new URL(baseUrl);
-  const queryIdx = relativePath.indexOf("?");
-  const rawPath = queryIdx >= 0 ? relativePath.slice(0, queryIdx) : relativePath;
-  const rawQuery = queryIdx >= 0 ? relativePath.slice(queryIdx + 1) : "";
-  const joinedPath = `${base.pathname.replace(/\/+$/, "")}/${rawPath.replace(/^\/+/, "")}`;
-  const url = new URL(joinedPath, base.origin);
-  if (rawQuery) {
-    const params = new URLSearchParams(rawQuery);
-    for (const [k, v] of params) url.searchParams.set(k, v);
+function joinAsyncTaskUrl(baseUrl: string, relativePath: string): URL {
+  try {
+    return joinBase(baseUrl, relativePath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Invalid upstream URL";
+    throw new UpstreamPreDispatchError("unsafe_upstream", message, error);
   }
-  return url;
+}
+
+function selectAsyncTaskBasePath(
+  config: DeclarativeProviderConfig,
+  operation: "videos" | "batches",
+): string {
+  return operation === "batches"
+    ? (config.endpoints.batches?.path ?? publicInferencePaths.batches)
+    : (config.endpoints.videos?.path ?? publicInferencePaths.videos);
 }
 
 export function extractUpstreamAsyncTaskId(
@@ -109,31 +113,45 @@ export function buildAsyncTaskStatusUrl(
   baseUrl: string,
   config: DeclarativeProviderConfig,
   upstreamTaskId: string,
+  operation: "videos" | "batches" = "videos",
 ): URL {
   const encodedId = encodeURIComponent(upstreamTaskId);
   const asyncCfg = config.async_task_config;
   if (asyncCfg?.query_path) {
+    const queryParam = asyncCfg.query_param?.trim() || undefined;
     if (asyncCfg.query_path.includes("${task_id}")) {
-      return joinChannelPath(baseUrl, asyncCfg.query_path.replaceAll("${task_id}", encodedId));
+      const url = joinAsyncTaskUrl(
+        baseUrl,
+        asyncCfg.query_path.replaceAll("${task_id}", encodedId),
+      );
+      if (queryParam) {
+        url.searchParams.set(queryParam, upstreamTaskId);
+      }
+      return url;
     }
-    const url = joinChannelPath(baseUrl, asyncCfg.query_path);
-    if (asyncCfg.query_param) {
-      url.searchParams.set(asyncCfg.query_param, upstreamTaskId);
+    if (!queryParam) {
+      throw new UpstreamPreDispatchError(
+        "unsafe_upstream",
+        "Async task query_path must include ${task_id} or query_param",
+      );
     }
+    const url = joinAsyncTaskUrl(baseUrl, asyncCfg.query_path);
+    url.searchParams.set(queryParam, upstreamTaskId);
     return url;
   }
-  const basePath = config.endpoints.videos?.path ?? publicInferencePaths.videos;
-  return joinChannelPath(baseUrl, `${basePath.replace(/\/+$/, "")}/${encodedId}`);
+  const basePath = selectAsyncTaskBasePath(config, operation);
+  return joinAsyncTaskUrl(baseUrl, `${basePath.replace(/\/+$/, "")}/${encodedId}`);
 }
 
 export function buildAsyncTaskCancelUrl(
   baseUrl: string,
   config: DeclarativeProviderConfig,
   upstreamTaskId: string,
+  operation: "videos" | "batches" = "videos",
 ): URL {
   const encodedId = encodeURIComponent(upstreamTaskId);
-  const basePath = config.endpoints.videos?.path ?? publicInferencePaths.videos;
-  return joinChannelPath(baseUrl, `${basePath.replace(/\/+$/, "")}/${encodedId}/cancel`);
+  const basePath = selectAsyncTaskBasePath(config, operation);
+  return joinAsyncTaskUrl(baseUrl, `${basePath.replace(/\/+$/, "")}/${encodedId}/cancel`);
 }
 
 function parseBilledFlag(value: unknown): boolean {

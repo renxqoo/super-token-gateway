@@ -1,8 +1,13 @@
 import { useMemo } from 'react'
 import { z } from 'zod'
 import { alertsApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { type AlertRule, type AlertRuleKind } from '@/api/alerts'
+import {
+  FormDialog,
+  NumberField,
+  SelectField,
+  SwitchField,
+  TextField,
+} from '@gateway/console-ui/form'
 import {
   atomsToDecimal,
   currencyDecimalsFor,
@@ -11,14 +16,9 @@ import {
   isValidCurrencyAmount,
   resolveCurrencyMetadata,
   type CurrencyCatalog,
-} from '@/lib/money'
-import {
-  FormDialog,
-  NumberField,
-  SelectField,
-  SwitchField,
-  TextField,
-} from '@/components/form'
+} from '@gateway/console-ui/lib/money'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { type AlertRule, type AlertRuleKind } from '@/api/alerts'
 
 const kindOptions: { value: AlertRuleKind; label: string }[] = [
   { value: 'LOW_BALANCE', label: '低余额告警（LOW_BALANCE）' },

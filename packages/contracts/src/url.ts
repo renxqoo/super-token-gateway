@@ -44,3 +44,9 @@ export function boundedCheckoutUrlSchema(maxLength = 2048) {
 
 export const httpUrlSchema = boundedHttpUrlSchema(2048);
 export const checkoutUrlSchema = boundedCheckoutUrlSchema(2048);
+export const headerNameSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+export const headerValueSchema = z
+  .string()
+  .max(2048)
+  .regex(/^[\t\x20-\x7e]*$/, "Header value must contain only printable ASCII characters");
+export const providerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);

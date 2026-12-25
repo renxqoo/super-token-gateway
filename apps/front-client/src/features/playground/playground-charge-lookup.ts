@@ -1,10 +1,23 @@
-import { type Dispatch, type SetStateAction, useEffect } from 'react'
+import { type Dispatch, type SetStateAction } from 'react'
 import { type QueryClient } from '@tanstack/react-query'
-import { billingApi } from '@/api'
+import { billingApi, observabilityApi } from '@/api'
 import { type PlaygroundUsage } from '@gateway/ai/playground'
-import { type UsageCharge } from '@/api/billing'
-import { formatCurrencyAtoms, type CurrencyCatalog } from '@/lib/money'
+import {
+  formatCurrencyAtoms,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import { type SettlementCurrency } from '@gateway/kernel'
 import { type MessageTurn, type RunResult } from './playground-types'
+
+export type SettledChargeSummary = {
+  request_id: string
+  input_tokens: string
+  output_tokens: string
+  cache_read_tokens?: string
+  reasoning_tokens?: string
+  customer_currency: SettlementCurrency
+  customer_cost_atoms: string
+}
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -28,8 +41,15 @@ export async function fetchSettledChargeByRequestId(
   orgId: string,
   requestId: string,
   signal: AbortSignal
-): Promise<UsageCharge | null> {
+): Promise<SettledChargeSummary | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal.aborted) return null
+    try {
+      const detail = await observabilityApi.getRequestLog(orgId, requestId)
+      if (detail.charge) return detail.charge
+    } catch {
+      void 0
+    }
     if (signal.aborted) return null
     try {
       const response = await billingApi.listUsageCharges(orgId, { limit: 20 })
@@ -51,13 +71,21 @@ export async function fetchSettledChargeByRequestId(
   return null
 }
 
-function usageFromSettledCharge(charge: UsageCharge): PlaygroundUsage {
+function usageFromSettledCharge(charge: SettledChargeSummary): PlaygroundUsage {
   const inputTokens = Number(charge.input_tokens)
   const outputTokens = Number(charge.output_tokens)
+  const cacheReadTokens = charge.cache_read_tokens
+    ? Number(charge.cache_read_tokens)
+    : 0
+  const reasoningTokens = charge.reasoning_tokens
+    ? Number(charge.reasoning_tokens)
+    : 0
   return {
     inputTokens,
     outputTokens,
     totalTokens: inputTokens + outputTokens,
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
   }
 }
 
@@ -119,17 +147,12 @@ export function scheduleSettledChargeHydration({
     })
 }
 
-export function useRevokeObjectUrl(url: string | null | undefined) {
-  useEffect(() => {
-    if (url) return () => URL.revokeObjectURL(url)
-  }, [url])
-}
-
 const PLAYGROUND_INVALIDATION_KEYS = [
   'client-wallet',
   'client-usage-summary',
   'usage-summary',
   'usage-charges',
+  'client-request-logs',
 ] as const
 
 export function invalidatePlaygroundQueries(queryClient: QueryClient) {

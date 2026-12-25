@@ -138,6 +138,9 @@ export const channelKeys = pgTable(
   },
   (t) => [
     index("channel_keys_channel_idx").on(t.channelId),
+    index("channel_keys_cooldown_idx")
+      .on(t.cooldownUntil, t.id)
+      .where(sql`${t.cooldownUntil} IS NOT NULL`),
     check("channel_keys_weight_check", sql`${t.weight} >= 0`),
     check("channel_keys_consecutive_failures_check", sql`${t.consecutiveFailures} >= 0`),
   ],

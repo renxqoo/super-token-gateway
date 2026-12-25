@@ -559,11 +559,17 @@ describe("ops-parity contracts", () => {
       }).success,
     ).toBe(true);
 
+    expect(updateProfilePasswordInputSchema.safeParse({}).success).toBe(false);
+    expect(
+      updateProfilePasswordInputSchema.safeParse({
+        revoke_other_sessions: true,
+      }).success,
+    ).toBe(false);
     expect(
       updateProfilePasswordInputSchema.safeParse({
         new_password: "new-password-123",
       }).success,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       updateProfilePasswordInputSchema.safeParse({
         current_password: "old-password-123",

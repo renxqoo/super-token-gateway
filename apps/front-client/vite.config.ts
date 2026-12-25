@@ -16,6 +16,12 @@ export default defineConfig({
   ],
   server: {
     port: 5174,
+    headers: {
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    },
     proxy: {
       '/api/': {
         target: 'http://127.0.0.1:8092',
@@ -35,6 +41,12 @@ export default defineConfig({
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
     },
+    dedupe: [
+      'react',
+      'react-dom',
+      '@tanstack/react-query',
+      '@tanstack/react-router',
+    ],
   },
   build: {
     rolldownOptions: {
@@ -83,6 +95,16 @@ export default defineConfig({
         contextOptions: { timezoneId: 'America/New_York' },
       }),
       instances: [{ browser: 'chromium' }],
+    },
+    coverage: {
+      exclude: [
+        'src/components/ui/**',
+        'src/assets/**',
+        'src/tanstack-table.d.ts',
+        'src/routeTree.gen.ts',
+        'src/test-utils/**',
+        'src/routes/**',
+      ],
     },
   },
 })

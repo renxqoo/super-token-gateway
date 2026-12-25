@@ -1,14 +1,18 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { authApi } from '@/api'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import { MailCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { describeError } from '@/lib/api-error'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { SectionCard } from '@/components/page/section-card'
 
 export function EmailVerificationCard({ email }: { email: string }) {
   const queryClient = useQueryClient()

@@ -1,24 +1,21 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { Copy, Info } from 'lucide-react'
-import { toast } from 'sonner'
-import { type ChargeRefundResult } from '@/api/billing'
-import { type AdminUsageCharge } from '@/api/observability'
-import { describeError } from '@/lib/api-error'
+import { IdempotencyField } from '@gateway/console-ui/form/idempotency-field'
 import {
   atomsToDecimal,
   decimalToAtoms,
   formatCurrencyAtoms,
   formatCurrencyOptionLabel,
   isValidCurrencyAmount,
-} from '@/lib/money'
-import { createIdempotencyKey, uuidSchema } from '@/lib/validation'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+} from '@gateway/console-ui/lib/money'
+import {
+  createIdempotencyKey,
+  uuidSchema,
+} from '@gateway/console-ui/lib/validation'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -26,17 +23,24 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+} from '@gateway/console-ui/ui/select'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { Info } from 'lucide-react'
+import { toast } from 'sonner'
+import { type ChargeRefundResult } from '@/api/billing'
+import { type AdminUsageCharge } from '@/api/observability'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 
 type ChargeRefundDialogProps =
   | {
@@ -139,15 +143,6 @@ export function ChargeRefundDialog({
     },
     onError: (err) => setError(describeError(err).message),
   })
-
-  async function copyIdempotencyKey() {
-    try {
-      await navigator.clipboard.writeText(idempotencyKey)
-      toast.success('已复制幂等键')
-    } catch {
-      toast.error('复制失败，请手动选择复制')
-    }
-  }
 
   const refundableDisplay = charge
     ? formatCurrencyAtoms(refundableAtoms, charge.customer_currency, {
@@ -332,32 +327,15 @@ export function ChargeRefundDialog({
               />
             </div>
 
-            <div className='space-y-1.5'>
-              <Label
-                htmlFor='dlg-cr-idem'
-                className={charge ? 'text-[12.5px] font-semibold' : undefined}
-              >
-                幂等键（idempotency_key）
-              </Label>
-              <div className='flex items-center gap-2'>
-                <Input
-                  id='dlg-cr-idem'
-                  value={idempotencyKey}
-                  onChange={(event) => setIdempotencyKey(event.target.value)}
-                  className='font-mono-tabular bg-[var(--bg-surface-subtle)] text-[12px]'
-                  spellCheck={false}
-                  required
-                />
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  onClick={() => void copyIdempotencyKey()}
-                >
-                  <Copy className='size-3.5' /> 复制
-                </Button>
-              </div>
-            </div>
+            <IdempotencyField
+              id='dlg-cr-idem'
+              label='幂等键（idempotency_key）'
+              value={idempotencyKey}
+              onChange={setIdempotencyKey}
+              onRegenerate={() =>
+                setIdempotencyKey(createIdempotencyKey('charge_refund'))
+              }
+            />
 
             <div className='flex items-start gap-2.5 rounded-lg border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3 py-2.5 text-[12px] text-[var(--status-info)]'>
               <Info aria-hidden='true' className='mt-0.5 size-4 shrink-0' />

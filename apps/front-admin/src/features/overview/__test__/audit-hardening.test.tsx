@@ -73,6 +73,8 @@ describe('Audit Hardening UI Regressions (P2-1, P2-2, P3-1, P3-2)', () => {
             issues: [
               {
                 path: ['slug'],
+                code: 'invalid_format',
+                format: 'regex',
                 message: 'Invalid string: must match pattern /^[a-z0-9-]+$/',
               },
             ],
@@ -85,16 +87,29 @@ describe('Audit Hardening UI Regressions (P2-1, P2-2, P3-1, P3-2)', () => {
     )
     expect(regexLeak.message).not.toContain('^[a-z0-9')
 
+    const badDateRange = describeError(
+      makeAxiosError(400, {
+        error: {
+          code: 'invalid_date_range',
+          message: 'to date must be on or after from date',
+        },
+      })
+    )
+    expect(badDateRange.message).toBe('时间范围无效或超过最大查询跨度')
+
     const badDates = describeError(
       makeAxiosError(400, {
         error: {
           code: 'validation_error',
-          message: 'to: to date must be on or after from date',
+          message: 'Validation failed',
+          details: {
+            issues: [{ path: ['to'], code: 'custom' }],
+          },
         },
       })
     )
     expect(badDates.message).toBe(
-      '提交参数校验未通过：结束日期：结束日期不能早于开始日期'
+      '提交参数校验未通过：结束日期：参数取值不符合业务校验规则'
     )
   })
 

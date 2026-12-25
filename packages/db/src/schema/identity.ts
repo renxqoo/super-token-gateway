@@ -137,6 +137,7 @@ export const organizations = pgTable(
       .default(sql`now()`),
   },
   (t) => [
+    index("organizations_kind_internal_created_idx").on(t.isInternal, t.kind, t.createdAt, t.id),
     check("organizations_kind_check", sql`${t.kind} IN ('PERSONAL', 'TEAM')`),
     check("organizations_not_self_referred_check", sql`${t.referredByOrgId} <> ${t.id}`),
     check("organizations_max_concurrency_check", sql`${t.maxConcurrency} >= 1`),
@@ -314,6 +315,9 @@ export const apiKeys = pgTable(
     index("api_keys_created_by_idx").on(t.createdByUserId),
     index("api_keys_org_member_idx")
       .on(t.organizationId, t.memberUserId)
+      .where(sql`${t.memberUserId} IS NOT NULL`),
+    index("api_keys_member_user_idx")
+      .on(t.memberUserId)
       .where(sql`${t.memberUserId} IS NOT NULL`),
     check("api_keys_rpm_limit_check", sql`${t.rpmLimit} IS NULL OR ${t.rpmLimit} >= 1`),
     check("api_keys_tpm_limit_check", sql`${t.tpmLimit} IS NULL OR ${t.tpmLimit} >= 1`),

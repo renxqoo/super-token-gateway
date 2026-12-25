@@ -2,24 +2,33 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { StatCard } from '@gateway/console-ui/display/stat-card'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { currencyBadgeLabel } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { DataGrid } from '@gateway/console-ui/table'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import { Lock } from 'lucide-react'
 import { type WalletGrant } from '@/api/billing'
-import { formatDateTime } from '@/lib/datetime'
-import { currencyBadgeLabel } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
-import { StatCard } from '@/components/display/stat-card'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
 import { InvoicesPanel } from './invoices-panel'
 import { RedeemPanel } from './redeem-panel'
 import { ReferralsPanel } from './referrals-panel'

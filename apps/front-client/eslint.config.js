@@ -8,7 +8,7 @@ import tseslint from 'typescript-eslint'
 import stgPlugin from '../../scripts/lint-stg-plugin.mjs'
 
 export default defineConfig(
-  { ignores: ['dist', 'src/components/ui', 'src/routeTree.gen.ts'] },
+  { ignores: ['dist', 'src/routeTree.gen.ts'] },
   {
     extends: [
       js.configs.recommended,
@@ -31,12 +31,17 @@ export default defineConfig(
       'stg/no-direct-security-headers': 'error',
       'stg/no-duplicate-shared-helpers': 'error',
       'stg/no-error-message-sniffing': 'error',
+      'max-lines': [
+        'error',
+        { max: 550, skipBlankLines: false, skipComments: false },
+      ],
       'react-refresh/only-export-components': [
         'warn',
         { allowConstantExport: true },
       ],
       'no-console': 'error',
       'no-unused-vars': 'off',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': [
         'error',
         {
@@ -61,21 +66,18 @@ export default defineConfig(
     },
   },
   {
-    files: ['src/context/*.tsx'],
+    files: ['**/__test__/**/*.{ts,tsx}', '**/*.test.{ts,tsx}'],
     rules: {
-      'react-refresh/only-export-components': 'off',
+      'max-lines': [
+        'error',
+        { max: 800, skipBlankLines: false, skipComments: false },
+      ],
     },
   },
   {
     files: ['src/tanstack-table.d.ts'],
     rules: {
       '@typescript-eslint/no-unused-vars': 'off',
-    },
-  },
-  {
-    files: ['src/components/resource-table/data-grid.tsx'],
-    rules: {
-      'react-hooks/incompatible-library': 'off',
     },
   }
 )

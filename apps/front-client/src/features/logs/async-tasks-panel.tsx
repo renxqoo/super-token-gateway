@@ -2,32 +2,35 @@ import { useMemo, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { marketplaceApi, observabilityApi } from '@/api'
-import { type CreatedCursor } from '@/api/billing'
-import {
-  type AsyncTaskOperation,
-  type AsyncTaskStatus,
-  type ClientAsyncTask,
-} from '@/api/observability'
-import { formatDateTime } from '@/lib/datetime'
-import { formatOperationLabel } from '@/lib/operations'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { JsonView } from '@gateway/console-ui/display/json-view'
+import { ConfirmAction } from '@gateway/console-ui/form'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
+} from '@gateway/console-ui/ui/select'
+import { type CreatedCursor } from '@/api/billing'
+import {
+  type AsyncTaskOperation,
+  type AsyncTaskStatus,
+  type ClientAsyncTask,
+} from '@/api/observability'
+import { formatOperationLabel } from '@/lib/operations'
+import { useWorkspace } from '@/hooks/use-workspace'
 import { StatusBadge } from '@/components/display/status-badge'
-import { ConfirmAction } from '@/components/form'
-import { DataGrid } from '@/components/resource-table'
 
 export function AsyncTasksPanel({ orgId }: { orgId: string }) {
+  const workspace = useWorkspace()
   const [statusFilter, setStatusFilter] = useState<'ALL' | AsyncTaskStatus>(
     'ALL'
   )
@@ -41,8 +44,8 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
   )
 
   const modelsQuery = useQuery({
-    queryKey: ['client-models'],
-    queryFn: () => marketplaceApi.listModels(),
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
   })
 
   const tasksQuery = useInfiniteQuery({
@@ -221,13 +224,22 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
         </Select>
       </div>
 
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        getRowId={(row) => row.id}
-        loading={tasksQuery.isPending}
-        emptyText='当前筛选条件下暂无异步任务记录。'
-      />
+      {tasksQuery.isError && (
+        <ErrorAlert
+          error={tasksQuery.error}
+          onRetry={() => void tasksQuery.refetch()}
+        />
+      )}
+
+      {(!tasksQuery.isError || tasksQuery.data !== undefined) && (
+        <DataGrid
+          rows={rows}
+          columns={columns}
+          getRowId={(row) => row.id}
+          loading={tasksQuery.isPending}
+          emptyText='当前筛选条件下暂无异步任务记录。'
+        />
+      )}
 
       {tasksQuery.hasNextPage && (
         <div className='flex justify-center'>

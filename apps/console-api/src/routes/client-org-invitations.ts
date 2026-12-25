@@ -5,55 +5,39 @@ import {
   GatewayError,
   type OrgInvitationView,
 } from "@gateway/contracts";
-import { fastUuidV7, type OrganizationKind } from "@gateway/db";
+import type { OrganizationKind } from "@gateway/db";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  extractPgCode,
   getClientIp,
   parseJsonBody,
-  parsePlatformSettingValue,
   parseQuery,
   requireUuid,
-  TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  buildInviteUrl,
+  createBatchInvitationsInTx,
+  enqueueOrgInviteMailInTx,
+  findInvitationPreviewByHash,
+  insertOrgInvitationInTx,
+  listPendingInvitationsForEmail,
+  maskEmailForPreview,
+  ORG_INVITATION_COLUMNS,
+  readSmtpEnabled,
+  supersedePendingOrgInviteMailJobsInTx,
+} from "../lib/org-members.ts";
 import { createSessionMiddleware, generateOpaqueToken, hashSessionToken } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
+export { enqueueOrgInviteMailInTx, maskEmailForPreview, supersedePendingOrgInviteMailJobsInTx };
+
 const INVITE_TTL_MS = 7 * 86_400_000;
 
-const previewInvitationQuerySchema = z
-  .object({
-    token: z.string().min(16).max(256),
-  })
-  .strict();
-
-async function readSmtpEnabled(sql: SQL): Promise<boolean> {
-  const [row] = await sql<{ value: unknown }[]>`
-    SELECT value FROM public.platform_settings WHERE key = 'smtp_enabled'
-  `;
-  const parsed = parsePlatformSettingValue(row?.value);
-  if (typeof parsed === "boolean") return parsed;
-  if (typeof parsed === "string") return parsed.trim().toLowerCase() === "true";
-  return Boolean(process.env.SMTP_HOST?.trim());
-}
-
-function buildInviteUrl(deps: ConsoleDeps, token: string): string {
-  const origin = (deps.config.clientOrigins[0] ?? "").replace(/\/+$/, "");
-  return `${origin}/join?token=${encodeURIComponent(token)}`;
-}
-
-export function maskEmailForPreview(email: string): string {
-  const trimmed = email.trim().toLowerCase();
-  const atIdx = trimmed.indexOf("@");
-  if (atIdx <= 0 || atIdx === trimmed.length - 1) return "***";
-  const local = trimmed.slice(0, atIdx);
-  const domain = trimmed.slice(atIdx + 1);
-  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
-  return `${visible}***@${domain}`;
-}
+const previewInvitationQuerySchema = z.object({ token: z.string().min(16).max(256) }).strict();
 
 async function acceptInvitationInTx(
   tx: SQL,
@@ -66,16 +50,15 @@ async function acceptInvitationInTx(
   if (inv.accepted_at) {
     throw new GatewayError(409, "invitation_already_accepted", "Invitation already accepted");
   }
-  if (inv.expired) {
-    throw new GatewayError(410, "invitation_expired", "Invitation has expired");
-  }
+  if (inv.expired) throw new GatewayError(410, "invitation_expired", "Invitation has expired");
   if (inv.email.toLowerCase() !== userEmail.toLowerCase()) {
     throw new GatewayError(403, "forbidden", "Invitation was issued for a different email");
   }
-  const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
-    SELECT kind FROM public.organizations WHERE id = ${inv.organization_id}::uuid FOR SHARE
+  const [orgRow] = await tx<{ kind: OrganizationKind; disabled: boolean }[]>`
+    SELECT kind, disabled FROM public.organizations WHERE id = ${inv.organization_id}::uuid FOR SHARE
   `;
   if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
+  if (orgRow.disabled) throw new GatewayError(403, "forbidden", "Organization is disabled");
   if (orgRow.kind === "PERSONAL") {
     throw new GatewayError(
       400,
@@ -83,16 +66,32 @@ async function acceptInvitationInTx(
       "Personal organizations cannot accept additional members",
     );
   }
-  await tx`
-    UPDATE public.org_invitations
-    SET accepted_at = now()
-    WHERE id = ${inv.id}::uuid
+  const [existingMember] = await tx<{ user_id: string; suspended: boolean }[]>`
+    SELECT user_id, suspended
+    FROM public.org_members
+    WHERE organization_id = ${inv.organization_id}::uuid AND user_id = ${userId}::uuid
+    FOR UPDATE
   `;
-  await tx`
-    INSERT INTO public.org_members (organization_id, user_id, role, suspended)
-    VALUES (${inv.organization_id}::uuid, ${userId}::uuid, ${inv.role}, false)
-    ON CONFLICT (organization_id, user_id) DO NOTHING
-  `;
+  if (existingMember) {
+    throw new GatewayError(409, "already_member", "User is already a member of this organization");
+  }
+  try {
+    await tx`
+      INSERT INTO public.org_members (organization_id, user_id, role, suspended)
+      VALUES (${inv.organization_id}::uuid, ${userId}::uuid, ${inv.role}, false)
+    `;
+  } catch (error) {
+    if (extractPgCode(error) === "23505") {
+      throw new GatewayError(
+        409,
+        "already_member",
+        "User is already a member of this organization",
+      );
+    }
+    throw error;
+  }
+  await tx`UPDATE public.org_invitations SET accepted_at = now() WHERE id = ${inv.id}::uuid`;
+  await supersedePendingOrgInviteMailJobsInTx(tx, inv.id);
   await writeAuditLog(tx, {
     actorUserId: userId,
     organizationId: inv.organization_id,
@@ -105,45 +104,6 @@ async function acceptInvitationInTx(
   return { organization_id: inv.organization_id, role: inv.role };
 }
 
-export async function enqueueOrgInviteMailInTx(
-  tx: SQL,
-  input: {
-    readonly recipientEmail: string;
-    readonly organizationId: string;
-    readonly organizationName: string;
-    readonly invitationId: string;
-    readonly role: string;
-    readonly inviteToken: string;
-    readonly expiresAt: string;
-    readonly invitedByUserId: string;
-  },
-): Promise<void> {
-  const mailId = fastUuidV7();
-  await tx`
-    INSERT INTO public.mail_jobs (
-      id, recipient_email, template, subject, payload, status, attempts, next_attempt_at
-    )
-    VALUES (
-      ${mailId}::uuid,
-      ${input.recipientEmail.toLowerCase()},
-      'ORG_INVITE',
-      ${`Invitation to join ${input.organizationName} on Super Token Gateway`},
-      ${tx.json({
-        organization_id: input.organizationId,
-        organization_name: input.organizationName,
-        invitation_id: input.invitationId,
-        role: input.role,
-        invite_token: input.inviteToken,
-        expires_at: input.expiresAt,
-        invited_by_user_id: input.invitedByUserId,
-      })},
-      'PENDING',
-      0,
-      now()
-    )
-  `;
-}
-
 export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
 
@@ -151,20 +111,13 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
-    const rows = await deps.db<OrgInvitationView[]>`
-      SELECT
-        id,
-        organization_id,
-        invited_by_user_id,
-        email,
-        role,
-        to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-        to_char(accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.org_invitations
-      WHERE organization_id = ${orgId}::uuid
-      ORDER BY created_at DESC
-    `;
+    const rows = await deps.db.unsafe<OrgInvitationView[]>(
+      `SELECT ${ORG_INVITATION_COLUMNS}
+       FROM public.org_invitations
+       WHERE organization_id = $1::uuid
+       ORDER BY created_at DESC`,
+      [orgId],
+    );
     return c.json({ items: rows });
   });
 
@@ -184,11 +137,12 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
 
     const [invitation, smtpEnabled] = await Promise.all([
       deps.db.begin("isolation level read committed", async (tx) => {
-        const [orgRow] = await tx<{ kind: OrganizationKind; name: string }[]>`
-          SELECT kind, name FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
+        const [orgRow] = await tx<{ kind: OrganizationKind; name: string; disabled: boolean }[]>`
+          SELECT kind, name, disabled FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
         `;
         if (!orgRow)
           throw new GatewayError(404, "organization_not_found", "Organization not found");
+        if (orgRow.disabled) throw new GatewayError(403, "forbidden", "Organization is disabled");
         if (orgRow.kind === "PERSONAL") {
           throw new GatewayError(
             400,
@@ -226,33 +180,19 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
           );
         }
 
-        const [created] = await tx<OrgInvitationView[]>`
-          INSERT INTO public.org_invitations (
-            organization_id, invited_by_user_id, email, role, token_hash, expires_at
-          )
-          VALUES (
-            ${orgId}::uuid,
-            ${auth.user.id}::uuid,
-            ${input.email},
-            ${input.role},
-            ${tokenHash},
-            ${expiresAt}::timestamptz
-          )
-          RETURNING
-            id,
-            organization_id,
-            invited_by_user_id,
-            email,
-            role,
-            to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-            to_char(accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-        `;
+        const created = await insertOrgInvitationInTx(tx, {
+          organizationId: orgId,
+          invitedByUserId: auth.user.id,
+          email: input.email,
+          role: input.role,
+          tokenHash,
+          expiresAt,
+        });
         await enqueueOrgInviteMailInTx(tx, {
           recipientEmail: input.email,
           organizationId: orgId,
           organizationName: orgRow.name,
-          invitationId: created!.id,
+          invitationId: created.id,
           role: input.role,
           inviteToken: token,
           expiresAt,
@@ -263,13 +203,13 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
           organizationId: orgId,
           action: "org_invitation.create",
           targetType: "org_invitation",
-          targetId: created!.id,
+          targetId: created.id,
           payload: { email: input.email, role: input.role },
           ip,
         });
-        return created!;
+        return created;
       }),
-      readSmtpEnabled(deps.db),
+      readSmtpEnabled(deps.db, deps.config.smtpConfiguredFallback),
     ]);
     return c.json(
       {
@@ -294,12 +234,12 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
 
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
     const ip = getClientIp(c);
-
     const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [orgRow] = await tx<{ kind: OrganizationKind; name: string }[]>`
-        SELECT kind, name FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
+      const [orgRow] = await tx<{ kind: OrganizationKind; name: string; disabled: boolean }[]>`
+        SELECT kind, name, disabled FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
       `;
       if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      if (orgRow.disabled) throw new GatewayError(403, "forbidden", "Organization is disabled");
       if (orgRow.kind === "PERSONAL") {
         throw new GatewayError(
           400,
@@ -307,110 +247,21 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
           "Personal organizations cannot invite additional members",
         );
       }
-
-      const memberEmails = new Set(
-        (
-          await tx<{ email: string }[]>`
-            SELECT u.email
-            FROM public.org_members m
-            JOIN public.users u ON u.id = m.user_id
-            WHERE m.organization_id = ${orgId}::uuid
-          `
-        ).map((row) => row.email.toLowerCase()),
-      );
-      const pendingEmails = new Set(
-        (
-          await tx<{ email: string }[]>`
-            SELECT email
-            FROM public.org_invitations
-            WHERE organization_id = ${orgId}::uuid
-              AND accepted_at IS NULL
-              AND expires_at > now()
-          `
-        ).map((row) => row.email.toLowerCase()),
-      );
-
-      const seenInBatch = new Set<string>();
-      const created: { invitation: OrgInvitationView; token: string; invite_url: string }[] = [];
-      const skipped: { email: string; reason: string }[] = [];
-
-      for (const item of input.items) {
-        const email = item.email.toLowerCase();
-        if (seenInBatch.has(email)) {
-          skipped.push({ email, reason: "duplicate_in_batch" });
-          continue;
-        }
-        seenInBatch.add(email);
-        if (memberEmails.has(email)) {
-          skipped.push({ email, reason: "already_member" });
-          continue;
-        }
-        if (pendingEmails.has(email)) {
-          skipped.push({ email, reason: "invitation_already_pending" });
-          continue;
-        }
-        const token = generateOpaqueToken(32);
-        const tokenHash = hashSessionToken(token, deps.config.keyPepper);
-        const [inv] = await tx<OrgInvitationView[]>`
-          INSERT INTO public.org_invitations (
-            organization_id, invited_by_user_id, email, role, token_hash, expires_at
-          )
-          VALUES (
-            ${orgId}::uuid,
-            ${auth.user.id}::uuid,
-            ${email},
-            ${item.role},
-            ${tokenHash},
-            ${expiresAt}::timestamptz
-          )
-          RETURNING
-            id,
-            organization_id,
-            invited_by_user_id,
-            email,
-            role,
-            to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-            to_char(accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-        `;
-        await enqueueOrgInviteMailInTx(tx, {
-          recipientEmail: email,
-          organizationId: orgId,
-          organizationName: orgRow.name,
-          invitationId: inv!.id,
-          role: item.role,
-          inviteToken: token,
-          expiresAt,
-          invitedByUserId: auth.user.id,
-        });
-        pendingEmails.add(email);
-        created.push({ invitation: inv!, token, invite_url: buildInviteUrl(deps, token) });
-      }
-
-      if (created.length > 0) {
-        await writeAuditLog(tx, {
-          actorUserId: auth.user.id,
-          organizationId: orgId,
-          action: "org_invitation.batch_create",
-          targetType: "organization",
-          targetId: orgId,
-          payload: {
-            created_count: created.length,
-            skipped_count: skipped.length,
-            emails: created.map((entry) => entry.invitation.email),
-          },
-          ip,
-        });
-      }
-      return { created, skipped };
+      return createBatchInvitationsInTx(tx, deps, {
+        organizationId: orgId,
+        organizationName: orgRow.name,
+        actorUserId: auth.user.id,
+        items: input.items,
+        expiresAt,
+        ip,
+        generateToken: () => generateOpaqueToken(32),
+        hashToken: (tok) => hashSessionToken(tok, deps.config.keyPepper),
+      });
     });
 
-    const smtpEnabled = await readSmtpEnabled(deps.db);
+    const smtpEnabled = await readSmtpEnabled(deps.db, deps.config.smtpConfiguredFallback);
     return c.json(
-      {
-        ...outcome,
-        mail_delivery: smtpEnabled ? "queued" : "smtp_not_configured",
-      },
+      { ...outcome, mail_delivery: smtpEnabled ? "queued" : "smtp_not_configured" },
       201,
     );
   });
@@ -441,6 +292,7 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
         DELETE FROM public.org_invitations
         WHERE id = ${invitationId}::uuid AND organization_id = ${orgId}::uuid
       `;
+      await supersedePendingOrgInviteMailJobsInTx(tx, invitationId);
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
@@ -466,10 +318,11 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
     const ip = getClientIp(c);
 
     const invitation = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [orgRow] = await tx<{ name: string }[]>`
-        SELECT name FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
+      const [orgRow] = await tx<{ name: string; disabled: boolean }[]>`
+        SELECT name, disabled FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
       `;
       if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      if (orgRow.disabled) throw new GatewayError(403, "forbidden", "Organization is disabled");
       const [inv] = await tx<
         { id: string; email: string; role: string; accepted_at: string | null }[]
       >`
@@ -486,20 +339,14 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
           "Accepted invitations cannot be resent",
         );
       }
-      const [updated] = await tx<OrgInvitationView[]>`
-        UPDATE public.org_invitations
-        SET token_hash = ${tokenHash}, expires_at = ${expiresAt}::timestamptz
-        WHERE id = ${invitationId}::uuid AND organization_id = ${orgId}::uuid
-        RETURNING
-          id,
-          organization_id,
-          invited_by_user_id,
-          email,
-          role,
-          to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-          to_char(accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
+      const [updated] = await tx.unsafe<OrgInvitationView[]>(
+        `UPDATE public.org_invitations
+         SET token_hash = $1, expires_at = $2::timestamptz
+         WHERE id = $3::uuid AND organization_id = $4::uuid
+         RETURNING ${ORG_INVITATION_COLUMNS}`,
+        [tokenHash, expiresAt, invitationId, orgId],
+      );
+      await supersedePendingOrgInviteMailJobsInTx(tx, inv.id);
       await enqueueOrgInviteMailInTx(tx, {
         recipientEmail: inv.email,
         organizationId: orgId,
@@ -522,7 +369,7 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
       return updated!;
     });
 
-    const smtpEnabled = await readSmtpEnabled(deps.db);
+    const smtpEnabled = await readSmtpEnabled(deps.db, deps.config.smtpConfiguredFallback);
     return c.json({
       invitation,
       token,
@@ -537,80 +384,24 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
     if (!auth.user.email_verified) {
       return c.json({ items: [], email_verification_required: true });
     }
-    const rows = await deps.db<
-      (OrgInvitationView & {
-        organization_name: string;
-        organization_slug: string;
-        invited_by_email: string | null;
-        invited_by_name: string | null;
-      })[]
-    >`
-      SELECT
-        i.id,
-        i.organization_id,
-        o.name AS organization_name,
-        o.slug AS organization_slug,
-        i.invited_by_user_id,
-        inviter.email AS invited_by_email,
-        inviter.name AS invited_by_name,
-        i.email,
-        i.role,
-        to_char(i.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-        to_char(i.accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-        to_char(i.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.org_invitations i
-      JOIN public.organizations o ON o.id = i.organization_id
-      LEFT JOIN public.users inviter ON inviter.id = i.invited_by_user_id
-      WHERE lower(i.email) = lower(${auth.user.email})
-        AND i.accepted_at IS NULL
-        AND i.expires_at > now()
-        AND o.disabled = false
-      ORDER BY i.created_at DESC, i.id DESC
-    `;
-    return c.json({ items: rows });
+    return c.json({ items: await listPendingInvitationsForEmail(deps.db, auth.user.email) });
   });
 
   app.get("/api/v1/invitations/preview", async (c) => {
     const query = parseQuery(c, previewInvitationQuerySchema);
     const tokenHash = hashSessionToken(query.token, deps.config.keyPepper);
-    const [row] = await deps.db<
-      {
-        organization_name: string;
-        organization_slug: string;
-        role: OrgInvitationView["role"];
-        email: string;
-        expires_at: string;
-        accepted_at: string | null;
-        expired: boolean;
-      }[]
-    >`
-      SELECT
-        o.name AS organization_name,
-        o.slug AS organization_slug,
-        i.role,
-        i.email,
-        to_char(i.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-        to_char(i.accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-        (i.expires_at <= now()) AS expired
-      FROM public.org_invitations i
-      JOIN public.organizations o ON o.id = i.organization_id
-      WHERE i.token_hash = ${tokenHash}
-    `;
-    if (!row) {
-      throw new GatewayError(404, "invitation_not_found", "Invitation not found");
+    const row = await findInvitationPreviewByHash(deps.db, tokenHash);
+    if (!row) throw new GatewayError(404, "invitation_not_found", "Invitation not found");
+    if (row.organization_disabled) {
+      throw new GatewayError(403, "forbidden", "Organization is disabled");
     }
-    const status: "pending" | "accepted" | "expired" = row.accepted_at
-      ? "accepted"
-      : row.expired
-        ? "expired"
-        : "pending";
     return c.json({
       organization_name: row.organization_name,
       organization_slug: row.organization_slug,
       role: row.role,
       email_masked: maskEmailForPreview(row.email),
       expires_at: row.expires_at,
-      status,
+      status: row.accepted_at ? "accepted" : row.expired ? "expired" : "pending",
     });
   });
 
@@ -620,21 +411,11 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
     const tokenHash = hashSessionToken(input.token, deps.config.keyPepper);
     const ip = getClientIp(c);
     const accepted = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [inv] = await tx<(OrgInvitationView & { expired: boolean })[]>`
-        SELECT
-          id,
-          organization_id,
-          invited_by_user_id,
-          email,
-          role,
-          to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-          to_char(accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          (expires_at <= now()) AS expired
-        FROM public.org_invitations
-        WHERE token_hash = ${tokenHash}
-        FOR UPDATE
-      `;
+      const [inv] = await tx.unsafe<(OrgInvitationView & { expired: boolean })[]>(
+        `SELECT ${ORG_INVITATION_COLUMNS}, (expires_at <= now()) AS expired
+         FROM public.org_invitations WHERE token_hash = $1 FOR UPDATE`,
+        [tokenHash],
+      );
       return acceptInvitationInTx(tx, inv, auth.user.id, auth.user.email, ip);
     });
     return c.json({ accepted: true, ...accepted });
@@ -652,21 +433,11 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
     const invitationId = requireUuid(c.req.param("invitationId"), "invitationId");
     const ip = getClientIp(c);
     const accepted = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [inv] = await tx<(OrgInvitationView & { expired: boolean })[]>`
-        SELECT
-          id,
-          organization_id,
-          invited_by_user_id,
-          email,
-          role,
-          to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-          to_char(accepted_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS accepted_at,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          (expires_at <= now()) AS expired
-        FROM public.org_invitations
-        WHERE id = ${invitationId}::uuid
-        FOR UPDATE
-      `;
+      const [inv] = await tx.unsafe<(OrgInvitationView & { expired: boolean })[]>(
+        `SELECT ${ORG_INVITATION_COLUMNS}, (expires_at <= now()) AS expired
+         FROM public.org_invitations WHERE id = $1::uuid FOR UPDATE`,
+        [invitationId],
+      );
       return acceptInvitationInTx(tx, inv, auth.user.id, auth.user.email, ip);
     });
     return c.json({ accepted: true, ...accepted });

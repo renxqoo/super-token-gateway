@@ -1,5 +1,5 @@
+import { cn } from '@gateway/console-ui/lib/utils'
 import { Check } from 'lucide-react'
-import { cn } from '@/lib/utils'
 
 type QuickstartStepperProps = {
   step1Done: boolean

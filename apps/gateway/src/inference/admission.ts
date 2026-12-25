@@ -1,40 +1,27 @@
 import { extractCustomMetrics } from "@gateway/ai";
 import { isConversationalOperation } from "@gateway/ai/values";
-import {
-  admitWithHydration,
-  computeSpendWindowKey,
-  hydrateKeySpend,
-  hydrateMemberAllocation,
-  hydrateOrgBalance,
-  QuotaUnavailableError,
-  type RateLimitInfo,
-  type RenewHoldItem,
-  type ReserveRejectReason,
-  type ReserveRequest,
-} from "@gateway/billing";
+import { admitWithHydration, QuotaUnavailableError, type ReserveRequest } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
-import {
-  convertAtomsWithFx,
-  currencyDecimals as resolveCurrencyDecimals,
-  findActiveFx,
-  type CompiledSnapshot,
-} from "@gateway/kernel";
+import type { CompiledSnapshot } from "@gateway/kernel";
 import type { AuthenticatedApiKey } from "../auth.ts";
 import {
-  clampOutputForSnapshots,
   quoteMaxReservationAtoms,
   quoteReservationAtoms,
   resolveCustomerPricingSnapshot,
 } from "../pricing.ts";
 import { getPlanResolutionCache } from "../pricing-cache.ts";
-import {
-  buildRateLimitResponseHeaders,
-  GatewayAccessError,
-  resolveEffectiveRateLimits,
-} from "../rate-limit-headers.ts";
+import { resolveEffectiveRateLimits } from "../rate-limit-headers.ts";
 import type { DispatchCandidate } from "../routing.ts";
 import type { CatalogModel, GatewaySnapshot } from "../snapshot.ts";
 import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
+import {
+  computeAvailableBudgetAtoms,
+  computeRetryBudgetPlan,
+  isModelAffordableWithinBudget,
+  mapRejectReason,
+  resolveGlobalMinBalanceAtoms,
+} from "./admission-budget.ts";
+import { registerSharedHoldRenewal } from "./hold-renewer.ts";
 import {
   candidateRouteKey,
   type AdmittedRequest,
@@ -42,257 +29,7 @@ import {
   type GatewayDeps,
 } from "./types.ts";
 
-type ActiveHoldEntry = {
-  readonly orgId: string;
-  readonly requestId: string;
-  readonly ttlMs: number;
-  readonly intervalMs: number;
-  nextRenewAtMs: number;
-};
-
-type SharedHoldRenewer = {
-  readonly entries: Map<string, ActiveHoldEntry>;
-  timer: ReturnType<typeof setInterval> | null;
-  tickMs: number;
-};
-
-const holdRenewers = new WeakMap<GatewayDeps["quotaGuard"], SharedHoldRenewer>();
-
-export function registerSharedHoldRenewal(
-  quotaGuard: GatewayDeps["quotaGuard"],
-  orgId: string,
-  requestId: string,
-  ttlMs: number,
-  intervalMs: number,
-): () => void {
-  let renewer = holdRenewers.get(quotaGuard);
-  if (!renewer) {
-    renewer = { entries: new Map(), timer: null, tickMs: 0 };
-    holdRenewers.set(quotaGuard, renewer);
-  }
-  const safeInterval = Math.max(10, Math.trunc(intervalMs));
-  const desiredTick = Math.min(1000, Math.max(10, Math.floor(safeInterval / 2)));
-  const now = Date.now();
-  const initialDelayMs = Math.max(10, Math.round(safeInterval * (0.9 + Math.random() * 0.2)));
-  renewer.entries.set(requestId, {
-    orgId,
-    requestId,
-    ttlMs,
-    intervalMs: safeInterval,
-    nextRenewAtMs: now + initialDelayMs,
-  });
-  if (!renewer.timer || desiredTick < renewer.tickMs) {
-    if (renewer.timer) clearInterval(renewer.timer);
-    renewer.tickMs = desiredTick;
-    const currentRenewer = renewer;
-    const timer = setInterval(() => {
-      if (currentRenewer.entries.size === 0) {
-        clearInterval(timer);
-        if (currentRenewer.timer === timer) {
-          currentRenewer.timer = null;
-          currentRenewer.tickMs = 0;
-        }
-        return;
-      }
-      const tickNow = Date.now();
-      const due: RenewHoldItem[] = [];
-      for (const entry of currentRenewer.entries.values()) {
-        if (tickNow >= entry.nextRenewAtMs) {
-          entry.nextRenewAtMs = tickNow + entry.intervalMs;
-          due.push({
-            orgId: entry.orgId,
-            requestId: entry.requestId,
-            ttlMs: entry.ttlMs,
-          });
-        }
-      }
-      if (due.length > 0) {
-        void quotaGuard.renewHoldBatch(due).catch(() => undefined);
-      }
-    }, desiredTick);
-    timer.unref();
-    renewer.timer = timer;
-  }
-  let stopped = false;
-  return () => {
-    if (stopped) return;
-    stopped = true;
-    renewer.entries.delete(requestId);
-    if (renewer.entries.size === 0 && renewer.timer) {
-      clearInterval(renewer.timer);
-      renewer.timer = null;
-      renewer.tickMs = 0;
-    }
-  };
-}
-
-function mapRejectReason(
-  reason: ReserveRejectReason,
-  apiKey: AuthenticatedApiKey,
-  deps: GatewayDeps,
-  rateLimit: RateLimitInfo | undefined,
-): GatewayError {
-  switch (reason) {
-    case "KEY_REVOKED":
-      deps.apiKeyCache.invalidate(apiKey.keyHash);
-      return new GatewayError(401, "invalid_api_key", "API key has been revoked");
-    case "FROZEN_DEBT":
-      return new GatewayError(
-        402,
-        "account_frozen_debt",
-        "Organization wallet is frozen due to negative cash balance",
-      );
-    case "INSUFFICIENT_BALANCE":
-      return new GatewayError(402, "insufficient_balance", "Insufficient organization balance");
-    case "KEY_SPEND_LIMIT_EXCEEDED":
-      return new GatewayError(402, "spend_limit_exceeded", "API key spend limit exceeded");
-    case "MEMBER_ALLOCATION_EXCEEDED":
-      return new GatewayError(
-        402,
-        "member_allocation_exceeded",
-        "Member allocation exceeded or inactive",
-      );
-    case "ORG_CONCURRENCY_LIMIT":
-    case "KEY_CONCURRENCY_LIMIT":
-    case "ORG_MODEL_CONCURRENCY_LIMIT":
-    case "KEY_MODEL_CONCURRENCY_LIMIT":
-    case "RATE_LIMIT_RPM":
-    case "RATE_LIMIT_TPM": {
-      const scope =
-        rateLimit?.scope ??
-        (reason === "ORG_CONCURRENCY_LIMIT"
-          ? "org"
-          : reason === "ORG_MODEL_CONCURRENCY_LIMIT"
-            ? "org_model"
-            : reason === "KEY_MODEL_CONCURRENCY_LIMIT"
-              ? "key_model"
-              : "api_key");
-      const kind =
-        rateLimit?.limitKind ??
-        (reason === "RATE_LIMIT_RPM" ? "rpm" : reason === "RATE_LIMIT_TPM" ? "tpm" : "concurrency");
-      deps.metrics.recordRateLimitRejected(scope, kind);
-      const retryAfterMs = rateLimit?.retryAfterMs ?? 1_000;
-      const limitValue = rateLimit?.limitValue ?? 0;
-      const message =
-        reason === "ORG_CONCURRENCY_LIMIT"
-          ? "Organization concurrency limit reached"
-          : reason === "KEY_CONCURRENCY_LIMIT"
-            ? "API key concurrency limit reached"
-            : reason === "ORG_MODEL_CONCURRENCY_LIMIT"
-              ? "Organization model concurrency limit reached"
-              : reason === "KEY_MODEL_CONCURRENCY_LIMIT"
-                ? "API key model concurrency limit reached"
-                : reason === "RATE_LIMIT_RPM"
-                  ? "Request rate limit (RPM) exceeded"
-                  : "Token rate limit (TPM) exceeded";
-      return new GatewayAccessError(429, "rate_limit_exceeded", message, {
-        headers: buildRateLimitResponseHeaders(rateLimit, true),
-        extra: {
-          scope,
-          limit_kind: kind,
-          retry_after_ms: retryAfterMs,
-          details: {
-            limit_kind: kind,
-            scope,
-            limit: limitValue,
-            retry_after_ms: retryAfterMs,
-            ...(rateLimit?.singleRequestExceedsLimit
-              ? { reason: "single_request_exceeds_tpm_limit" }
-              : {}),
-          },
-        },
-      });
-    }
-    case "DUPLICATE_REQUEST":
-      return new GatewayError(409, "duplicate_request", "Duplicate in-flight request ID");
-  }
-}
-
-async function computeAvailableBudgetAtoms(input: {
-  deps: GatewayDeps;
-  apiKey: AuthenticatedApiKey;
-  minBalanceAtoms: bigint;
-  nowMs: number;
-}): Promise<bigint> {
-  const { deps, apiKey, minBalanceAtoms, nowMs } = input;
-  let orgState = await deps.quotaGuard.inspectOrgState(apiKey.organizationId);
-  if (!orgState) {
-    const snap = await hydrateOrgBalance(deps.db, apiKey.organizationId, nowMs);
-    await deps.quotaGuard.hydrateOrg(snap);
-    orgState = await deps.quotaGuard.inspectOrgState(apiKey.organizationId);
-  }
-  if (!orgState || orgState.frozenDebt) return 0n;
-  const orgAvailable = orgState.availAtoms - orgState.reservedAtoms;
-  if (orgAvailable <= 0n || orgAvailable < minBalanceAtoms) return 0n;
-
-  let budget = orgAvailable;
-  if (apiKey.spendLimitAtoms !== null && apiKey.spendLimitWindow) {
-    const windowKey = computeSpendWindowKey(apiKey.spendLimitWindow, nowMs);
-    let keyState = await deps.quotaGuard.inspectKeySpend(apiKey.id, windowKey);
-    if (!keyState) {
-      const snap = await hydrateKeySpend(deps.db, apiKey.id, windowKey);
-      await deps.quotaGuard.hydrateKey(snap, apiKey.spendLimitWindow);
-      keyState = await deps.quotaGuard.inspectKeySpend(apiKey.id, windowKey);
-    }
-    const keyHeadroom = keyState
-      ? apiKey.spendLimitAtoms - keyState.spentAtoms - keyState.reservedAtoms
-      : apiKey.spendLimitAtoms;
-    if (keyHeadroom <= 0n) return 0n;
-    if (keyHeadroom < budget) budget = keyHeadroom;
-  }
-  if (apiKey.memberUserId) {
-    let memState = await deps.quotaGuard.inspectMemberAllocation(
-      apiKey.organizationId,
-      apiKey.memberUserId,
-    );
-    if (!memState) {
-      const snap = await hydrateMemberAllocation(
-        deps.db,
-        apiKey.organizationId,
-        apiKey.memberUserId,
-      );
-      await deps.quotaGuard.hydrateMemberAllocation(snap);
-      memState = await deps.quotaGuard.inspectMemberAllocation(
-        apiKey.organizationId,
-        apiKey.memberUserId,
-      );
-    }
-    if (
-      !memState ||
-      memState.revoked ||
-      (memState.expiresAtMs > 0 && nowMs >= memState.expiresAtMs)
-    ) {
-      return 0n;
-    }
-    const memberHeadroom = memState.allocatedAtoms - memState.spentAtoms - memState.reservedAtoms;
-    if (memberHeadroom <= 0n) return 0n;
-    if (memberHeadroom < budget) budget = memberHeadroom;
-  }
-  return budget;
-}
-
-function resolveGlobalMinBalanceAtoms(
-  snapshot: GatewaySnapshot,
-  currency: string,
-  ratedAtMs: number,
-): bigint {
-  if (currency === "POINTS") return snapshot.settings.globalMinBalancePointsAtoms;
-  if (currency === "CNY" && snapshot.settings.globalMinBalanceCnyAtoms !== null) {
-    return snapshot.settings.globalMinBalanceCnyAtoms;
-  }
-  const baseUsd = snapshot.settings.globalMinBalanceUsdAtoms;
-  if (currency === "USD" || baseUsd <= 0n) return baseUsd;
-  const fx = findActiveFx(snapshot.pricingPlan, "USD", currency, ratedAtMs);
-  if (!fx) return 0n;
-  return convertAtomsWithFx({
-    atoms: baseUsd,
-    rateNumerator: fx.rate.numerator,
-    rateDenominator: fx.rate.denominator,
-    baseDecimals: resolveCurrencyDecimals("USD", snapshot.currencyDecimals),
-    quoteDecimals: resolveCurrencyDecimals(currency, snapshot.currencyDecimals),
-    rounding: "ceil",
-  });
-}
+export { registerSharedHoldRenewal } from "./hold-renewer.ts";
 
 function resolveChannelRegion(routingPolicy: { region?: unknown }): string | undefined {
   return typeof routingPolicy.region === "string" && routingPolicy.region.length > 0
@@ -494,7 +231,7 @@ export async function admitInferenceRequest(input: {
     decoded.reservationMeasurement,
     effectiveOutputBound,
   );
-  let admittedModels: CatalogModel[] = distinctModels;
+  let admittedModels: readonly CatalogModel[] = distinctModels;
 
   const effectiveLimits = resolveEffectiveRateLimits(apiKey, model, snapshot);
 
@@ -561,100 +298,37 @@ export async function admitInferenceRequest(input: {
         minBalanceAtoms,
         nowMs: result.nowMs,
       });
+      const plan = computeRetryBudgetPlan({
+        deps,
+        decoded,
+        availableBudgetAtoms,
+        canClampOutput,
+        effectiveOutputBound,
+        allPricedSnapshots,
+        distinctModels,
+        distinctRouteCandidates,
+        primaryCandidate,
+        primaryRouteSnap,
+        customerSnapshotsByRouteKey,
+        customerSnapshotsByModelId,
+      });
 
-      let retryEstAtoms: bigint | null = null;
-      let retryOutputBound = effectiveOutputBound;
-      let retryModels = distinctModels;
-
-      if (availableBudgetAtoms > 0n) {
-        if (canClampOutput) {
-          const clampedAll = clampOutputForSnapshots({
-            snapshots: allPricedSnapshots,
-            measurement: decoded.reservationMeasurement,
-            requestedOutputBound: effectiveOutputBound,
-            availableBudgetAtoms,
-            minClampedOutputTokens: deps.config.minClampedOutputTokens,
-            requiredOutputTokens: decoded.requiredOutputTokens,
-          });
-          if (clampedAll.affordable) {
-            retryEstAtoms = clampedAll.maxEstAtoms;
-            retryOutputBound = clampedAll.outputBound;
-          }
-        }
-
-        if (retryEstAtoms === null && distinctRouteCandidates.length > 1 && primaryRouteSnap) {
-          const primaryCost = quoteReservationAtoms(
+      if (plan.retryEstAtoms !== null) {
+        effectiveOutputBound = plan.retryOutputBound;
+        maxEstAtoms = plan.retryEstAtoms;
+        admittedModels = plan.retryModels.filter((m) =>
+          isModelAffordableWithinBudget({
+            modelId: m.id,
+            budgetAtoms: maxEstAtoms,
+            outputBound: effectiveOutputBound,
+            decoded,
+            primaryCandidate,
             primaryRouteSnap,
-            decoded.reservationMeasurement,
-            effectiveOutputBound,
-          );
-          if (primaryCost <= availableBudgetAtoms) {
-            retryEstAtoms = primaryCost;
-          }
-        }
-
-        if (retryEstAtoms === null && distinctModels.length > 1) {
-          const minOut = canClampOutput
-            ? Math.max(deps.config.minClampedOutputTokens, decoded.requiredOutputTokens)
-            : effectiveOutputBound;
-          const affordableModels = distinctModels.filter((m) => {
-            const snap = customerSnapshotsByModelId.get(m.id);
-            if (!snap) return true;
-            return (
-              quoteReservationAtoms(
-                snap,
-                decoded.reservationMeasurement,
-                Math.min(effectiveOutputBound, minOut),
-              ) <= availableBudgetAtoms
-            );
-          });
-          if (affordableModels.length > 0) {
-            const affordableSnapshots = affordableModels
-              .map((m) => customerSnapshotsByModelId.get(m.id) ?? null)
-              .filter((s): s is CompiledSnapshot => s !== null);
-            if (affordableSnapshots.length === 0) {
-              retryModels = affordableModels;
-              retryEstAtoms = 0n;
-            } else if (canClampOutput) {
-              const clampedSubset = clampOutputForSnapshots({
-                snapshots: affordableSnapshots,
-                measurement: decoded.reservationMeasurement,
-                requestedOutputBound: effectiveOutputBound,
-                availableBudgetAtoms,
-                minClampedOutputTokens: deps.config.minClampedOutputTokens,
-                requiredOutputTokens: decoded.requiredOutputTokens,
-              });
-              if (clampedSubset.affordable) {
-                retryModels = affordableModels;
-                retryEstAtoms = clampedSubset.maxEstAtoms;
-                retryOutputBound = clampedSubset.outputBound;
-              }
-            } else {
-              const subsetCost = quoteMaxReservationAtoms(
-                affordableSnapshots,
-                decoded.reservationMeasurement,
-                effectiveOutputBound,
-              );
-              if (subsetCost <= availableBudgetAtoms) {
-                retryModels = affordableModels;
-                retryEstAtoms = subsetCost;
-              }
-            }
-          }
-        }
-      }
-
-      if (retryEstAtoms !== null) {
-        effectiveOutputBound = retryOutputBound;
-        maxEstAtoms = retryEstAtoms;
-        admittedModels = retryModels.filter((m) => {
-          const snap = customerSnapshotsByModelId.get(m.id);
-          if (!snap) return true;
-          return (
-            quoteReservationAtoms(snap, decoded.reservationMeasurement, effectiveOutputBound) <=
-            maxEstAtoms
-          );
-        });
+            distinctRouteCandidates,
+            customerSnapshotsByRouteKey,
+            customerSnapshotsByModelId,
+          }),
+        );
         result = await admitWithHydration(
           deps.db,
           deps.quotaGuard,
@@ -684,17 +358,18 @@ export async function admitInferenceRequest(input: {
     admittedModelIds.add(admittedModels[0]!.id);
   } else {
     for (const m of admittedModels) {
-      const routeSnapForModel =
-        primaryCandidate && primaryCandidate.model.id === m.id
-          ? primaryRouteSnap
-          : customerSnapshotsByModelId.get(m.id);
       if (
-        !routeSnapForModel ||
-        quoteReservationAtoms(
-          routeSnapForModel,
-          decoded.reservationMeasurement,
-          effectiveOutputBound,
-        ) <= maxEstAtoms
+        isModelAffordableWithinBudget({
+          modelId: m.id,
+          budgetAtoms: maxEstAtoms,
+          outputBound: effectiveOutputBound,
+          decoded,
+          primaryCandidate,
+          primaryRouteSnap,
+          distinctRouteCandidates,
+          customerSnapshotsByRouteKey,
+          customerSnapshotsByModelId,
+        })
       ) {
         admittedModelIds.add(m.id);
       }

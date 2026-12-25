@@ -9,6 +9,7 @@ COPY apps/mock-providers/package.json apps/mock-providers/
 COPY apps/front-client/package.json apps/front-client/
 COPY apps/front-admin/package.json apps/front-admin/
 COPY packages/ai/package.json packages/ai/
+COPY packages/console-ui/package.json packages/console-ui/
 COPY packages/kernel/package.json packages/kernel/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/runtime/package.json packages/runtime/

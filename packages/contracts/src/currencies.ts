@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { currencySchema, positiveAtomsSchema } from "./billing.ts";
+import { currencySchema, positiveRationalPartSchema, queryBooleanSchema } from "./billing.ts";
 
 export const currencyKindSchema = z.enum(["FIAT", "VIRTUAL"]);
 export type CurrencyKindContract = z.infer<typeof currencyKindSchema>;
@@ -75,8 +75,8 @@ export const createFxRateVersionInputSchema = z
   .object({
     base_currency: currencySchema,
     quote_currency: currencySchema,
-    rate_numerator: positiveAtomsSchema,
-    rate_denominator: positiveAtomsSchema,
+    rate_numerator: positiveRationalPartSchema,
+    rate_denominator: positiveRationalPartSchema,
     effective_from: z.iso.datetime({ offset: true }).optional(),
     effective_to: z.iso.datetime({ offset: true }).nullable().optional(),
   })
@@ -112,16 +112,6 @@ export const createFxRateVersionInputSchema = z
 
 export type CreateFxRateVersionInput = z.infer<typeof createFxRateVersionInputSchema>;
 
-const queryBooleanSchema = z.preprocess((value) => {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") {
-    const lower = value.trim().toLowerCase();
-    if (lower === "true" || lower === "1") return true;
-    if (lower === "false" || lower === "0") return false;
-  }
-  return value;
-}, z.boolean());
-
 export const fxRateVersionsQuerySchema = z
   .object({
     base_currency: currencySchema.optional(),
@@ -146,8 +136,8 @@ export const fxRateVersionViewSchema = z
     id: z.uuid(),
     base_currency: currencySchema,
     quote_currency: currencySchema,
-    rate_numerator: positiveAtomsSchema,
-    rate_denominator: positiveAtomsSchema,
+    rate_numerator: positiveRationalPartSchema,
+    rate_denominator: positiveRationalPartSchema,
     effective_from: z.iso.datetime({ offset: true }),
     effective_to: z.iso.datetime({ offset: true }).nullable(),
     cancelled_at: z.iso.datetime({ offset: true }).nullable(),

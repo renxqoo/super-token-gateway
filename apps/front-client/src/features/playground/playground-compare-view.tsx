@@ -1,5 +1,9 @@
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { SectionCard } from '@/components/page/section-card'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
 import { TurnMetricsBadges } from './playground-metrics-badges'
 import { type RunResult } from './playground-types'
 

@@ -202,6 +202,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
         latencyMs,
         ttftMs: latencyMs,
         responseId: responseId.value,
+        ...(policyError ? { errorCode: policyError.code } : {}),
       });
       const outTokens = Number(usage.output_tokens ?? 0);
       deps.router.recordKeySuccess(candidate.channelKey.id);
@@ -328,8 +329,19 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
   };
 
   try {
+    const firstByteDeadlineMs = performance.now() + deps.config.firstContentTimeoutMs;
     while (!sawFirstByte) {
-      const readRes = await readGuard.read(deps.config.firstContentTimeoutMs);
+      const remainingMs = firstByteDeadlineMs - performance.now();
+      if (remainingMs <= 0) {
+        const timeoutErr = new ModelError(
+          504,
+          "first_content_timeout",
+          "Upstream first content timeout",
+        );
+        abortUpstream?.(timeoutErr);
+        throw timeoutErr;
+      }
+      const readRes = await readGuard.read(Math.max(1, Math.ceil(remainingMs)));
       if (readRes.done) {
         upstreamDone = true;
         const { events, error } = decoder.read(EMPTY_BYTES, true);
@@ -390,6 +402,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
         latencyMs,
         ttftMs: effectiveTtft,
         responseId: responseId.value,
+        ...(policyError ? { errorCode: policyError.code } : {}),
       });
       const outTokens = Number(usage.output_tokens ?? 0);
       deps.router.recordKeySuccess(candidate.channelKey.id);
@@ -462,6 +475,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
         latencyMs,
         ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
         responseId: responseId.value,
+        errorCode: error.code,
       });
       deps.router.recordKeySuccess(candidate.channelKey.id);
       ctx.attempts?.push({

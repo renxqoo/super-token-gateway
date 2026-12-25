@@ -1,28 +1,7 @@
 import { useMemo } from 'react'
 import { z } from 'zod'
 import { keysApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import {
-  type ApiKeyRecord,
-  type CreateApiKeyResponse,
-  type SpendLimitWindow,
-} from '@/api/keys'
-import { type MarketplaceModel } from '@/api/marketplace'
-import { type MemberAllocationSummary, type OrgKind } from '@/api/orgs'
-import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
-import {
-  atomsToDecimal,
-  currencyDecimalsFor,
-  currencyUnitLabel,
-  decimalToAtoms,
-  isValidCurrencyAmount,
-  resolveCurrencyMetadata,
-  type CurrencyCatalog,
-} from '@/lib/money'
-import { formatTagList, parseTagList } from '@/lib/tags'
-import { optionalDateTime, requiredText } from '@/lib/validation'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Amount } from '@/components/display/amount'
+import { Amount } from '@gateway/console-ui/display/amount'
 import {
   FormDialog,
   MultiSelectField,
@@ -31,7 +10,38 @@ import {
   TagInputField,
   TextareaField,
   TextField,
-} from '@/components/form'
+} from '@gateway/console-ui/form'
+import {
+  isoToLocalInput,
+  localInputToIso,
+} from '@gateway/console-ui/lib/datetime'
+import {
+  atomsToDecimal,
+  currencyDecimalsFor,
+  currencyUnitLabel,
+  decimalToAtoms,
+  isValidCurrencyAmount,
+  resolveCurrencyMetadata,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import { formatTagList, parseTagList } from '@gateway/console-ui/lib/tags'
+import {
+  optionalDateTime,
+  requiredText,
+} from '@gateway/console-ui/lib/validation'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { type SettlementCurrency } from '@gateway/kernel'
+import {
+  type ApiKeyRecord,
+  type CreateApiKeyResponse,
+  type SpendLimitWindow,
+} from '@/api/keys'
+import { type MarketplaceModel } from '@/api/marketplace'
+import { type MemberAllocationSummary, type OrgKind } from '@/api/orgs'
 import { KeyModelLimitsSection } from './key-model-limits-section'
 
 const optionalPosInt = (max: number) =>

@@ -18,6 +18,7 @@ import {
   getClientIp,
   parseJsonBody,
   parsePlatformSettingValue,
+  parsePositiveBigInt,
   TS_ISO_FMT,
   TS_ISO_US_FMT,
   writeAuditLog,
@@ -86,10 +87,14 @@ type EffectiveFxPayload = {
   readonly usd_to_cny: EffectiveCnyFxEntry | null;
 };
 
-function parsePositiveBigInt(raw: unknown, fallback: bigint): bigint {
-  if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return BigInt(raw);
-  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw.trim())) return BigInt(raw.trim());
-  return fallback;
+const MAX_POINTS_PER_USD = 1_000_000_000n;
+
+function toSafePointsPerUsdInt(numerator: bigint, denominator: bigint): number {
+  const halfDen = denominator / 2n;
+  const rounded = (numerator + halfDen) / denominator;
+  if (rounded < 1n) return 1;
+  if (rounded > MAX_POINTS_PER_USD) return Number(MAX_POINTS_PER_USD);
+  return Number(rounded);
 }
 
 function formatSettingsRows(
@@ -101,6 +106,10 @@ function formatSettingsRows(
     const val = parsePlatformSettingValue(row.value);
     if (row.key === "smtp_pass") {
       settings.smtp_pass_configured = typeof val === "string" && val.length > 0;
+      continue;
+    }
+    if (row.key.endsWith("_atoms") && (typeof val === "number" || typeof val === "bigint")) {
+      settings[row.key] = String(val);
       continue;
     }
     settings[row.key] = val;
@@ -160,7 +169,7 @@ async function loadSettingsWithEffectiveFx(sql: SQL): Promise<{
       BigInt(usdToPoints.rate_numerator),
       BigInt(usdToPoints.rate_denominator),
     );
-    settings.points_per_usd = Number(reduced.numerator) / Number(reduced.denominator);
+    settings.points_per_usd = toSafePointsPerUsdInt(reduced.numerator, reduced.denominator);
     usdToPointsView = {
       rate_numerator: usdToPoints.rate_numerator,
       rate_denominator: usdToPoints.rate_denominator,
@@ -168,6 +177,7 @@ async function loadSettingsWithEffectiveFx(sql: SQL): Promise<{
       effective_from: usdToPoints.effective_from,
     };
   } else {
+    settings.points_per_usd = toSafePointsPerUsdInt(fallbackPoints, 1n);
     usdToPointsView = {
       rate_numerator: fallbackPoints.toString(),
       rate_denominator: "1",
@@ -244,6 +254,12 @@ export function registerAdminSettingsRoutes(app: Hono<ConsoleEnv>, deps: Console
       }
 
       if (input.points_per_usd !== undefined) {
+        const [pointsCurrency] = await tx<{ code: string }[]>`
+          SELECT code FROM public.currencies WHERE code = 'POINTS'
+        `;
+        if (!pointsCurrency) {
+          throw new GatewayError(404, "currency_not_found", "Currency not found: POINTS");
+        }
         const [nowRow] = await tx<{ effective_from: string }[]>`
           SELECT to_char(now() AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS effective_from
         `;

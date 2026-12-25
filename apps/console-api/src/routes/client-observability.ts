@@ -5,15 +5,21 @@ import {
   type InferenceLogAttemptContract,
   type PricingSpecContract,
 } from "@gateway/contracts";
-import {
-  DEFAULT_CURRENCY_DECIMALS,
-  type CurrencyDecimalsMap,
-  type Rational,
-} from "@gateway/kernel";
+import { loadCurrencyDecimalsMap } from "@gateway/db";
+import type { Rational } from "@gateway/kernel";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { parseJsonField, parseQuery, requireUuid, TS_ISO_FMT, TS_ISO_US_FMT } from "../http.ts";
+import {
+  assertDateBounds,
+  parseJsonField,
+  parseQuery,
+  requireUuid,
+  roundNullable,
+  sliceCursorPage,
+  TS_ISO_FMT,
+  TS_ISO_US_FMT,
+} from "../http.ts";
 import type { ActiveFxRow } from "../pricing-compiler.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { registerClientAsyncTaskRoutes } from "./client-async-tasks.ts";
@@ -53,9 +59,24 @@ type EndpointRouteRow = {
   provider_preset: string;
   routing_policy: Record<string, unknown> | string;
   operations: string[] | null;
+};
+
+type EndpointLatencyRow = {
+  channel_id: string;
   avg_latency_ms: string | null;
   avg_ttft_ms: string | null;
 };
+
+type EndpointLatencyCacheEntry = {
+  readonly expiresAtMs: number;
+  readonly byChannel: ReadonlyMap<
+    string,
+    { readonly avgLatencyMs: number | null; readonly avgTtftMs: number | null }
+  >;
+};
+
+const ENDPOINT_LATENCY_CACHE_TTL_MS = 60_000;
+const ENDPOINT_LATENCY_CACHE_MAX_ENTRIES = 512;
 
 type RawPriceRow = {
   id: string;
@@ -121,14 +142,58 @@ function mapClientRequestLog(row: RawClientRequestLogRow) {
   };
 }
 
-function roundNullable(raw: string | null): number | null {
-  if (raw === null || raw === undefined) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
-}
-
 export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
+  const endpointLatencyCache = new Map<string, EndpointLatencyCacheEntry>();
+
+  async function loadCachedEndpointLatency(
+    publicId: string,
+    modelId: string,
+  ): Promise<EndpointLatencyCacheEntry["byChannel"]> {
+    const nowMs = Date.now();
+    const cached = endpointLatencyCache.get(publicId);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return cached.byChannel;
+    }
+    if (cached) endpointLatencyCache.delete(publicId);
+
+    const windowStartIso = new Date(nowMs - 24 * 3_600_000).toISOString();
+    const latencyRows = await deps.db<EndpointLatencyRow[]>`
+      SELECT
+        uc.channel_id,
+        avg(uc.latency_ms)::text AS avg_latency_ms,
+        (avg(uc.ttft_ms) FILTER (WHERE uc.ttft_ms IS NOT NULL))::text AS avg_ttft_ms
+      FROM public.usage_charges uc
+      WHERE uc.model_id = ${modelId}::uuid
+        AND uc.channel_id IS NOT NULL
+        AND uc.created_at >= ${windowStartIso}::timestamptz
+      GROUP BY uc.channel_id
+    `;
+    const byChannel = new Map<
+      string,
+      { readonly avgLatencyMs: number | null; readonly avgTtftMs: number | null }
+    >();
+    for (const row of latencyRows) {
+      byChannel.set(row.channel_id, {
+        avgLatencyMs: roundNullable(row.avg_latency_ms),
+        avgTtftMs: roundNullable(row.avg_ttft_ms),
+      });
+    }
+
+    for (const [key, entry] of endpointLatencyCache) {
+      if (entry.expiresAtMs <= nowMs) endpointLatencyCache.delete(key);
+    }
+    while (endpointLatencyCache.size >= ENDPOINT_LATENCY_CACHE_MAX_ENTRIES) {
+      const oldestKey = endpointLatencyCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      endpointLatencyCache.delete(oldestKey);
+    }
+    endpointLatencyCache.set(publicId, {
+      expiresAtMs: nowMs + ENDPOINT_LATENCY_CACHE_TTL_MS,
+      byChannel,
+    });
+    return byChannel;
+  }
 
   app.get("/api/v1/models/:publicId{.+}/endpoints", async (c) => {
     const rawParam = c.req.param("publicId");
@@ -170,8 +235,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
       throw new GatewayError(404, "model_not_found", `Model not found: ${publicId}`);
     }
 
-    const windowStartIso = new Date(Date.now() - 24 * 3_600_000).toISOString();
-    const [routeRows, priceRows, currencyRows, activeFxRows] = await Promise.all([
+    const [routeRows, latencyByChannel, priceRows, decimalsMap, activeFxRows] = await Promise.all([
       deps.db<EndpointRouteRow[]>`
         SELECT
           mr.id AS route_id,
@@ -179,23 +243,12 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
           ch.name AS channel_name,
           ch.provider_preset,
           ch.routing_policy,
-          mr.operations,
-          m24.avg_latency_ms::text,
-          m24.avg_ttft_ms::text
+          mr.operations
         FROM public.model_routes mr
         JOIN public.channels ch ON ch.id = mr.channel_id
         LEFT JOIN public.channel_runtime_overrides cro
           ON cro.channel_id = ch.id
           AND (cro.expires_at IS NULL OR cro.expires_at > now())
-        LEFT JOIN LATERAL (
-          SELECT
-            avg(uc.latency_ms) AS avg_latency_ms,
-            avg(uc.ttft_ms) FILTER (WHERE uc.ttft_ms IS NOT NULL) AS avg_ttft_ms
-          FROM public.usage_charges uc
-          WHERE uc.channel_id = ch.id
-            AND uc.model_id = ${model.id}::uuid
-            AND uc.created_at >= ${windowStartIso}::timestamptz
-        ) m24 ON true
         WHERE mr.model_id = ${model.id}::uuid
           AND mr.enabled = true
           AND mr.weight > 0
@@ -207,6 +260,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
           mr.weight DESC,
           mr.id ASC
       `,
+      loadCachedEndpointLatency(model.public_id, model.id),
       deps.db<RawPriceRow[]>`
         SELECT id, operation, currency, basis, rates, pricing_spec
         FROM (
@@ -230,9 +284,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
         ) latest
         WHERE latest.effective_to IS NULL OR latest.effective_to > now()
       `,
-      deps.db<{ code: string; decimals: number }[]>`
-        SELECT code, decimals FROM public.currencies ORDER BY code ASC
-      `,
+      loadCurrencyDecimalsMap(deps.db),
       deps.db<ActiveFxRow[]>`
         SELECT
           id, base_currency, quote_currency,
@@ -247,9 +299,6 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
       `,
     ]);
 
-    const decimalsMutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
-    for (const cur of currencyRows) decimalsMutable[cur.code] = Number(cur.decimals);
-    const decimalsMap: CurrencyDecimalsMap = decimalsMutable;
     const displayCurrency =
       requestedCurrency && Object.hasOwn(decimalsMap, requestedCurrency)
         ? requestedCurrency
@@ -294,6 +343,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
             ? modelAllowedOps
             : fallbackCaps;
 
+      const latency = latencyByChannel.get(row.channel_id);
       return {
         name: `${model.display_name} | ${row.channel_name}`,
         provider_name: row.channel_name,
@@ -304,8 +354,8 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
         zdr,
         data_collection: dataCollection,
         region,
-        latency_ms: roundNullable(row.avg_latency_ms),
-        ttft_ms: roundNullable(row.avg_ttft_ms),
+        latency_ms: latency?.avgLatencyMs ?? null,
+        ttft_ms: latency?.avgTtftMs ?? null,
         pricing: publicPricing,
       };
     });
@@ -325,8 +375,8 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
     const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
     const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
     const query = parseQuery(c, clientRequestLogsQuerySchema);
-    if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) {
-      throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
+    if (query.from && query.to) {
+      assertDateBounds(query.from, query.to, 93);
     }
 
     const modelFilter = query.model ?? query.model_public_id ?? null;
@@ -380,21 +430,17 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
       LIMIT ${query.limit + 1}
     `;
 
-    const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit);
-    const items = sliced.map(mapClientRequestLog);
-    const lastRaw = sliced.at(-1);
-    return c.json({
-      items,
-      next_cursor:
-        hasMore && lastRaw
-          ? {
-              before_started_at: lastRaw.cursor_ts ?? lastRaw.started_at,
-              before_id: lastRaw.request_id,
-              before_request_id: lastRaw.request_id,
-            }
-          : null,
-    });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (lastRaw) => ({
+        before_started_at: lastRaw.cursor_ts ?? lastRaw.started_at,
+        before_id: lastRaw.request_id,
+        before_request_id: lastRaw.request_id,
+      }),
+      mapClientRequestLog,
+    );
+    return c.json({ items: page.items, next_cursor: page.nextCursor });
   });
 
   app.get("/api/v1/orgs/:orgId/request-logs/:requestId", requireClient, async (c) => {

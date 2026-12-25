@@ -1,6 +1,35 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { observabilityApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { JsonView } from '@gateway/console-ui/display/json-view'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { FilterToolbar } from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@gateway/console-ui/ui/tabs'
 import { Eye, Gavel, Search } from 'lucide-react'
 import {
   type AdminAsyncTask,
@@ -9,39 +38,10 @@ import {
   type AsyncTaskStatus,
 } from '@/api/observability'
 import { type KeysetCursor } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
-import { uuidSchema } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
 import { ProviderBadge } from '@/components/display/provider-badge'
 import { StatusBadge } from '@/components/display/status-badge'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { FilterToolbar } from '@/components/page/filter-toolbar'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
 import { ResolveAsyncTaskDialog } from './resolve-async-task-dialog'
 
 const TASK_STATUSES: readonly AsyncTaskStatus[] = [

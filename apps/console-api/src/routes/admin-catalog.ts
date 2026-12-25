@@ -4,8 +4,6 @@ import {
   GatewayError,
   updateModelInputSchema,
   updateModelRouteInputSchema,
-  type ModelRouteView,
-  type ModelView,
 } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
 import type { Hono } from "hono";
@@ -14,80 +12,18 @@ import {
   createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
-  parseJsonField,
   requireUuid,
-  TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  mapModel,
+  mapRoute,
+  MODEL_COLUMNS,
+  ROUTE_COLUMNS,
+  type RawModelRow,
+  type RawRouteRow,
+} from "../lib/catalog-queries.ts";
 import { createSessionMiddleware } from "../security.ts";
-
-const MODEL_COLUMNS = `
-  id,
-  public_id,
-  display_name,
-  provider_family,
-  capabilities,
-  allowed_operations,
-  context_window,
-  max_output_tokens,
-  default_rpm_limit,
-  default_tpm_limit::text AS default_tpm_limit,
-  default_max_concurrency,
-  enabled,
-  to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-`;
-
-type RawModelRow = Omit<ModelView, "default_tpm_limit"> & {
-  default_tpm_limit: string | number | null;
-};
-
-function mapModel(row: RawModelRow): ModelView {
-  return {
-    ...row,
-    default_rpm_limit: row.default_rpm_limit ?? null,
-    default_tpm_limit:
-      row.default_tpm_limit !== null && row.default_tpm_limit !== undefined
-        ? Number(row.default_tpm_limit)
-        : null,
-    default_max_concurrency: row.default_max_concurrency ?? null,
-  };
-}
-
-const ROUTE_COLUMNS = `
-  id,
-  model_id,
-  channel_id,
-  upstream_model_id,
-  operations,
-  request_policy,
-  retry_policy,
-  fallback_subsidy_policy,
-  priority,
-  weight,
-  enabled
-`;
-
-type RawRouteRow = Omit<
-  ModelRouteView,
-  "request_policy" | "retry_policy" | "fallback_subsidy_policy"
-> & {
-  request_policy: Record<string, unknown> | string;
-  retry_policy: Record<string, unknown> | string;
-  fallback_subsidy_policy: Record<string, unknown> | string;
-};
-
-function mapRoute(row: RawRouteRow): ModelRouteView {
-  return {
-    ...row,
-    operations: Array.isArray(row.operations) ? row.operations : [],
-    request_policy: parseJsonField<Record<string, unknown>>(row.request_policy, {}),
-    retry_policy: parseJsonField<Record<string, unknown>>(row.retry_policy, {}),
-    fallback_subsidy_policy: parseJsonField<Record<string, unknown>>(
-      row.fallback_subsidy_policy,
-      {},
-    ),
-  };
-}
 
 export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
@@ -152,8 +88,9 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const update = createSqlUpdateBuilder();
     if (input.display_name !== undefined) update.set("display_name", input.display_name);
     if (input.provider_family !== undefined) update.set("provider_family", input.provider_family);
-    if (input.capabilities !== undefined)
+    if (input.capabilities !== undefined) {
       update.set("capabilities", input.capabilities, "::text[]");
+    }
     if (input.allowed_operations !== undefined) {
       update.set("allowed_operations", input.allowed_operations, "::text[]");
     }

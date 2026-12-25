@@ -87,15 +87,14 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       if (q.includes("AS current_month")) {
         return [{ current_month: "2026-12" }];
       }
-      if (q.includes("SELECT c.relname")) {
-        return includeFuturePartitions
-          ? [
-              { relname: "usage_charges_202612" },
-              { relname: "usage_charges_202701" },
-              { relname: "usage_charges_202702" },
-              { relname: "usage_charges_202703" },
-            ]
-          : [{ relname: "usage_charges_202612" }];
+      if (q.includes("AS parent_name")) {
+        const months = includeFuturePartitions
+          ? ["202612", "202701", "202702", "202703"]
+          : ["202612"];
+        return months.flatMap((m) => [
+          { parent_name: "usage_charges", child_name: `usage_charges_${m}` },
+          { parent_name: "inference_request_logs", child_name: `inference_request_logs_${m}` },
+        ]);
       }
       return [{ schema_version: SCHEMA_VERSION, current_ready: true, next_ready: true }];
     }, {}) as unknown as SQL;
@@ -175,12 +174,16 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
             },
           ];
         }
-        if (sqlText.includes("FROM public.usage_daily_rollups")) {
-          const channelId = values[0];
-          if (channelId === "01960000-0000-7000-8000-000000000001") {
-            return [{ spent_usd_atoms: "1500000000" }];
-          }
-          return [{ spent_usd_atoms: "100000000" }];
+        if (sqlText.includes("FROM public.usage_charges")) {
+          const atoms =
+            values[0] === "01960000-0000-7000-8000-000000000001" ? "1500000000" : "100000000";
+          return [
+            {
+              supplier_currency: "USD",
+              supplier_cost_atoms: atoms,
+              supplier_cost_usd_atoms: atoms,
+            },
+          ];
         }
         if (sqlText.startsWith("UPDATE public.channels")) {
           return [{ id: String(values[1]) }];
@@ -242,8 +245,14 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
             },
           ];
         }
-        if (sqlText.includes("FROM public.usage_daily_rollups")) {
-          return [{ spent_usd_atoms: "200" }];
+        if (sqlText.includes("FROM public.usage_charges")) {
+          return [
+            {
+              supplier_currency: "USD",
+              supplier_cost_atoms: "200",
+              supplier_cost_usd_atoms: "200",
+            },
+          ];
         }
         if (sqlText.startsWith("UPDATE public.channels")) {
           return [{ id: String(values[1]) }];
@@ -332,8 +341,13 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       expect(res.keysRecovered).toBe(1);
       expect(queries[0]).toContain("AND k.cooldown_until <= now()");
       const updates = queries.filter((q) => q.startsWith("UPDATE public.channel_keys"));
-      expect(updates).toHaveLength(1);
-      expect(updates[0]).toContain("AND cooldown_until =");
+      const recoveryUpdates = updates.filter((q) => q.includes("cooldown_until = NULL"));
+      const backoffUpdates = updates.filter((q) => q.includes("make_interval(secs =>"));
+      expect(recoveryUpdates).toHaveLength(1);
+      expect(recoveryUpdates[0]).toContain("AND cooldown_until =");
+      expect(backoffUpdates).toHaveLength(1);
+      expect(backoffUpdates[0]).toContain("consecutive_failures = consecutive_failures + 1");
+      expect(backoffUpdates[0]).toContain("AND cooldown_until =");
     } finally {
       probeServer.stop(true);
     }
@@ -400,6 +414,7 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       async (strings: TemplateStringsArray) => {
         const q = strings.join("?").replace(/\s+/g, " ").trim();
         queries.push(q);
+        if (q.includes("FROM public.currencies")) return [{ code: "USD", decimals: 9 }];
         return [
           {
             model_id: "01960000-0000-7000-8000-0000000000m1",
@@ -741,37 +756,31 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
   test("symptom P2-1: runAlertsAndMailJob blocks trailing-dot localhost and internal webhook hostnames via safeFetch", async () => {
     const updatedErrors: string[] = [];
     let fetchCalls = 0;
-    const mockDb = Object.assign(
-      async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const q = strings.join("?").replace(/\s+/g, " ").trim();
-        if (q.includes("FROM public.alert_deliveries d")) {
-          return [
-            {
-              id: "01960000-0000-7000-8000-0000000000a1",
-              rule_id: "01960000-0000-7000-8000-0000000000b1",
-              organization_id: "01960000-0000-7000-8000-0000000000c1",
-              webhook_url: "https://localhost./hook",
-              payload: { event: "alert.low_balance" },
-              attempts: 4,
-            },
-            {
-              id: "01960000-0000-7000-8000-0000000000a2",
-              rule_id: "01960000-0000-7000-8000-0000000000b2",
-              organization_id: "01960000-0000-7000-8000-0000000000c1",
-              webhook_url: "https://metadata.google.internal/computeMetadata/v1/",
-              payload: { event: "alert.low_balance" },
-              attempts: 4,
-            },
-          ];
-        }
-        if (q.startsWith("UPDATE public.alert_deliveries")) {
-          updatedErrors.push(String(values[2] ?? ""));
-          return [];
-        }
+    const queryFn = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const q = strings.join("?").replace(/\s+/g, " ").trim();
+      if (q.includes("FROM public.alert_deliveries d")) {
+        return [
+          ["a1", "b1", "https://localhost./hook"],
+          ["a2", "b2", "https://metadata.google.internal/computeMetadata/v1/"],
+        ].map(([idSuf, ruleSuf, webhook_url]) => ({
+          id: `01960000-0000-7000-8000-0000000000${idSuf}`,
+          rule_id: `01960000-0000-7000-8000-0000000000${ruleSuf}`,
+          organization_id: "01960000-0000-7000-8000-0000000000c1",
+          webhook_url,
+          payload: { event: "alert.low_balance" },
+          attempts: 4,
+        }));
+      }
+      if (q.startsWith("UPDATE public.alert_deliveries")) {
+        updatedErrors.push(String(values[2] ?? ""));
         return [];
-      },
-      { json: (v: unknown) => v },
-    ) as unknown as SQL;
+      }
+      return [];
+    };
+    const mockDb = Object.assign(queryFn, {
+      json: (v: unknown) => v,
+      begin: async (_iso: string, fn: (tx: unknown) => Promise<unknown>) => fn(queryFn),
+    }) as unknown as SQL;
 
     const summary = await runAlertsAndMailJob(mockDb, {
       nowMs: Date.UTC(2026, 11, 24, 12, 0, 0),

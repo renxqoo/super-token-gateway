@@ -2,18 +2,19 @@ import { useMemo, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi } from '@/api'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { JsonView } from '@gateway/console-ui/display/json-view'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
 import { RotateCcw, Search } from 'lucide-react'
 import { type CreatedCursor } from '@/api/billing'
 import { type OrgAuditLog } from '@/api/enterprise'
-import { formatDateTime } from '@/lib/datetime'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
-import { DataGrid } from '@/components/resource-table'
 
 export function OrgAuditPanel({
   orgId,
@@ -163,17 +164,26 @@ export function OrgAuditPanel({
         </Button>
       </form>
 
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        getRowId={(row) => row.id}
-        loading={auditQuery.isPending}
-        emptyText={
-          isPersonal
-            ? '当前条件下暂无操作审计日志记录。'
-            : '当前条件下暂无组织审计日志记录。'
-        }
-      />
+      {auditQuery.isError && (
+        <ErrorAlert
+          error={auditQuery.error}
+          onRetry={() => void auditQuery.refetch()}
+        />
+      )}
+
+      {(!auditQuery.isError || auditQuery.data !== undefined) && (
+        <DataGrid
+          rows={rows}
+          columns={columns}
+          getRowId={(row) => row.id}
+          loading={auditQuery.isPending}
+          emptyText={
+            isPersonal
+              ? '当前条件下暂无操作审计日志记录。'
+              : '当前条件下暂无组织审计日志记录。'
+          }
+        />
+      )}
 
       {auditQuery.hasNextPage && (
         <div className='flex justify-center'>

@@ -2,29 +2,41 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { enterpriseApi } from '@/api'
 import { type PlaygroundOperation } from '@gateway/ai/values'
-import { Bookmark, Save, Trash2 } from 'lucide-react'
-import { toast } from 'sonner'
-import { describeError } from '@/lib/api-error'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import {
+  ROUTING_SUFFIXES,
+  type OptionalRoutingSuffix,
+  type RoutingSuffix,
+} from '@gateway/console-ui/lib/playground-utils'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { Bookmark, Save, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
+import { describeError } from '@/lib/api-error'
 
 export type SavedPlaygroundPreset = {
   protocol: PlaygroundOperation
   model: string
-  suffix: '' | ':floor' | ':nitro' | ':thinking'
+  suffix: OptionalRoutingSuffix
   maxTokens: string
   temperature: string
   stream: boolean
   systemPrompt: string
   userPrompt: string
+}
+
+function isRoutingSuffix(value: unknown): value is RoutingSuffix {
+  return (
+    typeof value === 'string' &&
+    (ROUTING_SUFFIXES as readonly string[]).includes(value)
+  )
 }
 
 function parsePresets(
@@ -39,12 +51,7 @@ function parsePresets(
     out[name] = {
       protocol: rec.protocol as PlaygroundOperation,
       model: typeof rec.model === 'string' ? rec.model : '',
-      suffix:
-        rec.suffix === ':floor' ||
-        rec.suffix === ':nitro' ||
-        rec.suffix === ':thinking'
-          ? rec.suffix
-          : '',
+      suffix: isRoutingSuffix(rec.suffix) ? rec.suffix : '',
       maxTokens: typeof rec.maxTokens === 'string' ? rec.maxTokens : '512',
       temperature:
         typeof rec.temperature === 'string' ? rec.temperature : '0.7',

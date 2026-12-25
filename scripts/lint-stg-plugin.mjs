@@ -58,11 +58,15 @@ function isBackendAppFile(filename) {
 }
 
 function isBackendCodeFile(filename) {
+  if (filename.includes("/packages/console-ui/")) return false;
   return isBackendAppFile(filename) || /\/packages\/[^/]+\/src\//.test(filename);
 }
 
 function isFrontendAppFile(filename) {
-  return /\/apps\/front-(?:admin|client)\/src\//.test(filename);
+  return (
+    /\/apps\/front-(?:admin|client)\/src\//.test(filename) ||
+    /\/packages\/console-ui\/src\//.test(filename)
+  );
 }
 
 function getStaticString(node) {

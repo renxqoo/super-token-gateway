@@ -1,4 +1,4 @@
-import { cn } from '@/lib/utils'
+import { cn } from '@gateway/console-ui/lib/utils'
 
 type ProviderFamily =
   | 'anthropic'

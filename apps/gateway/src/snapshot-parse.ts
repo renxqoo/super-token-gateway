@@ -1,6 +1,7 @@
 import { operations as ALL_OPERATIONS, type Operation } from "@gateway/ai/values";
 import type { FallbackSubsidyPolicy } from "@gateway/db";
 import { parseJsonField } from "@gateway/kernel";
+import type { PlatformSettings } from "./snapshot-types.ts";
 
 export { parseJsonField };
 
@@ -103,6 +104,57 @@ export function parseFallbackSubsidyPolicy(
     maxSubsidyPerRequestAtoms: maxPerReq,
     maxSubsidyPerHourAtoms: maxPerHour,
   };
+}
+
+export function parsePlatformSettings(
+  settingRows: readonly { key: string; value: unknown }[],
+): PlatformSettings {
+  const settingsMap = new Map<string, unknown>(
+    settingRows.map((row) => [row.key, parseJsonField(row.value, row.value)]),
+  );
+  const rawCurrency = settingsMap.get("default_settlement_currency");
+  return {
+    defaultSettlementCurrency:
+      typeof rawCurrency === "string" && rawCurrency.length > 0 ? rawCurrency : "USD",
+    globalMinBalanceUsdAtoms: parseBigIntSetting(
+      settingsMap.get("global_min_balance_usd_atoms"),
+      0n,
+      0n,
+    ),
+    globalMinBalanceCnyAtoms: parseOptionalBigIntSetting(
+      settingsMap.get("global_min_balance_cny_atoms"),
+      0n,
+    ),
+    globalMinBalancePointsAtoms: parseBigIntSetting(
+      settingsMap.get("global_min_balance_points_atoms"),
+      0n,
+      0n,
+    ),
+    reservationOutputCapTokens: parseOptionalBoundedIntSetting(
+      settingsMap.get("reservation_output_cap_tokens"),
+      64,
+      1_000_000,
+    ),
+    defaultOrgRpm: parseOptionalBoundedIntSetting(
+      settingsMap.get("default_org_rpm"),
+      1,
+      10_000_000,
+    ),
+    defaultOrgTpm: parseOptionalBigIntSetting(settingsMap.get("default_org_tpm"), 1n),
+    gatewayIpAuthFailLimit:
+      parseOptionalBoundedIntSetting(settingsMap.get("gateway_ip_auth_fail_limit"), 0, 100_000) ??
+      30,
+    gatewayIpAuthBlockSec:
+      parseOptionalBoundedIntSetting(settingsMap.get("gateway_ip_auth_block_sec"), 10, 86_400) ??
+      300,
+    gatewayIpRpmLimit:
+      parseOptionalBoundedIntSetting(settingsMap.get("gateway_ip_rpm_limit"), 0, 1_000_000) ?? 0,
+  };
+}
+
+export function filterNonEmptyStrings(raw: string[] | null | undefined): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
 }
 
 export function parseOptionalObject<T extends Record<string, unknown>>(

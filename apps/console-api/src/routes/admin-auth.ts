@@ -1,5 +1,4 @@
-import { emailLoginInputSchema, GatewayError, type AuthUserView } from "@gateway/contracts";
-import type { UserRole } from "@gateway/db";
+import { emailLoginInputSchema, GatewayError } from "@gateway/contracts";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
@@ -9,7 +8,6 @@ import {
   TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
-import { registerAccountSecurityRoutes } from "./auth-account.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -20,31 +18,7 @@ import {
   revokePriorSessionCookie,
   verifyPassword,
 } from "../security.ts";
-
-type AdminUserRow = {
-  id: string;
-  email: string;
-  email_verified: boolean;
-  password_hash: string | null;
-  name: string;
-  avatar_url: string | null;
-  role: UserRole;
-  disabled: boolean;
-  created_at: string;
-};
-
-function toUserView(row: AdminUserRow): AuthUserView {
-  return {
-    id: row.id,
-    email: row.email,
-    email_verified: row.email_verified,
-    name: row.name,
-    avatar_url: row.avatar_url,
-    role: row.role,
-    disabled: row.disabled,
-    created_at: row.created_at,
-  };
-}
+import { registerAccountSecurityRoutes, toUserView, type UserAuthRow } from "./auth-account.ts";
 
 export function registerAdminAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
@@ -81,7 +55,7 @@ export function registerAdminAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       );
     }
 
-    const [row] = await deps.db<AdminUserRow[]>`
+    const [row] = await deps.db<UserAuthRow[]>`
       SELECT
         id,
         email,
@@ -165,31 +139,35 @@ export function registerAdminAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       ip: rateLimitIp,
       email: input.email,
     });
-    await revokePriorSessionCookie({
-      sql: deps.db,
-      config: deps.config,
-      audience: "admin",
-      cookieHeader: c.req.header("cookie"),
-    });
-    const sessionResult = await createSessionRecord({
-      sql: deps.db,
-      config: deps.config,
-      userId: row.id,
-      audience: "admin",
-      ip,
-      userAgent,
-    });
-    await writeAuditLog(deps.db, {
-      actorUserId: row.id,
-      action: "admin_auth.login_success",
-      targetType: "admin_auth",
-      targetId: row.id,
-      payload: {
-        email: row.email,
+    const cookieHeader = c.req.header("cookie");
+    const sessionResult = await deps.db.begin("isolation level read committed", async (tx) => {
+      await revokePriorSessionCookie({
+        sql: tx,
+        config: deps.config,
+        audience: "admin",
+        cookieHeader,
+      });
+      const created = await createSessionRecord({
+        sql: tx,
+        config: deps.config,
+        userId: row.id,
+        audience: "admin",
         ip,
-        user_agent: userAgent,
-      },
-      ip,
+        userAgent,
+      });
+      await writeAuditLog(tx, {
+        actorUserId: row.id,
+        action: "admin_auth.login_success",
+        targetType: "admin_auth",
+        targetId: row.id,
+        payload: {
+          email: row.email,
+          ip,
+          user_agent: userAgent,
+        },
+        ip,
+      });
+      return created;
     });
     appendSetCookie(c, sessionResult.cookieHeader);
     return c.json({ user: toUserView(row), session: sessionResult.session });

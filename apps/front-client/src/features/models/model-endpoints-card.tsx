@@ -2,13 +2,13 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { observabilityApi } from '@/api'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
 import { ShieldCheck } from 'lucide-react'
 import { type ModelEndpointItem } from '@/api/observability'
-import { Badge } from '@/components/ui/badge'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
 
 type EndpointRow = ModelEndpointItem & {
   row_key: string

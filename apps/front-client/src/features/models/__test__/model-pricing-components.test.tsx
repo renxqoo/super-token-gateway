@@ -1,4 +1,5 @@
 import '@/styles/index.css'
+import { type CurrencyMetadata } from '@gateway/console-ui/lib/money'
 import { describe, expect, it } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
@@ -8,7 +9,6 @@ import {
   type PublicRateCardView,
   type PublicTimeWindowModifierView,
 } from '@/api/marketplace'
-import { type CurrencyMetadata } from '@/lib/money'
 import { ModelCostEstimate } from '../model-cost-estimate'
 import { ModelPriceMatrix } from '../model-price-matrix'
 import { summarizeModelPricing } from '../model-pricing'

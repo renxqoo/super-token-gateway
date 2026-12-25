@@ -2,14 +2,17 @@ import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
+import { DirectionProvider } from '@gateway/console-ui/context/direction-provider'
+import { ThemeProvider } from '@gateway/console-ui/context/theme-provider'
+import { resetCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
+import { createServerErrorHandler } from '@gateway/console-ui/lib/handle-server-error'
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
-import { handleServerError } from '@/lib/handle-server-error'
-import { safeRedirect } from '@/lib/safe-redirect'
-import { DirectionProvider } from './context/direction-provider'
-import { ThemeProvider } from './context/theme-provider'
 import { routeTree } from './routeTree.gen'
 import './styles/index.css'
+
+const handleServerError = createServerErrorHandler(describeError)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,10 +37,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
-useAuthStore.subscribe((state, previous) => {
-  if (state.session?.session.id === previous.session?.session.id) return
-  queryClient.clear()
-  if (state.session) return
+let prevUserId: string | null = useAuthStore.getState().session?.user.id ?? null
+
+useAuthStore.subscribe((state) => {
+  const nextUserId = state.session?.user.id ?? null
+  const previousUserId = prevUserId
+  prevUserId = nextUserId
+  if (previousUserId === nextUserId) return
+  if (previousUserId !== null) {
+    queryClient.clear()
+    resetCurrencyRegistry()
+  }
+  if (nextUserId !== null) return
   const { href, pathname } = router.state.location
   if (pathname === '/sign-in' || pathname === '/quickstart') return
   void router.navigate({

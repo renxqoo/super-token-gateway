@@ -1,8 +1,23 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { billingApi } from '@/api'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
+import {
+  FilterToolbar,
+  type QuickViewItem,
+} from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Input } from '@gateway/console-ui/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { CheckCircle2, Clock, History, RotateCcw, X } from 'lucide-react'
 import {
   type ChargeRefundResult,
   type OrderRefundResult,
@@ -11,41 +26,23 @@ import {
   type PaymentProvider,
 } from '@/api/billing'
 import { type KeysetCursor } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
-import { formatCurrencyAtoms, formatFiatCents } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { uuidSchema } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
-import { StatusBadge } from '@/components/display/status-badge'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { EmptyState } from '@/components/page/empty-state'
-import {
-  FilterToolbar,
-  type QuickViewItem,
-} from '@/components/page/filter-toolbar'
-import { QueryContent } from '@/components/page/query-content'
+  ChargeRefundResultBanner,
+  OrderRefundResultBanner,
+} from './order-refund-banners'
 import { OrderRefundDialog } from './order-refund-dialog'
 import { OrderRefundsDialog } from './order-refunds-dialog'
+import { OrdersTable } from './orders-table'
+
+function isRefundOrDisputeOrder(order: PaymentOrder): boolean {
+  return (
+    order.refunded_fiat_cents > 0 ||
+    order.status === 'PARTIALLY_REFUNDED' ||
+    order.status === 'REFUNDED' ||
+    order.status === 'CHARGEBACK'
+  )
+}
 
 const ORDER_STATUS_OPTIONS: readonly {
   value: PaymentOrderStatus
@@ -67,28 +64,6 @@ const PAYMENT_PROVIDERS: readonly { value: PaymentProvider; label: string }[] =
     { value: 'wechat', label: 'WeChat' },
     { value: 'epay', label: 'Epay' },
   ]
-
-const PROVIDER_DISPLAY: Record<PaymentProvider, string> = {
-  stripe: 'Stripe',
-  alipay: 'Alipay',
-  wechat: 'WeChat',
-  epay: 'Epay',
-}
-
-function formatReferralClawbackAtoms(atoms: string): string {
-  const value = BigInt(atoms)
-  if (value === 0n) return '0 atoms'
-  return `${atoms} atoms（按推荐人组织结算币种计）`
-}
-
-function isRefundOrDisputeOrder(order: PaymentOrder): boolean {
-  return (
-    order.refunded_fiat_cents > 0 ||
-    order.status === 'PARTIALLY_REFUNDED' ||
-    order.status === 'REFUNDED' ||
-    order.status === 'CHARGEBACK'
-  )
-}
 
 type OrdersTabProps = {
   lastChargeRefund: {
@@ -208,137 +183,27 @@ export function OrdersTab({
     },
   ]
 
+  const selectedOrderId =
+    refundOrderTarget?.id ?? refundHistoryOrder?.id ?? null
+
   return (
     <div className='space-y-4'>
       {lastOrderRefund && (
-        <div
-          className={cn(
-            'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-[12.5px]',
-            lastOrderRefund.result.refund_status === 'PENDING'
-              ? 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
-              : 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]'
-          )}
-        >
-          <div className='flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1'>
-            {lastOrderRefund.result.refund_status === 'PENDING' ? (
-              <Clock aria-hidden='true' className='size-4 shrink-0' />
-            ) : (
-              <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
-            )}
-            <span className='font-semibold'>
-              {lastOrderRefund.result.refund_status === 'PENDING'
-                ? `订单退款处理中（新状态：${lastOrderRefund.result.order_status}）`
-                : `订单退款已完成（新状态：${lastOrderRefund.result.order_status}）`}
-            </span>
-            {lastOrderRefund.result.refund_status && (
-              <StatusBadge
-                domain='paymentRefund'
-                value={lastOrderRefund.result.refund_status}
-                dot
-              />
-            )}
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              扣回主余额 -
-              {formatCurrencyAtoms(
-                lastOrderRefund.result.credit_atoms,
-                lastOrderRefund.order.credit_currency,
-                { registry }
-              )}
-            </span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              赠金追回 -
-              {formatCurrencyAtoms(
-                lastOrderRefund.result.bonus_clawback_atoms,
-                lastOrderRefund.order.credit_currency,
-                { registry }
-              )}
-            </span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              返佣追回：
-              {formatReferralClawbackAtoms(
-                lastOrderRefund.result.referral_clawback_atoms
-              )}
-            </span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-medium'>
-              发票作废：{lastOrderRefund.result.invoice_voided ? '是' : '否'}
-            </span>
-          </div>
-          <Button
-            type='button'
-            size='icon'
-            variant='ghost'
-            aria-label='关闭退款结果提示'
-            className='size-7 shrink-0 text-current opacity-80 hover:bg-black/5 hover:opacity-100'
-            onClick={() => setLastOrderRefund(null)}
-          >
-            <X className='size-3.5' />
-          </Button>
-        </div>
+        <OrderRefundResultBanner
+          order={lastOrderRefund.order}
+          result={lastOrderRefund.result}
+          registry={registry}
+          onDismiss={() => setLastOrderRefund(null)}
+        />
       )}
 
       {lastChargeRefund && (
-        <div className='flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-bg)] px-4 py-2.5 text-[12.5px] text-[var(--status-success)]'>
-          <div className='flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1'>
-            <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
-            <span className='font-semibold'>单笔费用退款成功</span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              流水 ID：{lastChargeRefund.result.transaction_id}
-            </span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              退回现金{' '}
-              {formatCurrencyAtoms(
-                lastChargeRefund.result.cash_refund_atoms,
-                lastChargeRefund.currency,
-                { registry }
-              )}
-            </span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              退回赠金{' '}
-              {formatCurrencyAtoms(
-                lastChargeRefund.result.grant_refund_atoms,
-                lastChargeRefund.currency,
-                { registry }
-              )}
-            </span>
-            <span aria-hidden='true' className='opacity-50'>
-              ·
-            </span>
-            <span className='font-mono-tabular font-medium'>
-              余额版本 #{lastChargeRefund.result.balance_version}
-            </span>
-          </div>
-          <Button
-            type='button'
-            size='icon'
-            variant='ghost'
-            aria-label='关闭单笔冲正提示'
-            className='size-7 shrink-0 text-current opacity-80 hover:bg-black/5 hover:opacity-100'
-            onClick={onDismissChargeRefund}
-          >
-            <X className='size-3.5' />
-          </Button>
-        </div>
+        <ChargeRefundResultBanner
+          currency={lastChargeRefund.currency}
+          result={lastChargeRefund.result}
+          registry={registry}
+          onDismiss={onDismissChargeRefund}
+        />
       )}
 
       <FilterToolbar quickViews={quickViews}>
@@ -432,187 +297,16 @@ export function OrdersTab({
                   }
                 }}
               >
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>订单 ID / 组织</TableHead>
-                      <TableHead>类型 / 渠道</TableHead>
-                      <TableHead className='text-right'>
-                        法币金额 / 已退
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        入账额度 (+赠金)
-                      </TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead className='w-px text-right'>操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleItems.map((order) => {
-                      const refundable =
-                        (order.status === 'PAID' ||
-                          order.status === 'PARTIALLY_REFUNDED') &&
-                        order.fiat_amount_cents > order.refunded_fiat_cents
-                      const hasRefundHistory = isRefundOrDisputeOrder(order)
-                      const isChargeback = order.status === 'CHARGEBACK'
-                      const isSelected =
-                        refundOrderTarget?.id === order.id ||
-                        refundHistoryOrder?.id === order.id
-                      return (
-                        <TableRow
-                          key={order.id}
-                          data-state={isSelected ? 'selected' : undefined}
-                        >
-                          <TableCell className='space-y-0.5'>
-                            <div>
-                              <CopyableText
-                                value={order.id}
-                                className='font-semibold text-[var(--text-primary)]'
-                              />
-                            </div>
-                            <div className='flex items-center gap-1 text-[11.5px] text-[var(--text-muted)]'>
-                              <span className='shrink-0'>组织</span>
-                              <CopyableText
-                                value={order.organization_id}
-                                className='text-[11.5px] text-[var(--text-muted)]'
-                              />
-                            </div>
-                          </TableCell>
-
-                          <TableCell className='space-y-1'>
-                            <div className='flex items-center gap-1.5'>
-                              <StatusBadge
-                                domain='paymentOrderKind'
-                                value={order.kind}
-                              />
-                              <Badge
-                                variant='outline'
-                                className='font-mono-tabular text-[11px]'
-                              >
-                                {PROVIDER_DISPLAY[order.provider]}
-                              </Badge>
-                            </div>
-                            <div className='font-mono-tabular text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
-                              {formatDateTime(
-                                order.paid_at ?? order.created_at
-                              )}
-                            </div>
-                          </TableCell>
-
-                          <TableCell className='text-right'>
-                            <div className='font-mono-tabular text-[13px] font-semibold whitespace-nowrap text-[var(--text-primary)]'>
-                              {formatFiatCents(
-                                order.fiat_amount_cents,
-                                order.fiat_currency,
-                                registry
-                              )}
-                            </div>
-                            <div
-                              className={cn(
-                                'font-mono-tabular text-[11.5px] whitespace-nowrap',
-                                isChargeback
-                                  ? 'text-[var(--status-danger)]'
-                                  : order.refunded_fiat_cents > 0
-                                    ? 'text-[var(--status-warning)]'
-                                    : 'text-[var(--text-muted)]'
-                              )}
-                            >
-                              {isChargeback
-                                ? `拒付 ${formatFiatCents(
-                                    order.refunded_fiat_cents ||
-                                      order.fiat_amount_cents,
-                                    order.fiat_currency,
-                                    registry
-                                  )}`
-                                : order.refunded_fiat_cents > 0
-                                  ? `已退 ${formatFiatCents(
-                                      order.refunded_fiat_cents,
-                                      order.fiat_currency,
-                                      registry
-                                    )}`
-                                  : `已退 ${formatFiatCents(
-                                      0,
-                                      order.fiat_currency,
-                                      registry
-                                    )}`}
-                            </div>
-                          </TableCell>
-
-                          <TableCell className='text-right'>
-                            <div
-                              className={cn(
-                                'text-[13px] font-medium',
-                                order.status === 'REFUNDED' || isChargeback
-                                  ? 'text-[var(--text-muted)]'
-                                  : 'text-[var(--text-primary)]'
-                              )}
-                            >
-                              <Amount
-                                atoms={order.credit_atoms}
-                                currency={order.credit_currency}
-                                registry={registry}
-                              />
-                            </div>
-                            {BigInt(order.bonus_atoms) > 0n && (
-                              <div className='font-mono-tabular text-[11.5px] whitespace-nowrap text-[var(--status-success)]'>
-                                +
-                                {formatCurrencyAtoms(
-                                  order.bonus_atoms,
-                                  order.credit_currency,
-                                  { registry }
-                                )}{' '}
-                                赠金
-                              </div>
-                            )}
-                          </TableCell>
-
-                          <TableCell>
-                            <StatusBadge
-                              domain='paymentOrder'
-                              value={order.status}
-                              dot
-                            />
-                          </TableCell>
-
-                          <TableCell className='w-px text-right whitespace-nowrap'>
-                            <div className='inline-flex items-center justify-end gap-1'>
-                              {hasRefundHistory && (
-                                <Button
-                                  type='button'
-                                  size='sm'
-                                  variant='ghost'
-                                  onClick={() => setRefundHistoryOrder(order)}
-                                >
-                                  <History className='size-3.5' />
-                                  退款流水
-                                </Button>
-                              )}
-                              {refundable ? (
-                                <Button
-                                  type='button'
-                                  size='sm'
-                                  variant='ghost'
-                                  className='font-semibold text-[var(--brand-text)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-on-soft)]'
-                                  onClick={() => {
-                                    setRefundDialogNonce((prev) => prev + 1)
-                                    setRefundOrderTarget(order)
-                                  }}
-                                >
-                                  <RotateCcw className='size-3.5' />
-                                  退款 / 拒付
-                                </Button>
-                              ) : !hasRefundHistory ? (
-                                <span className='px-2 text-[12px] text-[var(--text-muted)]'>
-                                  —
-                                </span>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
+                <OrdersTable
+                  items={visibleItems}
+                  registry={registry}
+                  selectedOrderId={selectedOrderId}
+                  onViewRefundHistory={setRefundHistoryOrder}
+                  onStartRefund={(order) => {
+                    setRefundDialogNonce((prev) => prev + 1)
+                    setRefundOrderTarget(order)
+                  }}
+                />
               </DataTableCard>
             )
           }}

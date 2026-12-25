@@ -115,7 +115,9 @@ describe("v6 deep-review security and correctness regressions", () => {
           },
         ];
       }
-      if (q.includes("SELECT kind FROM public.organizations")) return [{ kind: "TEAM" }];
+      if (q.includes("FROM public.organizations") && q.includes("kind")) {
+        return [{ kind: "TEAM", disabled: false }];
+      }
       return [];
     });
 
@@ -498,14 +500,11 @@ describe("v6 deep-review security and correctness regressions", () => {
     );
     expect(res.status).toBe(200);
     for (const pattern of [
-      "usage_monitor_finding.%",
-      "enterprise_application.%",
-      "organization.admin_create",
-      "platform_admin.%",
-      "channel.%",
-      "price_version.%",
-      "fx_rate.%",
-      "platform_settings.%",
+      "org.create",
+      "api_key.%",
+      "org_member.admin_%",
+      "org_invitation.admin_%",
+      "api_key.admin_%",
     ]) {
       expect(auditQuerySql).toContain(pattern);
     }
@@ -571,7 +570,7 @@ describe("v6 deep-review security and correctness regressions", () => {
         insertSqls.push({ sql: q, vals });
         return [];
       }
-      if (q.includes("FROM public.mail_jobs") && q.includes("FOR UPDATE")) {
+      if (q.includes("FROM public.mail_jobs") && q.includes("payload->>'token_hash'")) {
         lookupSqls.push(q);
         if (vals[0] === validTokenHash) {
           return [

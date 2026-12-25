@@ -225,9 +225,8 @@ export function createApiKeyCache(
       record: AuthenticatedApiKey,
     ): void {
       const existing = entries.get(keyHash);
-      const expiresAtMs = existing ? existing.expiresAtMs : Date.now() + ttlMs;
-      if (expiresAtMs <= Date.now()) return;
-      setRaw(rawKey, keyPepper, keyHash, record, expiresAtMs);
+      if (!existing || existing.record !== record || existing.expiresAtMs <= Date.now()) return;
+      setRaw(rawKey, keyPepper, keyHash, record, existing.expiresAtMs);
     },
 
     async get(keyHash: string): Promise<AuthenticatedApiKey | null> {

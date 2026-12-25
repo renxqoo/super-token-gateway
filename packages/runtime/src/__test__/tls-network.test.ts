@@ -1,9 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createBunHttp1Pool } from "../bun-http1.ts";
+import { createDialScheduler, dialTargetKey } from "../dial-scheduler.ts";
 import { createTransport } from "../network.ts";
 
 test("TLS preserves SNI and classifies rejected handshakes as undispatched", async () => {
@@ -528,5 +530,107 @@ console.log(JSON.stringify(out));
     for (const socket of openSockets) socket.destroy();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("symptom: aborting TLS dial before handshake leaks dialScheduler active slots and blocks subsequent dials", async () => {
+  const dialScheduler = createDialScheduler(4, {
+    concurrency: 1,
+    startsPerSecond: 1000,
+    maxQueueWaitMs: 200,
+  });
+  const pool = createBunHttp1Pool(4, new WeakMap(), new WeakMap(), dialScheduler);
+  const target = dialTargetKey("127.0.0.1", 44443);
+  const connectSpy = spyOn(Bun, "connect").mockImplementation(((opts: {
+    data: unknown;
+    socket: { open?: (sock: unknown) => void };
+  }) => {
+    const fakeSocket = {
+      data: opts.data,
+      terminate() {},
+      end() {},
+      write() {
+        return 0;
+      },
+    };
+    setTimeout(() => {
+      opts.socket.open?.(fakeSocket);
+    }, 5);
+    return new Promise(() => undefined);
+  }) as unknown as typeof Bun.connect);
+
+  const assertZeroActiveSlots = async () => {
+    await Bun.sleep(5);
+    const first = dialScheduler.acquire(target, 1, AbortSignal.timeout(100));
+    if (first instanceof Promise) {
+      void first.catch(() => undefined);
+    }
+    expect(first).not.toBeInstanceOf(Promise);
+    const second = dialScheduler.acquire(target, 1, AbortSignal.timeout(10));
+    expect(second).toBeInstanceOf(Promise);
+    if (second instanceof Promise) {
+      await expect(second).rejects.toMatchObject({ code: "upstream_not_dispatched" });
+    }
+    if (!(first instanceof Promise)) first.release();
+  };
+
+  try {
+    const aborter = new AbortController();
+    const attempt = pool.send(
+      "127.0.0.1",
+      44443,
+      "/",
+      "GET",
+      { host: "127.0.0.1:44443" },
+      undefined,
+      aborter.signal,
+      undefined,
+      () => undefined,
+      { rejectUnauthorized: true },
+    );
+    aborter.abort(new Error("abort before tcp open"));
+    await expect(attempt).rejects.toMatchObject({ code: "upstream_not_dispatched" });
+    await assertZeroActiveSlots();
+
+    await Bun.sleep(15);
+    await assertZeroActiveSlots();
+
+    const aborter2 = new AbortController();
+    const attempt2 = pool.send(
+      "127.0.0.1",
+      44443,
+      "/",
+      "GET",
+      { host: "127.0.0.1:44443" },
+      undefined,
+      aborter2.signal,
+      undefined,
+      () => undefined,
+      { rejectUnauthorized: true },
+    );
+    await Bun.sleep(10);
+    aborter2.abort(new Error("abort after tcp open before tls handshake"));
+    await expect(attempt2).rejects.toMatchObject({ code: "upstream_not_dispatched" });
+    await assertZeroActiveSlots();
+
+    const attempt3 = pool.send(
+      "127.0.0.1",
+      44443,
+      "/",
+      "GET",
+      { host: "127.0.0.1:44443" },
+      undefined,
+      undefined,
+      undefined,
+      () => undefined,
+      { rejectUnauthorized: true },
+    );
+    pool.close();
+    await expect(attempt3).rejects.toMatchObject({ code: "upstream_not_dispatched" });
+    await assertZeroActiveSlots();
+  } finally {
+    connectSpy.mockRestore();
+    pool.close();
+    dialScheduler.close();
   }
 });

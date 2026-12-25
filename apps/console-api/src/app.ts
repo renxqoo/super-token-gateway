@@ -112,12 +112,31 @@ function registerHealthEndpoints(
       deps.config.redisUrl ? deps.quotaGuard.ping().catch(() => false) : Promise.resolve(true),
     ]);
     const ready = dbReady.ok && redisOk;
+    if (surface === "client" && dbReady.error) {
+      console.error(
+        JSON.stringify({
+          service: "console-api",
+          event: "readyz_db_error",
+          surface,
+          error: dbReady.error,
+        }),
+      );
+    }
+    const dbPayload =
+      surface === "client"
+        ? {
+            ok: dbReady.ok,
+            schemaVersion: dbReady.schemaVersion,
+            currentMonthPartitionReady: dbReady.currentMonthPartitionReady,
+            nextMonthPartitionReady: dbReady.nextMonthPartitionReady,
+          }
+        : dbReady;
     return c.json(
       {
         status: ready ? "ready" : "not_ready",
         service: "console-api",
         surface,
-        db: dbReady,
+        db: dbPayload,
         redis_ok: redisOk,
       },
       ready ? 200 : 503,
@@ -206,12 +225,17 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   });
   registerHealthEndpoints(adminApp, deps, "admin");
   adminApp.get("/metrics", async (c) => {
-    const effectiveIp = c.get("clientIp") ?? c.env?.peerIp;
-    const isLoopback =
-      typeof effectiveIp === "string" &&
-      effectiveIp.length > 0 &&
-      inCidrs(effectiveIp, LOOPBACK_CIDRS);
-    if (!isLoopback) {
+    const peerIp = c.env?.peerIp?.trim() ?? "";
+    const resolvedIp = c.get("clientIp")?.trim() ?? "";
+    const hasForwardedHeader = Boolean(
+      c.req.header("x-forwarded-for")?.trim() || c.req.header("x-real-ip")?.trim(),
+    );
+    const isDirectLoopback =
+      peerIp.length > 0 &&
+      inCidrs(peerIp, LOOPBACK_CIDRS) &&
+      (resolvedIp.length === 0 || inCidrs(resolvedIp, LOOPBACK_CIDRS)) &&
+      !(hasForwardedHeader && deps.config.trustedProxyCidrs.length === 0);
+    if (!isDirectLoopback) {
       const resolved = await resolveSessionFromRequest({
         db: deps.db,
         config: deps.config,
@@ -269,6 +293,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
       await deps.invalidator.close().catch(() => undefined);
       await deps.authRateLimiter.close().catch(() => undefined);
       await deps.oauthStateStore.close().catch(() => undefined);
+      await deps.redis?.close().catch(() => undefined);
       if (deps.ownsQuotaGuard) {
         await deps.quotaGuard.close().catch(() => undefined);
       }

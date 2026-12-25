@@ -66,6 +66,27 @@ export function createAlipayAdapter(cfg: P.AlipayAdapterConfig): P.PaymentAdapte
         H.requireNonEmptyStr(p.trade_no, "trade_no"),
         H.requireNonEmptyStr(p.trade_status, "trade_status"),
       ];
+      const refundFeeRaw = H.nonEmptyStr(p.refund_fee);
+      const outBizNo = H.nonEmptyStr(p.out_biz_no);
+      const gmtRefund = H.nonEmptyStr(p.gmt_refund);
+      if (refundFeeRaw !== undefined) {
+        const refundCents = H.parseNonNegativeFiatDecimalToCents(refundFeeRaw);
+        if (
+          refundCents > 0 &&
+          (gmtRefund !== undefined || outBizNo !== undefined || st === "TRADE_CLOSED")
+        ) {
+          return {
+            type: "order.refunded",
+            provider: "alipay",
+            orderId,
+            externalOrderId: externalId,
+            externalRefundId: outBizNo ?? `${externalId}:refund:${gmtRefund ?? refundFeeRaw}`,
+            fiatCents: refundCents,
+            fiatCurrency: "CNY",
+            ...(outBizNo ? { refundRequestId: outBizNo } : {}),
+          };
+        }
+      }
       if (st === "TRADE_SUCCESS" || st === "TRADE_FINISHED") {
         const fiatAmountCents = H.parseFiatDecimalToCents(
           H.requireNonEmptyStr(p.total_amount, "total_amount"),
@@ -101,13 +122,30 @@ export function createAlipayAdapter(cfg: P.AlipayAdapterConfig): P.PaymentAdapte
         body: new URLSearchParams(params).toString(),
       };
       const res = await H.paymentFetch(new URL(gw), init, cfg.http);
-      const text = await res.text();
-      if (!res.ok) fail("ALIPAY_API_ERROR", `Alipay refund HTTP ${res.status}`, 502);
+      const text = await H.readBoundedText(res);
+      if (!res.ok)
+        fail(
+          "ALIPAY_API_ERROR",
+          `Alipay refund HTTP ${res.status}`,
+          H.upstreamErrorStatus(res.status),
+        );
       const resp = H.asRecord(
         H.parseJsonRecord(text, "alipay refund").alipay_trade_refund_response,
       );
-      if (!resp || resp.code !== "10000")
-        fail("ALIPAY_REFUND_FAILED", `Alipay refund rejected: ${String(resp?.msg ?? "err")}`, 502);
+      if (!resp || resp.code !== "10000") {
+        const alipayStatus =
+          resp &&
+          typeof resp.code === "string" &&
+          resp.code !== "20000" &&
+          resp.sub_code !== "ACQ.SYSTEM_ERROR"
+            ? 400
+            : 502;
+        fail(
+          "ALIPAY_REFUND_FAILED",
+          `Alipay refund rejected: ${String(resp?.msg ?? "err")}`,
+          alipayStatus,
+        );
+      }
       return { externalRefundId: i.refundRequestId, status: "SUCCEEDED" };
     },
   };

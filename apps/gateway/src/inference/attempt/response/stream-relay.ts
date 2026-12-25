@@ -148,7 +148,12 @@ function isTerminalClientError(error: unknown): boolean {
   if (error instanceof UpstreamStreamError) {
     return error.provider.retry_kind === "client_error";
   }
-  return error instanceof ModelError && error.status >= 400 && error.status < 500;
+  return (
+    error instanceof ModelError &&
+    ((error.status >= 400 && error.status < 500) ||
+      error.code.startsWith("moderation_") ||
+      error.code.startsWith("policy_"))
+  );
 }
 
 export async function handlePreFirstByteError(input: {
@@ -198,8 +203,7 @@ export async function handlePreFirstByteError(input: {
     };
   }
   if (isTerminalClientError(error)) {
-    const status =
-      error instanceof ModelError && error.status >= 400 && error.status < 500 ? error.status : 400;
+    const status = error instanceof ModelError && error.status >= 400 ? error.status : 400;
     const code =
       error instanceof UpstreamStreamError && typeof error.provider.code === "string"
         ? error.provider.code
@@ -414,6 +418,7 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
       usage,
       latencyMs,
       ttftMs: latencyMs,
+      ...(policyError ? { errorCode: policyError.code } : {}),
     });
     deps.router.recordKeySuccess(candidate.channelKey.id);
     deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs);

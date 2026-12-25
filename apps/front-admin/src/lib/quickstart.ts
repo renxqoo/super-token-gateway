@@ -1,18 +1,43 @@
-export function resolveGatewayCurlOrigin(loc?: {
+import { resolveGatewayPublicOrigin } from '@gateway/console-ui/lib/gateway-origin'
+
+export type QuickstartLocationLike = {
   origin: string
-  port: string
-}): string {
-  const configured = import.meta.env.VITE_GATEWAY_ORIGIN?.trim()
-  if (configured) return configured.replace(/\/+$/, '')
-  const current =
-    loc ?? (typeof window !== 'undefined' ? window.location : undefined)
-  if (!current) return 'http://127.0.0.1:8080'
-  if (
-    current.port === '5173' ||
-    current.port === '5174' ||
-    current.port === '8093'
-  ) {
-    return 'http://127.0.0.1:8080'
+  port?: string
+  protocol?: string
+  hostname?: string
+}
+
+function normalizeLocation(loc?: QuickstartLocationLike) {
+  if (!loc) return undefined
+  if (loc.protocol && loc.hostname !== undefined && loc.port !== undefined) {
+    return {
+      origin: loc.origin,
+      protocol: loc.protocol,
+      hostname: loc.hostname,
+      port: loc.port,
+    }
   }
-  return current.origin
+  try {
+    const parsed = new URL(loc.origin)
+    return {
+      origin: loc.origin,
+      protocol: loc.protocol ?? parsed.protocol,
+      hostname: loc.hostname ?? parsed.hostname,
+      port: loc.port ?? parsed.port,
+    }
+  } catch {
+    return {
+      origin: loc.origin,
+      protocol: loc.protocol ?? 'http:',
+      hostname: loc.hostname ?? '',
+      port: loc.port ?? '',
+    }
+  }
+}
+
+export function resolveGatewayCurlOrigin(loc?: QuickstartLocationLike): string {
+  return resolveGatewayPublicOrigin(
+    import.meta.env.VITE_GATEWAY_ORIGIN,
+    normalizeLocation(loc)
+  )
 }

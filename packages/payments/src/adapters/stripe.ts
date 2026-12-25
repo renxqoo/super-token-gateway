@@ -42,8 +42,13 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
   const [tol, auth] = [cfg.toleranceSec ?? 300, { authorization: `Bearer ${cfg.secretKey}` }];
   const reqJson = async (path: string, init: RequestInit, label: string) => {
     const res = await H.paymentFetch(new URL(`${apiBase}${path}`), init, cfg.http);
-    const body = await res.text();
-    if (!res.ok) fail("STRIPE_API_ERROR", `Stripe ${label} HTTP ${res.status}`, 502);
+    const body = await H.readBoundedText(res);
+    if (!res.ok)
+      fail(
+        "STRIPE_API_ERROR",
+        `Stripe ${label} HTTP ${res.status}`,
+        H.upstreamErrorStatus(res.status),
+      );
     return H.parseJsonRecord(body, `stripe ${label}`);
   };
   const getJson = (path: string, label: string) =>
@@ -66,6 +71,13 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
     },
 
     async createCheckout(i: P.CreateCheckoutInput) {
+      const returnUrl = str(i.returnUrl) ?? str(cfg.returnUrl);
+      const cancelUrl = str(i.cancelUrl) ?? str(cfg.cancelUrl);
+      if (!returnUrl || !cancelUrl) {
+        fail("INVALID_ARGUMENT", "Stripe checkout requires returnUrl and cancelUrl");
+      }
+      H.assertSafeUrl(returnUrl);
+      H.assertSafeUrl(cancelUrl);
       const isSub = i.kind === "SUBSCRIPTION";
       const mp = isSub ? "subscription_data" : "payment_intent_data";
       const p = new URLSearchParams({
@@ -75,8 +87,8 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         "metadata[organization_id]": i.organizationId,
         [`${mp}[metadata][order_id]`]: i.orderId,
         [`${mp}[metadata][organization_id]`]: i.organizationId,
-        success_url: i.returnUrl ?? "https://app.example.com/billing?status=paid",
-        cancel_url: i.cancelUrl ?? "https://app.example.com/billing?status=cancel",
+        success_url: returnUrl,
+        cancel_url: cancelUrl,
         "line_items[0][quantity]": "1",
       });
       if (isSub && i.plan?.stripePriceId) p.set("line_items[0][price]", i.plan.stripePriceId);
@@ -117,8 +129,18 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
       if (!obj) fail("INVALID_WEBHOOK_PAYLOAD", "Missing Stripe event.data.object");
       const orderId = str(rec(obj.metadata)?.order_id);
 
-      if (type === "checkout.session.completed") {
-        if (obj.payment_status !== "paid") return null;
+      if (
+        type === "checkout.session.completed" ||
+        type === "checkout.session.async_payment_succeeded"
+      ) {
+        if (type === "checkout.session.completed" && obj.payment_status !== "paid") return null;
+        if (
+          type === "checkout.session.async_payment_succeeded" &&
+          obj.payment_status !== undefined &&
+          obj.payment_status !== "paid"
+        ) {
+          return null;
+        }
         return {
           type: "order.paid",
           provider: "stripe",
@@ -180,7 +202,12 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         er: string,
         fiatCents: number,
         fiatCurrency: ReturnType<typeof fiat>,
-        refundItems?: readonly { externalRefundId: string; fiatCents: number }[],
+        refundRequestId?: string,
+        refundItems?: readonly {
+          externalRefundId: string;
+          fiatCents: number;
+          refundRequestId?: string | undefined;
+        }[],
       ): P.VerifiedWebhookEvent => ({
         type: t,
         provider: "stripe",
@@ -189,6 +216,7 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         externalRefundId: er,
         fiatCents,
         fiatCurrency,
+        ...(refundRequestId ? { refundRequestId } : {}),
         ...(refundItems ? { refundItems } : {}),
       });
       if (
@@ -199,12 +227,14 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         const isDisp = type === "charge.dispute.created";
         if (!isDisp && obj.status !== "succeeded") return null;
         const lbl = isDisp ? "dispute" : "refund";
+        const refundRequestId = isDisp ? undefined : str(rec(obj.metadata)?.refund_request_id);
         return mkRef(
           isDisp ? "order.chargeback" : "order.refunded",
           idOf(obj.payment_intent) ?? idOf(obj.charge),
           reqStr(obj.id, `${lbl}.id`),
           posInt(obj.amount, `${lbl}.amount`),
           fiat(obj.currency),
+          refundRequestId,
         );
       }
       if (type === "charge.refunded") {
@@ -240,13 +270,23 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         const items = ok.map(({ r }) => {
           if (r.currency !== undefined && fiat(r.currency) !== cur)
             fail("CURRENCY_MISMATCH", "Refund currency mismatch", 409);
+          const refundRequestId = str(rec(r.metadata)?.refund_request_id);
           return {
             externalRefundId: reqStr(r.id, "refund.id"),
             fiatCents: posInt(r.amount, "refund.amount"),
+            ...(refundRequestId ? { refundRequestId } : {}),
           };
         });
         const lt = items.at(-1)!;
-        return mkRef("order.refunded", ext, lt.externalRefundId, lt.fiatCents, cur, items);
+        return mkRef(
+          "order.refunded",
+          ext,
+          lt.externalRefundId,
+          lt.fiatCents,
+          cur,
+          lt.refundRequestId,
+          items,
+        );
       }
       return null;
     },
@@ -268,7 +308,10 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         [target.startsWith("ch_") ? "charge" : "payment_intent"]: target,
         amount: String(i.fiatCents),
         "metadata[order_id]": i.orderId,
+        "metadata[refund_request_id]": i.refundRequestId,
       });
+      const reason = str(i.reason);
+      if (reason) p.set("metadata[reason]", reason);
       const d = await postForm("/v1/refunds", p, `refund_${i.refundRequestId}`);
       const status = d.status === "succeeded" ? "SUCCEEDED" : "PENDING";
       return { externalRefundId: reqStr(d.id, "refund.id"), status };

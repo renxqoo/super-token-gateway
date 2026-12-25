@@ -2,28 +2,28 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { commerceApi } from '@/api'
-import { Download, ExternalLink } from 'lucide-react'
-import { toast } from 'sonner'
-import { type InvoiceRecord, type InvoiceStatus } from '@/api/commerce'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { triggerCsvDownload } from '@/lib/download'
-import { formatFiatCents } from '@/lib/money'
-import { safeExternalHttpUrl } from '@/lib/safe-url'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Button } from '@/components/ui/button'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { formatFiatCents } from '@gateway/console-ui/lib/money'
+import { safeExternalHttpUrl } from '@gateway/console-ui/lib/safe-url'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { CopyableText } from '@/components/display/copyable-text'
+} from '@gateway/console-ui/ui/select'
+import { Download, ExternalLink } from 'lucide-react'
+import { toast } from 'sonner'
+import { type InvoiceRecord, type InvoiceStatus } from '@/api/commerce'
+import { describeError } from '@/lib/api-error'
+import { triggerCsvDownload } from '@/lib/download'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
 
 export function InvoicesPanel({ orgId }: { orgId: string }) {
   const { byCode } = useCurrencies()

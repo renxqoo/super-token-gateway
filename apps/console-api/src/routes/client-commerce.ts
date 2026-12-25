@@ -8,6 +8,7 @@ import {
   invoiceStatusSchema,
   paymentOrderStatusSchema,
   paymentProviderSchema,
+  readBounded,
   type PaymentOrderView,
   type PlanView,
   type SubscriptionView,
@@ -15,6 +16,7 @@ import {
 import type { PaymentProvider } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import { PAYMENT_PROVIDER_CATALOG } from "@gateway/payments";
+import { safeFetch } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
@@ -24,6 +26,7 @@ import {
   parseOptionalJsonBody,
   parseQuery,
   requireUuid,
+  sliceCursorPage,
   toStatusCode,
   TS_ISO_FMT,
   TS_ISO_US_FMT,
@@ -71,6 +74,35 @@ const referralsQuerySchema = z
   })
   .strict();
 
+const MAX_PAYMENT_WEBHOOK_BODY_BYTES = 1024 * 1024;
+
+export async function cancelStripeSubscriptionBestEffort(
+  deps: ConsoleDeps,
+  externalSubscriptionId: string | null | undefined,
+): Promise<void> {
+  const stripeConfig = deps.config.payments.stripe;
+  const subId = externalSubscriptionId?.trim();
+  if (!stripeConfig?.secretKey || !subId) return;
+  const apiBase = (stripeConfig.apiBaseUrl ?? "https://api.stripe.com").replace(/\/+$/, "");
+  const url = new URL(`${apiBase}/v1/subscriptions/${encodeURIComponent(subId)}`);
+  try {
+    const res = await safeFetch(
+      url,
+      {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${stripeConfig.secretKey}` },
+        signal: AbortSignal.timeout(5_000),
+      },
+      deps.config.allowPrivateUpstream,
+      deps.config.privateUpstreamCidrs,
+      deps.upstreamFetch ?? fetch,
+    );
+    await res.body?.cancel().catch(() => undefined);
+  } catch {
+    void 0;
+  }
+}
+
 export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
 
@@ -89,7 +121,8 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   });
 
   app.get("/api/v1/plans", async (c) => {
-    const currency = c.req.query("currency")?.trim();
+    const rawCurrency = c.req.query("currency")?.trim().toUpperCase();
+    const currency = rawCurrency && rawCurrency.length > 0 ? rawCurrency : null;
     const rows = await deps.db<PlanView[]>`
       SELECT
         id,
@@ -106,7 +139,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
         to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
       FROM public.plans
       WHERE enabled = true
-        AND (${currency ?? null}::text IS NULL OR currency = ${currency ?? null}::text)
+        AND (${currency}::text IS NULL OR currency = ${currency}::text)
       ORDER BY price_fiat_cents ASC, code ASC
     `;
     return c.json({ items: rows });
@@ -146,8 +179,8 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const input = await parseOptionalJsonBody(c, cancelSubscriptionInputSchema, {});
-    const [active] = await deps.db<{ id: string }[]>`
-      SELECT id
+    const [active] = await deps.db<{ id: string; external_subscription_id: string | null }[]>`
+      SELECT id, external_subscription_id
       FROM public.subscriptions
       WHERE organization_id = ${orgId}::uuid
         AND status IN ('ACTIVE', 'PAST_DUE')
@@ -183,6 +216,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
       },
       ip: getClientIp(c),
     });
+    await cancelStripeSubscriptionBestEffort(deps, active.external_subscription_id);
     return c.json({
       subscription_id: result.subscriptionId,
       status: "CANCELLED",
@@ -257,21 +291,20 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
       ORDER BY created_at DESC, id DESC
       LIMIT ${query.limit + 1}
     `;
-    const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit);
-    const items: PaymentOrderView[] = sliced.map((row) => {
-      const rest = { ...row };
-      delete rest.cursor_ts;
-      return rest;
-    });
-    const lastRaw = sliced.at(-1);
-    return c.json({
-      items,
-      next_cursor:
-        hasMore && lastRaw
-          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
-          : null,
-    });
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (lastRaw) => ({
+        before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at,
+        before_id: lastRaw.id,
+      }),
+      (row): PaymentOrderView => {
+        const rest = { ...row };
+        delete rest.cursor_ts;
+        return rest;
+      },
+    );
+    return c.json({ items: page.items, next_cursor: page.nextCursor });
   });
 
   app.get("/api/v1/orgs/:orgId/invoices", requireClient, async (c) => {
@@ -279,6 +312,9 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, invoicesQuerySchema);
+    if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) {
+      throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
+    }
     const items = await deps.payments.listInvoices({
       organizationId: orgId,
       status: query.status,
@@ -296,6 +332,9 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, invoicesExportQuerySchema);
+    if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) {
+      throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
+    }
     const csv = await deps.payments.exportInvoicesCsv({
       organizationId: orgId,
       from: query.from,
@@ -318,6 +357,19 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
     const claimed = await deps.payments.claimRedeemCode({
       organizationId: orgId,
       code: input.code,
+    });
+    await writeAuditLog(deps.db, {
+      actorUserId: auth.user.id,
+      organizationId: orgId,
+      action: "redeem_code.claim",
+      targetType: "redeem_code",
+      targetId: claimed.codeId,
+      payload: {
+        wallet_grant_id: claimed.walletGrantId,
+        currency: claimed.currency,
+        grant_atoms: claimed.grantAtoms.toString(),
+      },
+      ip: getClientIp(c),
     });
     return c.json({
       code_id: claimed.codeId,
@@ -386,7 +438,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   app.post("/api/v1/webhooks/payments/:provider", async (c) => {
     deps.metrics.webhookRequests += 1;
     const provider = paymentProviderSchema.parse(c.req.param("provider"));
-    const rawBody = new Uint8Array(await c.req.arrayBuffer());
+    const rawBody = await readBounded(c.req.raw.body, MAX_PAYMENT_WEBHOOK_BODY_BYTES);
     const result = await deps.payments.handleWebhook(provider, rawBody, c.req.raw.headers);
     return new Response(result.ack.body, {
       status: toStatusCode(result.ack.status),

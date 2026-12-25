@@ -110,14 +110,14 @@ if shrink < 0 then
   local av, res, frz, nexp = tonumber(f[1] or '0'), tonumber(f[2] or '0'), tonumber(f[3] or '0'), tonumber(f[4] or '0')
   if frz == 1 then return {'REJECT', 'FROZEN_DEBT'} end
   if nexp > 0 and now >= nexp then return {'REJECT', 'STALE_EXPIRY'} end
-  if (av - res - mbal) < delta then return {'REJECT', 'INSUFFICIENT_BALANCE'} end
+  if (av - res) < (mbal > delta and mbal or delta) then return {'REJECT', 'INSUFFICIENT_BALANCE'} end
   local kqk = ''
   if k ~= '' and w ~= '' then
     kqk = p .. ':quota:key:' .. k .. ':' .. w
     local kf = redis.call('HMGET', kqk, 'spent_atoms', 'reserved_atoms')
     if kf[1] == false then return {'REJECT', 'KEY_UNHYDRATED'} end
     if ksl >= 0 and tonumber(kf[1] or '0') + tonumber(kf[2] or '0') + delta > ksl then return {'REJECT', 'KEY_SPEND_LIMIT_EXCEEDED'} end
-  elseif ksl >= 0 and k ~= '' then
+  elseif ksl >= 0 then
     return {'REJECT', 'KEY_UNHYDRATED'}
   end
   local nh = cur + delta

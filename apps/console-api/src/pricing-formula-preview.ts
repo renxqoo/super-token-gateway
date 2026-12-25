@@ -1,14 +1,21 @@
-import type { Operation, Usage } from "@gateway/ai/values";
+import type { Usage } from "@gateway/ai/values";
 import type { PreviewFormulaInput } from "@gateway/contracts";
 import {
+  compileFormulaSpec,
   compileSnapshot,
+  convertAtomsWithFx,
+  currencyDecimals as resolveCurrencyDecimals,
   DomainError,
   evaluateCompiledSnapshotInternal,
+  findActiveFx,
   multiplyRational,
+  normalizeUsageForSnapshot,
   previewAndValidateFormula,
   quoteCompiledSnapshotReservation,
+  resolveNativeSupplierCurrency,
   resolvePricingSnapshot,
   scaleAtomsToMajorRational,
+  type CompiledFxRate,
   type CompiledSnapshot,
   type EvaluateBaselineSupplierFn,
   type ExactRational,
@@ -19,6 +26,27 @@ import {
 } from "@gateway/kernel";
 import type { SQL } from "bun";
 import { loadCompiledConsolePricing } from "./pricing-compiler.ts";
+import { inferProbeOperationFromDimensions } from "./pricing-simulator.ts";
+
+function collectFormulaDimensions(input: PreviewFormulaInput): Set<string> {
+  const dims = new Set<string>(Object.keys(input.ceilings ?? {}));
+  try {
+    const compiled = compileFormulaSpec(input.formula as FormulaSpec, input.side);
+    for (const dim of compiled.expr.referencedDimensions) dims.add(dim);
+  } catch {
+    void 0;
+  }
+  if (input.probes) {
+    for (const probe of input.probes) {
+      for (const dim of Object.keys(probe.usage)) dims.add(dim);
+      if (probe.images !== undefined) dims.add("images");
+      if (probe.video_seconds !== undefined) dims.add("video_seconds");
+      if (probe.audio_seconds !== undefined) dims.add("audio_seconds");
+      if (probe.input_characters !== undefined) dims.add("characters");
+    }
+  }
+  return dims;
+}
 
 export async function previewFormulaPricing(
   db: SQL,
@@ -26,21 +54,42 @@ export async function previewFormulaPricing(
   effectiveFromIso?: string,
 ): Promise<FormulaPreviewResult> {
   const ratedAtIso = effectiveFromIso ?? new Date().toISOString();
+  const parsedRatedAtMs = Date.parse(ratedAtIso);
+  const ratedAtMs = Number.isFinite(parsedRatedAtMs) ? parsedRatedAtMs : Date.now();
   const compiled = await loadCompiledConsolePricing(db, ratedAtIso);
   const modelRef = input.model_id ? compiled.modelsById.get(input.model_id) : undefined;
-  const probeOp: Operation = input.operation === "*" ? "chat" : input.operation;
+  const probeOp = inferProbeOperationFromDimensions(
+    input.operation,
+    collectFormulaDimensions(input),
+  );
 
   let baselineSupplier: CompiledSnapshot | null = null;
+  let baselineSupplierFx: CompiledFxRate | null = null;
   if (modelRef && input.side === "CUSTOMER") {
+    const nativeSupplierCurrency = resolveNativeSupplierCurrency(
+      compiled.pricingPlan,
+      modelRef.publicId,
+      probeOp,
+      undefined,
+      ratedAtMs,
+    );
     try {
       const supSnap = resolvePricingSnapshot(compiled.pricingPlan, {
         side: "SUPPLIER",
         model: modelRef.publicId,
         operation: probeOp,
-        currency: input.currency,
+        currency: nativeSupplierCurrency,
         rated_at: ratedAtIso,
       });
-      baselineSupplier = compileSnapshot(supSnap);
+      if (supSnap.currency === input.currency) {
+        baselineSupplier = compileSnapshot(supSnap);
+      } else {
+        const fx = findActiveFx(compiled.pricingPlan, supSnap.currency, input.currency, ratedAtMs);
+        if (fx) {
+          baselineSupplier = compileSnapshot(supSnap);
+          baselineSupplierFx = fx;
+        }
+      }
     } catch (error) {
       if (!(error instanceof DomainError && error.code === "tariff_unavailable")) {
         throw error;
@@ -51,7 +100,8 @@ export async function previewFormulaPricing(
   const evaluateBaselineSupplier: EvaluateBaselineSupplierFn | undefined = baselineSupplier
     ? ({ usage, measurement, outputBound, attrs }) => {
         const supSnap = baselineSupplier!;
-        const b = evaluateCompiledSnapshotInternal(supSnap, usage, {
+        const normalizedUsage = normalizeUsageForSnapshot(supSnap, usage);
+        const b = evaluateCompiledSnapshotInternal(supSnap, normalizedUsage, {
           inputCharacters: measurement.inputCharacters,
           requestMetrics: measurement.requestMetrics,
           customMetrics: measurement.customMetrics,
@@ -84,20 +134,62 @@ export async function previewFormulaPricing(
               }
             : measurement;
         const q = quoteCompiledSnapshotReservation(supSnap, clampedMeasurement, clampedOutBound);
+        const rawReserveAtoms = BigInt(q.amount_atoms);
+
+        if (!baselineSupplierFx) {
+          return {
+            actualMajor: scaleAtomsToMajorRational(
+              supExactAtoms,
+              input.currency,
+              undefined,
+              compiled.currencyDecimals,
+            ),
+            reserveMajor: scaleAtomsToMajorRational(
+              { numerator: rawReserveAtoms, denominator: 1n },
+              input.currency,
+              undefined,
+              compiled.currencyDecimals,
+            ),
+            actualAtomsInCustomerCurrency: b.total_atoms,
+          };
+        }
+
+        const baseDecimals = resolveCurrencyDecimals(
+          supSnap.snapshot.currency,
+          compiled.currencyDecimals,
+        );
+        const quoteDecimals = resolveCurrencyDecimals(input.currency, compiled.currencyDecimals);
+        const convertedExactAtoms = multiplyRational(supExactAtoms, baselineSupplierFx.atomRate);
+        const reserveAtomsInCustomerCurrency = convertAtomsWithFx({
+          atoms: rawReserveAtoms,
+          rateNumerator: baselineSupplierFx.rate.numerator,
+          rateDenominator: baselineSupplierFx.rate.denominator,
+          baseDecimals,
+          quoteDecimals,
+          rounding: "ceil",
+        });
+        const actualAtomsInCustomerCurrency = convertAtomsWithFx({
+          atoms: b.total_atoms,
+          rateNumerator: baselineSupplierFx.rate.numerator,
+          rateDenominator: baselineSupplierFx.rate.denominator,
+          baseDecimals,
+          quoteDecimals,
+          rounding: "ceil",
+        });
         return {
           actualMajor: scaleAtomsToMajorRational(
-            supExactAtoms,
+            convertedExactAtoms,
             input.currency,
             undefined,
             compiled.currencyDecimals,
           ),
           reserveMajor: scaleAtomsToMajorRational(
-            { numerator: BigInt(q.amount_atoms), denominator: 1n },
+            { numerator: reserveAtomsInCustomerCurrency, denominator: 1n },
             input.currency,
             undefined,
             compiled.currencyDecimals,
           ),
-          actualAtomsInCustomerCurrency: b.total_atoms,
+          actualAtomsInCustomerCurrency,
         };
       }
     : undefined;
@@ -149,7 +241,7 @@ export async function previewFormulaPricing(
     spec: input.formula as FormulaSpec,
     side: input.side,
     currency: input.currency,
-    operation: input.operation,
+    operation: input.operation === "*" ? probeOp : input.operation,
     modelPublicId: modelRef?.publicId,
     contextWindow: modelRef?.contextWindow,
     maxOutputTokens: modelRef?.maxOutputTokens,

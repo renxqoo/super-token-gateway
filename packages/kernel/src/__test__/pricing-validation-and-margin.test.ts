@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import {
   evaluateMargin,
-  resolveAccountPricingOverride,
   validateFxRateVersion,
   validatePriceModifier,
   validateRateCard,
@@ -245,109 +244,4 @@ test("symptom: EXACT_RATE_CARD modifiers reject cross-model, unscoped wildcard m
   expect(() =>
     validatePriceModifier(makeExactModifier({ model: "model-a", operation: "chat" })),
   ).not.toThrow();
-});
-
-test("an unavailable exact override shadows lower priority discounts", () => {
-  const baseRates = { input_tokens: R("10"), output_tokens: R("30") };
-  const overrides = [
-    {
-      id: "bad-exact",
-      model_name: "m1",
-      operation: "chat",
-      override_kind: "EXACT_PRICE" as const,
-      billing_price_id: "missing",
-      multiplier_numerator: null,
-      multiplier_denominator: null,
-      enabled: true,
-    },
-    {
-      id: "wild-half",
-      model_name: "*",
-      operation: "*",
-      override_kind: "MULTIPLIER" as const,
-      billing_price_id: null,
-      multiplier_numerator: "1",
-      multiplier_denominator: "2",
-      enabled: true,
-    },
-  ];
-  expect(
-    resolveAccountPricingOverride({
-      modelName: "m1",
-      operation: "chat",
-      currency: "USD",
-      listRates: baseRates,
-      overrides,
-      exactPricesById: new Map(),
-    }),
-  ).toEqual({ kind: "NONE" });
-});
-
-test("account pricing applies the current valid exact price and otherwise the current valid multiplier in either input order", () => {
-  const listRates = { input_tokens: R("12"), output_tokens: R("30") };
-  const priceVersions = [
-    ["free-input", { input_tokens: R("0"), output_tokens: R("2", "5") }],
-    ["free-output", { input_tokens: R("5", "3"), output_tokens: R("0") }],
-  ] as const;
-  const exactPricesById = new Map(
-    priceVersions.map(([id, rates]) => [id, { side: "CUSTOMER" as const, currency: "USD", rates }]),
-  );
-  for (const [numerator, denominator, inputRate, outputRate] of [
-    ["1", "3", "4", "10"],
-    ["3", "2", "18", "45"],
-  ] as const) {
-    const multiplier = {
-      id: "account-default",
-      model_name: "*",
-      operation: "*",
-      override_kind: "MULTIPLIER" as const,
-      billing_price_id: null,
-      multiplier_numerator: numerator,
-      multiplier_denominator: denominator,
-      enabled: true,
-    };
-    for (const [id, rates] of priceVersions) {
-      for (const enabled of [false, true]) {
-        const exact = {
-          id: "model-specific",
-          model_name: "m1",
-          operation: "chat",
-          override_kind: "EXACT_PRICE" as const,
-          billing_price_id: id,
-          multiplier_numerator: null,
-          multiplier_denominator: null,
-          enabled,
-        };
-        for (const overrides of [
-          [exact, multiplier],
-          [multiplier, exact],
-        ]) {
-          const resolved = resolveAccountPricingOverride({
-            modelName: "m1",
-            operation: "chat",
-            currency: "USD",
-            listRates,
-            overrides,
-            exactPricesById,
-          });
-          expect(resolved).toEqual(
-            enabled
-              ? {
-                  kind: "EXACT_PRICE",
-                  override_id: "model-specific",
-                  billing_price_id: id,
-                  rates,
-                }
-              : {
-                  kind: "MULTIPLIER",
-                  override_id: "account-default",
-                  multiplier_numerator: numerator,
-                  multiplier_denominator: denominator,
-                  rates: { input_tokens: R(inputRate), output_tokens: R(outputRate) },
-                },
-          );
-        }
-      }
-    }
-  }
 });

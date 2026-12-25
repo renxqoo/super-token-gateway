@@ -2,9 +2,8 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi, quickstartApi } from '@/api'
-import { ArrowUpRight, PanelLeftOpen, Zap } from 'lucide-react'
-import { cn } from '@/lib/utils'
-import { useLayout } from '@/context/layout-provider'
+import { useLayout } from '@gateway/console-ui/context/layout-provider'
+import { cn } from '@gateway/console-ui/lib/utils'
 import {
   Sidebar,
   SidebarContent,
@@ -12,7 +11,8 @@ import {
   SidebarHeader,
   SidebarRail,
   useSidebar,
-} from '@/components/ui/sidebar'
+} from '@gateway/console-ui/ui/sidebar'
+import { ArrowUpRight, PanelLeftOpen, Zap } from 'lucide-react'
 import { AppTitle } from './app-title'
 import { navGroups } from './data/nav-groups'
 import { NavGroup, type NavBadgeCounts } from './nav-group'

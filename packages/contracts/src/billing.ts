@@ -1,14 +1,46 @@
 import { operations } from "@gateway/ai/values";
 import { z } from "zod";
 
+const MAX_BIGINT = 9_223_372_036_854_775_807n;
+const MIN_BIGINT = -9_223_372_036_854_775_808n;
+
 export const currencySchema = z.string().regex(/^[A-Z]{3,8}$/);
 export const settlementCurrencySchema = currencySchema;
 export const fiatCurrencySchema = currencySchema;
-export const atomsSchema = z.string().regex(/^(0|[1-9][0-9]{0,37})$/);
-export const positiveAtomsSchema = z.string().regex(/^[1-9][0-9]{0,37}$/);
-export const signedAtomsSchema = z.string().regex(/^-?(0|[1-9][0-9]{0,37})$/);
-export const nonZeroSignedAtomsSchema = z.string().regex(/^-?[1-9][0-9]{0,37}$/);
+export const rationalNumeratorSchema = z.string().regex(/^(0|[1-9][0-9]{0,37})$/);
+export const positiveRationalPartSchema = z.string().regex(/^[1-9][0-9]{0,37}$/);
+export const atomsSchema = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,18})$/)
+  .refine((v) => BigInt(v) <= MAX_BIGINT, "Value exceeds signed 64-bit integer maximum");
+export const positiveAtomsSchema = z
+  .string()
+  .regex(/^[1-9][0-9]{0,18}$/)
+  .refine((v) => BigInt(v) <= MAX_BIGINT, "Value exceeds signed 64-bit integer maximum");
+export const signedAtomsSchema = z
+  .string()
+  .regex(/^(0|-?[1-9][0-9]{0,18})$/)
+  .refine((v) => {
+    const n = BigInt(v);
+    return n >= MIN_BIGINT && n <= MAX_BIGINT;
+  }, "Value must be within signed 64-bit integer bounds");
+export const nonZeroSignedAtomsSchema = z
+  .string()
+  .regex(/^-?[1-9][0-9]{0,18}$/)
+  .refine((v) => {
+    const n = BigInt(v);
+    return n >= MIN_BIGINT && n <= MAX_BIGINT;
+  }, "Value must be a non-zero signed 64-bit integer");
 export const quantityStringSchema = z.string().regex(/^(0|[1-9][0-9]{0,37})(\.[0-9]{1,18})?$/);
+export const queryBooleanSchema = z.preprocess((value) => {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true" || lower === "1") return true;
+    if (lower === "false" || lower === "0") return false;
+  }
+  return value;
+}, z.boolean());
 
 export const walletGrantSourceSchema = z.enum([
   "SIGNUP_BONUS",

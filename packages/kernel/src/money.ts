@@ -24,7 +24,7 @@ const MAX_ATOMS = 10n ** 38n - 1n;
 const USD_TO_POINTS_SCALE_DIVISOR =
   10n ** BigInt(DEFAULT_CURRENCY_DECIMALS.USD - DEFAULT_CURRENCY_DECIMALS.POINTS);
 
-function gcdBigInt(a: bigint, b: bigint): bigint {
+export function gcdBigInt(a: bigint, b: bigint): bigint {
   let x = a < 0n ? -a : a;
   let y = b < 0n ? -b : b;
   while (y !== 0n) {
@@ -179,6 +179,15 @@ export function convertPointsToUsdAtoms(
   return scaled / pointsPerUsd;
 }
 
+export function applyCostMultiplierBps(atoms: bigint, costMultiplierBps: number): bigint {
+  if (atoms <= 0n || costMultiplierBps === 10_000) return atoms;
+  if (!Number.isSafeInteger(costMultiplierBps)) {
+    throw new RangeError("costMultiplierBps must be a safe integer");
+  }
+  if (costMultiplierBps <= 0) return 0n;
+  return (atoms * BigInt(costMultiplierBps) + 9_999n) / 10_000n;
+}
+
 export type CurrencyOrDecimals =
   | { currency: CurrencyCode; decimalsMap?: CurrencyDecimalsMap | undefined; decimals?: undefined }
   | { decimals: number; currency?: undefined; decimalsMap?: undefined };
@@ -260,13 +269,17 @@ export function formatAtomsToDecimal(raw: string | bigint, options: FormatAtomsO
     return `${neg ? "-" : ""}${intPart}`;
   }
   let frac = (abs % scale).toString().padStart(decimals, "0");
-  if (options.fixedDecimals !== undefined) {
+  if (options.fixedDecimals !== undefined && Number.isFinite(options.fixedDecimals)) {
     const fixed = Math.min(decimals, Math.max(0, Math.trunc(options.fixedDecimals)));
     frac = frac.slice(0, fixed);
     return fixed === 0 ? `${neg ? "-" : ""}${intPart}` : `${neg ? "-" : ""}${intPart}.${frac}`;
   }
   if (options.trimTrailingZeros) {
-    const minDec = Math.min(decimals, Math.max(0, Math.trunc(options.minDecimals ?? 0)));
+    const rawMinDec =
+      options.minDecimals !== undefined && Number.isFinite(options.minDecimals)
+        ? options.minDecimals
+        : 0;
+    const minDec = Math.min(decimals, Math.max(0, Math.trunc(rawMinDec)));
     let end = frac.length;
     while (end > minDec && frac.charCodeAt(end - 1) === 48) end--;
     frac = frac.slice(0, end);

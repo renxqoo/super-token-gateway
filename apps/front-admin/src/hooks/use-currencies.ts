@@ -1,16 +1,21 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { currenciesApi, opsApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { type CurrencyView } from '@/api/currencies'
+import {
+  setCurrencyRegistry,
+  setPlatformDefaultCurrency,
+  useCurrencyRegistry,
+  usePlatformDefaultCurrency as useSharedPlatformDefaultCurrency,
+} from '@gateway/console-ui/lib/currency-registry'
 import {
   buildDecimalsMap,
   DEFAULT_CURRENCIES,
   resolveSettlementCurrency,
-  syncCurrencyRegistry,
   type CurrencyMeta,
   type CurrencyRegistry,
-} from '@/lib/money'
+} from '@gateway/console-ui/lib/money'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { type CurrencyView } from '@/api/currencies'
 
 const FALLBACK_VIEWS: CurrencyView[] = DEFAULT_CURRENCIES.map((item) => ({
   ...item,
@@ -18,12 +23,13 @@ const FALLBACK_VIEWS: CurrencyView[] = DEFAULT_CURRENCIES.map((item) => ({
 }))
 
 export function useCurrencies(options?: { enabled?: boolean }) {
+  const syncedRegistry = useCurrencyRegistry()
   const query = useQuery({
     queryKey: ['admin-currencies'],
     queryFn: async () => {
       const response = await currenciesApi.listCurrencies()
       if (response.items.length > 0) {
-        syncCurrencyRegistry(response.items)
+        setCurrencyRegistry(response.items)
       }
       return response
     },
@@ -38,11 +44,10 @@ export function useCurrencies(options?: { enabled?: boolean }) {
   }, [query.data?.items])
 
   const registry = useMemo<CurrencyRegistry>(() => {
-    const map: Record<string, CurrencyMeta> = {}
-    for (const item of DEFAULT_CURRENCIES) map[item.code] = item
+    const map: Record<string, CurrencyMeta> = { ...syncedRegistry }
     for (const item of currencies) map[item.code] = item
     return map
-  }, [currencies])
+  }, [currencies, syncedRegistry])
 
   const decimalsMap = useMemo(() => buildDecimalsMap(registry), [registry])
 
@@ -85,7 +90,13 @@ export function usePlatformDefaultCurrency(
     retry: false,
   })
   const raw = settingsQuery.data?.settings?.default_settlement_currency
+  useEffect(() => {
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      setPlatformDefaultCurrency(raw)
+    }
+  }, [raw])
+  const synced = useSharedPlatformDefaultCurrency(fallback)
   return typeof raw === 'string' && raw.trim().length > 0
     ? resolveSettlementCurrency(raw)
-    : resolveSettlementCurrency(fallback)
+    : synced
 }

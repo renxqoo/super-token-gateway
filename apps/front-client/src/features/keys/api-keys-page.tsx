@@ -1,47 +1,34 @@
 import { createContext, useContext, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, keysApi, marketplaceApi, orgsApi } from '@/api'
-import { Copy, KeyRound, Lock, Plus } from 'lucide-react'
+import { ConfirmAction } from '@gateway/console-ui/form'
+import { currencyBadgeLabel } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid, RowActions } from '@gateway/console-ui/table'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import { Lock, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { type ApiKeyRecord, type CreateApiKeyResponse } from '@/api/keys'
 import { type OrgMember } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { currencyBadgeLabel } from '@/lib/money'
-import { statusLabel } from '@/lib/status'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
-import { StatusBadge } from '@/components/display/status-badge'
-import { TagList } from '@/components/display/tag-list'
-import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { DataGrid, RowActions } from '@/components/resource-table'
+import { buildApiKeyColumns, isKeyRevoked } from './api-keys-columns'
 import { KeyDialog } from './key-dialog'
+import { SecretRevealDialog } from './secret-reveal-dialog'
 
 const UNBOUND_MEMBER = '__NONE__'
-
-function isKeyRevoked(record: ApiKeyRecord) {
-  return Boolean(record.revoked_at)
-}
 
 type ApiKeyActionsContextValue = {
   isToggling: boolean
@@ -88,60 +75,6 @@ function ApiKeyActionsCell({ record }: { record: ApiKeyRecord }) {
         },
       ]}
     />
-  )
-}
-
-function SecretRevealDialog({
-  created,
-  onClose,
-}: {
-  created: CreateApiKeyResponse
-  onClose: () => void
-}) {
-  const secretKey = created.secret_key
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className='overflow-hidden sm:max-w-lg'>
-        <DialogHeader className='min-w-0'>
-          <DialogTitle className='flex items-center gap-2'>
-            <KeyRound className='size-4 shrink-0 text-primary' />
-            保存你的新 API Key
-          </DialogTitle>
-          <DialogDescription className='break-words'>
-            密钥「{created.api_key.name}
-            」已创建。完整明文密钥仅在此处展示一次，关闭后将无法再次查看。
-          </DialogDescription>
-        </DialogHeader>
-        <Alert className='min-w-0 overflow-hidden'>
-          <AlertTitle>请立即复制并安全保存</AlertTitle>
-          <AlertDescription className='mt-2 min-w-0'>
-            <div className='flex w-full min-w-0 items-start gap-2 rounded-md border bg-muted/40 px-2.5 py-2'>
-              <code className='min-w-0 flex-1 font-mono text-xs break-all select-all'>
-                {secretKey}
-              </code>
-              <Button
-                type='button'
-                size='icon'
-                variant='ghost'
-                className='size-6 shrink-0'
-                aria-label={`复制 ${secretKey}`}
-                onClick={() => {
-                  void navigator.clipboard
-                    .writeText(secretKey)
-                    .then(() => toast.success('密钥已复制'))
-                    .catch(() => toast.error('复制失败，请手动选择文本复制'))
-                }}
-              >
-                <Copy className='size-3.5' />
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-        <DialogFooter>
-          <Button onClick={onClose}>我已安全保存</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }
 
@@ -210,8 +143,8 @@ function ApiKeysContent() {
   }, [memberAllocQuery.data, memberAllocQuery.dataUpdatedAt])
 
   const modelsQuery = useQuery({
-    queryKey: ['client-models'],
-    queryFn: () => marketplaceApi.listModels(),
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
   })
 
   const membersQuery = useQuery({
@@ -301,214 +234,28 @@ function ApiKeysContent() {
     ]
   )
 
-  const columns = useMemo<ColumnDef<ApiKeyRecord>[]>(() => {
-    const isLockedByAdmin = (record: ApiKeyRecord) =>
-      workspace.isTeamMember &&
-      !record.enabled &&
-      Boolean(record.disabled_by_admin)
-
-    return [
-      { accessorKey: 'name', header: '名称' },
-      {
-        accessorKey: 'key_prefix',
-        header: '密钥前缀',
-        cell: ({ row }) => (
-          <CopyableText value={row.original.key_prefix} className='font-mono' />
-        ),
-      },
-      ...(workspace.isPersonal
-        ? []
-        : [
-            {
-              id: 'member_user_id',
-              header: '绑定成员',
-              cell: ({ row }) => {
-                const boundId = row.original.member_user_id
-                if (!boundId) {
-                  return (
-                    <span className='text-xs text-muted-foreground'>
-                      未绑定
-                    </span>
-                  )
-                }
-                const member = membersById.get(boundId)
-                const selfFallback =
-                  boundId === userId ? userName || userEmail || '本人' : null
-                const label =
-                  member?.name ||
-                  member?.email ||
-                  selfFallback ||
-                  `${boundId.slice(0, 8)}…`
-                return (
-                  <Badge variant='secondary' className='text-xs'>
-                    {label}
-                  </Badge>
-                )
-              },
-            } satisfies ColumnDef<ApiKeyRecord>,
-          ]),
-      {
-        id: 'tags',
-        header: '标签',
-        cell: ({ row }) => <TagList values={row.original.tags} />,
-      },
-      {
-        id: 'allowed_models',
-        header: '允许模型',
-        cell: ({ row }) =>
-          row.original.allowed_models &&
-          row.original.allowed_models.length > 0 ? (
-            <div className='flex flex-wrap gap-1'>
-              {row.original.allowed_models.slice(0, 3).map((model) => (
-                <Badge
-                  key={model}
-                  variant='outline'
-                  className='font-mono text-[10px]'
-                >
-                  {model}
-                </Badge>
-              ))}
-              {row.original.allowed_models.length > 3 && (
-                <Badge variant='secondary' className='text-[10px]'>
-                  +{row.original.allowed_models.length - 3}
-                </Badge>
-              )}
-            </div>
-          ) : (
-            <span className='text-xs text-muted-foreground'>全部模型</span>
-          ),
-      },
-      {
-        id: 'limits',
-        header: 'RPM / TPM / 并发',
-        cell: ({ row }) => {
-          const { rpm_limit, tpm_limit, max_concurrency } = row.original
-          if (!rpm_limit && !tpm_limit && !max_concurrency) {
-            return <span className='text-xs text-muted-foreground'>默认</span>
-          }
-          return (
-            <span className='font-mono text-xs'>
-              {rpm_limit ?? '—'} / {tpm_limit ?? '—'} / {max_concurrency ?? '—'}
-            </span>
-          )
-        },
-      },
-      {
-        id: 'spend_limit',
-        header: '周期消费 / 上限',
-        cell: ({ row }) => {
-          if (!row.original.spend_limit_atoms) {
-            const totalSpent =
-              row.original.total_spend_atoms ?? row.original.current_spend_atoms
-            if (totalSpent && BigInt(totalSpent) > 0n) {
-              return (
-                <div className='text-xs'>
-                  <span className='font-mono tabular-nums'>
-                    <Amount atoms={totalSpent} currency={workspace.currency} />
-                  </span>
-                  <span className='text-muted-foreground'> / 不限</span>
-                </div>
-              )
-            }
-            return <span className='text-xs text-muted-foreground'>不限</span>
-          }
-          const limitBig = BigInt(row.original.spend_limit_atoms)
-          const spentBig = BigInt(row.original.current_spend_atoms ?? '0')
-          const pct =
-            limitBig > 0n
-              ? Math.min(100, Number((spentBig * 10000n) / limitBig) / 100)
-              : 0
-          const barClass =
-            pct >= 100
-              ? 'bg-destructive'
-              : pct >= 80
-                ? 'bg-amber-500'
-                : 'bg-emerald-500'
-          return (
-            <div className='space-y-1 text-xs'>
-              <div className='font-mono tabular-nums'>
-                <Amount
-                  atoms={row.original.current_spend_atoms ?? '0'}
-                  currency={workspace.currency}
-                />{' '}
-                /{' '}
-                <Amount
-                  atoms={row.original.spend_limit_atoms}
-                  currency={workspace.currency}
-                />
-                {row.original.spend_limit_window && (
-                  <span className='text-muted-foreground'>
-                    {' '}
-                    (
-                    {statusLabel(
-                      'spendWindow',
-                      row.original.spend_limit_window
-                    )}
-                    {row.original.current_spend_window_key
-                      ? ` · ${row.original.current_spend_window_key}`
-                      : ''}
-                    )
-                  </span>
-                )}
-              </div>
-              <div className='h-1.5 w-32 overflow-hidden rounded-full bg-muted'>
-                <div
-                  className={`h-full rounded-full ${barClass}`}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-            </div>
-          )
-        },
-      },
-      {
-        accessorKey: 'enabled',
-        header: '状态',
-        cell: ({ row }) => {
-          const keyStatus = isKeyRevoked(row.original)
-            ? 'REVOKED'
-            : row.original.enabled
-              ? 'ACTIVE'
-              : 'DISABLED'
-          const adminLocked = isLockedByAdmin(row.original)
-          return (
-            <div className='space-y-1'>
-              <StatusBadge domain='keyStatus' value={keyStatus} />
-              {adminLocked && (
-                <div className='text-[11px] text-[var(--status-warning)]'>
-                  该密钥已被管理员禁用，请联系组织管理员恢复
-                </div>
-              )}
-            </div>
-          )
-        },
-      },
-      {
-        accessorKey: 'last_used_at',
-        header: '最近调用',
-        cell: ({ row }) => formatDateTime(row.original.last_used_at),
-      },
-      {
-        accessorKey: 'expires_at',
-        header: '过期时间',
-        cell: ({ row }) => formatDateTime(row.original.expires_at),
-      },
-      {
-        id: 'actions',
-        cell: ({ row: { original } }) => (
-          <ApiKeyActionsCell record={original} />
-        ),
-      },
+  const columns = useMemo(
+    () =>
+      buildApiKeyColumns({
+        isPersonal: workspace.isPersonal,
+        isTeamMember: workspace.isTeamMember,
+        currency: workspace.currency,
+        membersById,
+        userId,
+        userName,
+        userEmail,
+        renderActions: (record) => <ApiKeyActionsCell record={record} />,
+      }),
+    [
+      workspace.isPersonal,
+      workspace.isTeamMember,
+      workspace.currency,
+      membersById,
+      userId,
+      userName,
+      userEmail,
     ]
-  }, [
-    workspace.isPersonal,
-    workspace.isTeamMember,
-    workspace.currency,
-    membersById,
-    userId,
-    userName,
-    userEmail,
-  ])
+  )
 
   return (
     <PageLayout
@@ -642,7 +389,7 @@ function ApiKeysContent() {
           confirmText='确认吊销'
           destructive
           successText='API Key 已吊销'
-          refresh={['client-api-keys']}
+          refresh={['client-api-keys', 'client-org-rate-limits']}
           onConfirm={() => keysApi.revoke(orgId, revoking.id)}
           onClose={() => setRevoking(null)}
         />

@@ -6,11 +6,10 @@ import {
 import { operations } from "@gateway/ai/values";
 import { z } from "zod";
 import { atomsSchema, currencySchema, settlementCurrencySchema } from "./billing.ts";
-import { fallbackSubsidyPolicySchema, upstreamBalanceSnapshotSchema } from "./ops-parity.ts";
-import { providerNameSchema } from "./provider-schemas.ts";
+import { fallbackSubsidyPolicySchema, upstreamBalanceSnapshotSchema } from "./channel-health.ts";
 import { requestPolicySchema } from "./public.ts";
 import { channelRoutingPolicySchema, routeRetryPolicySchema } from "./routing-health.ts";
-import { boundedHttpUrlSchema } from "./url.ts";
+import { boundedHttpUrlSchema, providerNameSchema } from "./url.ts";
 
 export const channelSoftBudgetWindowSchema = z.enum(["DAILY", "MONTHLY"]);
 export const pricingSourceSchema = z.enum(["MANUAL", "SYNC"]);
@@ -86,6 +85,12 @@ export const updateChannelInputSchema = z
   })
   .strict()
   .superRefine((input, ctx) => {
+    if (Object.keys(input).length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: "At least one channel field must be provided",
+      });
+    }
     if (
       input.soft_budget_usd_atoms !== undefined &&
       input.soft_budget_usd_atoms !== null &&
@@ -192,7 +197,10 @@ export const updateModelInputSchema = z
     default_max_concurrency: modelDefaultMaxConcurrencySchema.optional(),
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine((input) => Object.keys(input).length > 0, {
+    message: "At least one model field must be provided",
+  });
 
 export const modelSchema = z
   .object({
@@ -242,7 +250,10 @@ export const updateModelRouteInputSchema = z
     weight: z.number().int().min(0).max(100_000).optional(),
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine((input) => Object.keys(input).length > 0, {
+    message: "At least one route field must be provided",
+  });
 
 export const modelRouteSchema = z
   .object({

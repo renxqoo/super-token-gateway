@@ -78,4 +78,67 @@ describe("pure-TS PII & secret guard", () => {
     expect(custom.text).toBe("Customer badge [REDACTED_BADGE] with email [REDACTED_EMAIL]");
     expect(scanPii("clean text").length).toBe(0);
   });
+
+  test("symptom: truncated PEM private key without END footer redacts key body while preserving non-PEM text", () => {
+    const truncated = [
+      "Leaked key:",
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "MIIEpAIBAAKCAQEA7VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1+fWIcPm1",
+      "xV7Y2Z9a1B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R9s0T==",
+      "Sorry, it got cut off",
+    ].join("\n");
+
+    const result = applyPiiGuard(truncated, { mode: "redact" });
+    expect(result.action).toBe("redacted");
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.rule).toBe("private_key");
+    expect(result.text).toBe("Leaked key:\n[REDACTED_PRIVATE_KEY]\nSorry, it got cut off");
+    expect(result.text).not.toContain("MIIEpAIBAAKCAQEA");
+    expect(result.text).not.toContain("xV7Y2Z9a1B3c4D5e6F7g8H9i0");
+
+    const jsonWrapped = '{"pem":"-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEF"}';
+    const jsonResult = applyPiiGuard(jsonWrapped, { mode: "redact" });
+    expect(jsonResult.action).toBe("redacted");
+    expect(jsonResult.text).toBe('{"pem":"[REDACTED_PRIVATE_KEY]"}');
+  });
+
+  test("symptom: createPiiGuard reuses pre-compiled global custom regexes deterministically across repeated inspect calls", () => {
+    const callerRegex = /EMP-\d{6}/g;
+    callerRegex.lastIndex = 7;
+
+    const guard = createPiiGuard({
+      mode: "redact",
+      enabledRules: [],
+      customRules: [
+        { name: "badge", pattern: callerRegex, replacement: "[REDACTED_BADGE]" },
+        { name: "ticket", pattern: "TKT-[0-9]{4}", replacement: "[REDACTED_TICKET]" },
+      ],
+    });
+
+    expect(callerRegex.lastIndex).toBe(7);
+
+    const sampleA = "First EMP-111111 and second EMP-222222 for TKT-9001";
+    const sampleB = "Clean message without identifiers";
+    const sampleC = "Single EMP-333333 with TKT-4242";
+
+    for (let i = 0; i < 5; i++) {
+      const resA = guard.inspect(sampleA);
+      expect(resA.action).toBe("redacted");
+      expect(resA.text).toBe(
+        "First [REDACTED_BADGE] and second [REDACTED_BADGE] for [REDACTED_TICKET]",
+      );
+      expect(resA.findings.map((f) => f.rule)).toEqual(["badge", "badge", "ticket"]);
+
+      const resB = guard.inspect(sampleB);
+      expect(resB.action).toBe("pass");
+      expect(resB.findings).toEqual([]);
+
+      const resC = guard.inspect(sampleC);
+      expect(resC.action).toBe("redacted");
+      expect(resC.text).toBe("Single [REDACTED_BADGE] with [REDACTED_TICKET]");
+      expect(resC.findings.map((f) => f.rule)).toEqual(["badge", "ticket"]);
+    }
+
+    expect(callerRegex.lastIndex).toBe(7);
+  });
 });

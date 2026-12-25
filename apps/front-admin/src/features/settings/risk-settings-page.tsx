@@ -1,22 +1,22 @@
 import { useState } from 'react'
+import {
+  decimalToAtoms,
+  isValidCurrencyAmount,
+  resolveSettlementCurrency,
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import { Save } from 'lucide-react'
 import {
   type PlatformSettingsMap,
   type UpdatePlatformSettingsInput,
 } from '@/api/ops'
-import {
-  decimalToAtoms,
-  isValidCurrencyAmount,
-  resolveSettlementCurrency,
-} from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { parseRiskControlSettingsInput } from './risk-control-settings-helpers'
 import { RiskControlSettingsSection } from './risk-control-settings-section'
 import {

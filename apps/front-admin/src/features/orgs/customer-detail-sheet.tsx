@@ -2,27 +2,30 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi } from '@/api'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import { ArrowUpRight } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminMemberAllocation, type AdminOrg } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
-import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { DetailSheet } from '@/components/display/detail-sheet'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
 import { EditAllocationDialog } from './org-allocation-forms'
 import { OrgAllocationsTab } from './org-allocations-tab'
 import { OrgMembersPanel } from './org-members-panel'
-import {
-  OrgOverviewPanel,
-  OrgUsageAndInvoicesPanel,
-} from './org-overview-panel'
+import { OrgOverviewPanel } from './org-overview-panel'
 import { OrgRiskControlPanel } from './org-risk-control-panel'
+import { OrgUsageAndInvoicesPanel } from './org-usage-invoices-panel'
 
 export type CustomerDrawerTab =
   'allocations' | 'members' | 'overview' | 'usage' | 'risk'

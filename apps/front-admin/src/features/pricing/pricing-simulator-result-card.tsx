@@ -1,16 +1,16 @@
 import { Fragment } from 'react'
-import { type Rational } from '@gateway/kernel'
-import { AlertTriangle, CheckCircle2, Scale } from 'lucide-react'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
 import {
-  type SimulatePricingResponse,
-  type SimulatedSideResult,
-} from '@/api/pricing'
-import { formatDateTime } from '@/lib/datetime'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
-import { dimensionLabel, formatRationalDisplay } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+  formatCurrencyAtoms,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
 import {
   Table,
   TableBody,
@@ -18,7 +18,14 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@gateway/console-ui/ui/table'
+import { type Rational } from '@gateway/kernel'
+import { AlertTriangle, CheckCircle2, Scale } from 'lucide-react'
+import {
+  type SimulatePricingResponse,
+  type SimulatedSideResult,
+} from '@/api/pricing'
+import { dimensionLabel, formatRationalDisplay } from '@/lib/pricing'
 import { StatusBadge } from '@/components/display/status-badge'
 
 function ceilAtomsFromRational(numStr: string, denStr: string): string {

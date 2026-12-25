@@ -1,12 +1,22 @@
 import { BillingError } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
+import { DomainError } from "@gateway/kernel";
 import { PaymentError } from "@gateway/payments";
 import type { SQL } from "bun";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError, z } from "zod";
 import type { ConsoleEnv } from "./deps.ts";
+
+export {
+  assertDateBounds,
+  defaultUtcDateRange,
+  parsePositiveBigInt,
+  roundNullable,
+  sliceCursorPage,
+  type CursorPageResult,
+} from "./lib/query-helpers.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -122,11 +132,34 @@ export function errorJson(
   );
 }
 
+const JSON_NUMBER_RE = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
+
 function sanitizeValidationMessage(raw: string): string {
   if (/must match pattern\s*\/.*\//i.test(raw) || /Invalid string:\s*must match/i.test(raw)) {
     return "Invalid format";
   }
   return raw;
+}
+
+function serializeValidationIssue(issue: ZodError["issues"][number]): Record<string, unknown> {
+  const rec = issue as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {
+    path: issue.path.map(String),
+    code: issue.code,
+    message: sanitizeValidationMessage(issue.message),
+  };
+  if (typeof rec.minimum === "number") out.minimum = rec.minimum;
+  else if (typeof rec.minimum === "bigint") out.minimum = rec.minimum.toString();
+  if (typeof rec.maximum === "number") out.maximum = rec.maximum;
+  else if (typeof rec.maximum === "bigint") out.maximum = rec.maximum.toString();
+  if (typeof rec.inclusive === "boolean") out.inclusive = rec.inclusive;
+  if (typeof rec.origin === "string") out.origin = rec.origin;
+  if (typeof rec.format === "string") out.format = rec.format;
+  if (typeof rec.expected === "string") out.expected = rec.expected;
+  if (Array.isArray(rec.values)) out.values = rec.values;
+  if (Array.isArray(rec.keys)) out.keys = rec.keys;
+  if (typeof rec.exact === "boolean") out.exact = rec.exact;
+  return out;
 }
 
 export function handleConsoleError(c: Context, error: unknown): Response {
@@ -148,26 +181,25 @@ export function handleConsoleError(c: Context, error: unknown): Response {
   if (error instanceof PaymentError) {
     return errorJson(c, error.statusCode, error.code.toLowerCase(), error.message);
   }
+  if (error instanceof DomainError) {
+    return errorJson(c, 400, error.code, error.message);
+  }
   if (error instanceof ZodError) {
-    const issues = error.issues.slice(0, 5).map((issue) => ({
-      path: issue.path.map(String),
-      message: sanitizeValidationMessage(issue.message),
-    }));
+    const issues = error.issues.slice(0, 5).map(serializeValidationIssue);
     const first = issues[0];
-    const path = first && first.path.length > 0 ? `${first.path.join(".")}: ` : "";
-    return errorJson(c, 400, "validation_error", `${path}${first?.message ?? "Invalid input"}`, {
+    const firstPath = Array.isArray(first?.path) ? (first.path as string[]) : [];
+    const path = firstPath.length > 0 ? `${firstPath.join(".")}: ` : "";
+    const firstMsg = typeof first?.message === "string" ? first.message : "Invalid input";
+    return errorJson(c, 400, "validation_error", `${path}${firstMsg}`, {
       issues,
     });
   }
   const pgCode = extractPgCode(error);
   if (pgCode === "23505") {
-    const constraint = extractPgConstraint(error);
-    return errorJson(
-      c,
-      409,
-      "conflict",
-      constraint ? `Duplicate value violates ${constraint}` : "Resource already exists",
-    );
+    return errorJson(c, 409, "conflict", "Resource already exists");
+  }
+  if (pgCode === "22003") {
+    return errorJson(c, 400, "invalid_input", "Numeric value out of allowed range");
   }
   if (pgCode === "22P02") {
     return errorJson(c, 400, "invalid_input", "Malformed identifier or parameter");
@@ -260,6 +292,21 @@ export function parsePlatformSettingValue(raw: unknown): unknown {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "string") return raw;
   const trimmed = raw.trim();
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed === "null") return null;
+  if (JSON_NUMBER_RE.test(trimmed)) {
+    const parsed = Number(trimmed);
+    const isIntegerLiteral =
+      !trimmed.includes(".") && !trimmed.includes("e") && !trimmed.includes("E");
+    if (isIntegerLiteral && !Number.isSafeInteger(parsed)) {
+      return raw;
+    }
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+    return raw;
+  }
   if (
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
     (trimmed.startsWith("[") && trimmed.endsWith("]")) ||

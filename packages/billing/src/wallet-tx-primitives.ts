@@ -156,13 +156,17 @@ export async function applyWalletDeltaInTx(
 
 export async function writeAdminAuditLog(
   tx: SQL,
-  actorContext: { actorUserId?: string | null | undefined; ip?: string | null | undefined },
+  actorContext: {
+    actorUserId?: string | null | undefined;
+    organizationId?: string | null | undefined;
+    ip?: string | null | undefined;
+  },
   action: string,
   target: readonly [string, string],
   payload: Record<string, string>,
 ): Promise<string> {
   const auditId = fastUuidV7();
-  await tx`INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip) VALUES (${auditId}::uuid, ${actorContext.actorUserId ?? null}::uuid, ${action}, ${target[0]}, ${target[1]}, ${tx.json(payload)}, ${actorContext.ip ?? null})`;
+  await tx`INSERT INTO public.admin_audit_logs (id, actor_user_id, organization_id, action, target_type, target_id, payload, ip) VALUES (${auditId}::uuid, ${actorContext.actorUserId ?? null}::uuid, ${actorContext.organizationId ?? null}::uuid, ${action}, ${target[0]}, ${target[1]}, ${tx.json(payload)}, ${actorContext.ip ?? null})`;
   return auditId;
 }
 

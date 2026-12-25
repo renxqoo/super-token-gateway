@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import type { PricingSyncSource } from "@gateway/providers";
-import { parseEncryptionKeyring, type EncryptionKeyring } from "@gateway/runtime";
+import { parseEncryptionKeyring, validateCidr, type EncryptionKeyring } from "@gateway/runtime";
 
 export type WorkerConfig = {
   readonly databaseUrl: string;
@@ -197,6 +197,8 @@ export function loadWorkerConfig(
     alertSigningSecret: resolveWorkerAlertSigningSecret(env),
     allowPrivateWebhooks: parseBool(env.ALLOW_PRIVATE_WEBHOOKS, false),
     allowPrivateUpstream: parseBool(env.ALLOW_PRIVATE_UPSTREAM, false),
-    privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS),
+    privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS).map((entry) =>
+      validateCidr(entry),
+    ),
   };
 }

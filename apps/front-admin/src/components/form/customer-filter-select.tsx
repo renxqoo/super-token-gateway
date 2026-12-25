@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { opsApi } from '@/api'
-import { Check, ChevronsUpDown, X } from 'lucide-react'
-import { cn } from '@/lib/utils'
-import { uuidSchema } from '@/lib/validation'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Command,
   CommandEmpty,
@@ -13,12 +12,13 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-} from '@/components/ui/command'
+} from '@gateway/console-ui/ui/command'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from '@/components/ui/popover'
+} from '@gateway/console-ui/ui/popover'
+import { Check, ChevronsUpDown, X } from 'lucide-react'
 
 type CustomerFilterSelectProps = {
   value: string

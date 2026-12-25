@@ -1,13 +1,13 @@
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { SectionCard } from '@/components/page/section-card'
+} from '@gateway/console-ui/ui/select'
 
 export function RiskControlSettingsSection({
   defaultOrgRpm,

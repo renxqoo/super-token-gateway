@@ -183,7 +183,33 @@ describe("v6 field-trial billing, wallet breakdown, observability, and allocatio
       if (q.includes("SELECT id FROM public.organizations WHERE id =")) {
         return [{ id: ORG_ID }];
       }
-      if (q.includes("AS grant_atoms") && q.includes("AS subscription_atoms")) {
+      if (q.includes("FROM public.wallets w CROSS JOIN eff_ts")) {
+        return [
+          {
+            organization_id: ORG_ID,
+            currency: "USD",
+            cash_atoms: "1000",
+            balance_version: "2",
+            frozen_debt: false,
+            hydrated_as_of_ms: String(Date.now()),
+            grant_atoms: "2500",
+            sub_atoms: "500",
+            next_expiry_ms: "0",
+          },
+          {
+            organization_id: "01960000-0000-7000-8000-000000001102",
+            currency: "USD",
+            cash_atoms: "-200",
+            balance_version: "3",
+            frozen_debt: true,
+            hydrated_as_of_ms: String(Date.now()),
+            grant_atoms: "5000",
+            sub_atoms: "1000",
+            next_expiry_ms: "0",
+          },
+        ];
+      }
+      if (q.includes("AS member_count") && q.includes("AS total_allocated_atoms")) {
         return [
           {
             id: ORG_ID,
@@ -253,21 +279,6 @@ describe("v6 field-trial billing, wallet breakdown, observability, and allocatio
       }
       if (q.includes("SELECT count(*)::text AS total FROM public.organizations")) {
         return [{ total: "2" }];
-      }
-      if (q.includes("FROM public.wallets w CROSS JOIN eff_ts")) {
-        return [
-          {
-            organization_id: ORG_ID,
-            currency: "USD",
-            cash_atoms: "1000",
-            balance_version: "2",
-            frozen_debt: false,
-            hydrated_as_of_ms: String(Date.now()),
-            grant_atoms: "2500",
-            sub_atoms: "500",
-            next_expiry_ms: "0",
-          },
-        ];
       }
       if (q.includes("AS total_overspent FROM public.enterprise_member_allocations")) {
         return [

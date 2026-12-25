@@ -2,6 +2,28 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi } from '@/api'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { formatCurrencyAtoms } from '@gateway/console-ui/lib/money'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@gateway/console-ui/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@gateway/console-ui/ui/table'
 import {
   ArrowUpRight,
   KeyRound,
@@ -12,29 +34,7 @@ import {
 import { toast } from 'sonner'
 import { type AdminOrg, type AdminOrgMember } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { formatCurrencyAtoms } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Amount } from '@/components/display/amount'
-import { EmptyState } from '@/components/page/empty-state'
 import { computeAllocationUsage } from './org-balance-helpers'
 
 export function OrgMembersPanel({

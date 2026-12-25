@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pricingSyncPreviewResponseSchema } from "@gateway/contracts";
+import { pricingSyncPreviewResponseSchema, ratePerMillionStringSchema } from "@gateway/contracts";
 import {
   applyMarkupToRates,
   computePricingSyncDiff,
@@ -174,5 +174,76 @@ describe("community model pricing catalog sync", () => {
     expect(byId.get("micro-embed")?.proposed_supplier_rates_usd?.input).toBe("0.0004");
     expect(byId.get("micro-embed")?.proposed_customer_rates_usd?.input).toBe("0.00044");
     expect(byId.get("bad-negative")?.status).toBe("skipped");
+  });
+
+  test("symptom: applyMarkupToRates and computePricingSyncDiff include image rate key", () => {
+    expect(applyMarkupToRates({ input: "2", output: "8", image: "0.04" }, 2500)).toEqual({
+      input: "2.5",
+      output: "10",
+      image: "0.05",
+    });
+
+    const parsed = {
+      source: "openrouter" as const,
+      entries: [
+        {
+          public_id: "img/changed",
+          supplier_rates_usd: { input: "2", output: "8", image: "0.05" },
+        },
+        {
+          public_id: "img/same",
+          supplier_rates_usd: { input: "2", output: "8", image: "0.04" },
+        },
+      ],
+      skipped: [],
+    };
+    const diff = computePricingSyncDiff(
+      parsed,
+      [
+        {
+          model_id: MODEL_GPT,
+          public_id: "img/changed",
+          supplier_rates_usd: { input: "2", output: "8", image: "0.04" },
+        },
+        {
+          model_id: MODEL_CLAUDE,
+          public_id: "img/same",
+          supplier_rates_usd: { input: "2", output: "8", image: "4/100" },
+        },
+      ],
+      { markupBps: 2500, fetchedAt: "2026-12-21T15:30:00.000Z" },
+    );
+
+    expect(pricingSyncPreviewResponseSchema.safeParse(diff).success).toBe(true);
+    expect(diff.summary).toEqual({ added: 0, updated: 1, unchanged: 1, skipped: 0 });
+    const byId = new Map(diff.items.map((item) => [item.public_id, item]));
+    expect(byId.get("img/changed")?.status).toBe("updated");
+    expect(byId.get("img/changed")?.proposed_customer_rates_usd?.image).toBe("0.0625");
+    expect(byId.get("img/same")?.status).toBe("unchanged");
+  });
+
+  test("symptom: perTokenUsdToPerMillionRate rejects extreme scientific notation exceeding 38 digits", () => {
+    for (const extreme of [
+      "1e50",
+      "1e-50",
+      "1e32",
+      "1e-44",
+      "1e100",
+      "1e-100",
+      1e50,
+      1e-50,
+      `1${"0".repeat(40)}`,
+      `0.${"0".repeat(45)}1`,
+    ]) {
+      expect(perTokenUsdToPerMillionRate(extreme), String(extreme)).toBeNull();
+    }
+
+    const maxPositive = perTokenUsdToPerMillionRate("1e31");
+    expect(maxPositive).toBe(`1${"0".repeat(37)}`);
+    expect(ratePerMillionStringSchema.safeParse(maxPositive).success).toBe(true);
+
+    const maxTiny = perTokenUsdToPerMillionRate("1e-43");
+    expect(maxTiny).toBe(`1/1${"0".repeat(37)}`);
+    expect(ratePerMillionStringSchema.safeParse(maxTiny).success).toBe(true);
   });
 });

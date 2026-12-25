@@ -1,15 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { enterpriseApplicationsApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { toast } from 'sonner'
-import { type EnterpriseOnboardingMode, type Organization } from '@/api/orgs'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { currencySelectLabel } from '@/lib/money'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { currencySelectLabel } from '@gateway/console-ui/lib/money'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -17,17 +12,22 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+} from '@gateway/console-ui/ui/select'
+import { Textarea } from '@gateway/console-ui/ui/textarea'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { toast } from 'sonner'
+import { type EnterpriseOnboardingMode, type Organization } from '@/api/orgs'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { StatusBadge } from '@/components/display/status-badge'
 
 export function EnterpriseApplicationDialog({
@@ -92,16 +92,17 @@ export function EnterpriseApplicationDialog({
           : {}),
       })
     },
-    onSuccess: ({ data }) => {
+    onSuccess: async ({ data }) => {
       void queryClient.invalidateQueries({
         queryKey: ['client-enterprise-applications'],
       })
-      void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
       if (data.organization) {
         toast.success(`组织账户「${data.organization.name}」已开通`)
         onCreated?.(data.organization)
+        await queryClient.refetchQueries({ queryKey: ['client-orgs'] })
         onClose()
       } else {
+        void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
         toast.success('组织开通申请已提交，请等待平台管理员审核')
         setCompanyName('')
         setSlug('')

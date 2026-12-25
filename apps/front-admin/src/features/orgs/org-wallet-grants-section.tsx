@@ -1,17 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
-import { Trash2 } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AdminWalletGrant } from '@/api/billing'
-import { type AdminOrg } from '@/api/ops'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { createIdempotencyKey } from '@/lib/validation'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { createIdempotencyKey } from '@gateway/console-ui/lib/validation'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -19,9 +15,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Table,
   TableBody,
@@ -29,9 +25,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { Amount } from '@/components/display/amount'
-import { QueryContent } from '@/components/page/query-content'
+} from '@gateway/console-ui/ui/table'
+import { Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminWalletGrant } from '@/api/billing'
+import { type AdminOrg } from '@/api/ops'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 
 export function OrgWalletGrantsSection({ org }: { org: AdminOrg }) {
   const queryClient = useQueryClient()

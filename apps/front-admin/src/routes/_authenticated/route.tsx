@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { authApi, quickstartApi } from '@/api'
-import { safeRedirect } from '@/lib/safe-redirect'
+import { safeRedirect } from '@gateway/console-ui/lib/safe-redirect'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 
 export const Route = createFileRoute('/_authenticated')({

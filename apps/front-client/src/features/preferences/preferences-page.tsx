@@ -4,28 +4,32 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { enterpriseApi, marketplaceApi } from '@/api'
-import { Loader2, Lock } from 'lucide-react'
-import {
-  type OrgProviderSort,
-  type OrgRoutingPreferences,
-} from '@/api/enterprise'
-import { formatDateTime } from '@/lib/datetime'
-import { formatTagList, parseTagList } from '@/lib/tags'
-import { useApiMutation } from '@/hooks/use-api-mutation'
-import { useWorkspace } from '@/hooks/use-workspace'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Form } from '@/components/ui/form'
-import { ErrorAlert } from '@/components/display/error-alert'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
 import {
   MultiSelectField,
   SelectField,
   SwitchField,
   TagInputField,
-} from '@/components/form'
+} from '@gateway/console-ui/form'
+import { useApiMutation } from '@gateway/console-ui/hooks/use-api-mutation'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { formatTagList, parseTagList } from '@gateway/console-ui/lib/tags'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Form } from '@gateway/console-ui/ui/form'
+import { Loader2, Lock } from 'lucide-react'
+import {
+  type OrgProviderSort,
+  type OrgRoutingPreferences,
+} from '@/api/enterprise'
+import { useWorkspace } from '@/hooks/use-workspace'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 
 const providerListSchema = (label: string) =>
   z.string().superRefine((raw, ctx) => {
@@ -192,8 +196,8 @@ export function PreferencesPage() {
   })
 
   const modelsQuery = useQuery({
-    queryKey: ['client-models'],
-    queryFn: () => marketplaceApi.listModels(),
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
   })
 
   const modelOptions = useMemo(

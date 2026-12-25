@@ -1,8 +1,12 @@
 import { Link } from '@tanstack/react-router'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Skeleton } from '@gateway/console-ui/ui/skeleton'
 import { AlertTriangle, Lock } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
 import { AuthLayout } from './auth-layout'
 
 export function QuickstartLoadingView() {

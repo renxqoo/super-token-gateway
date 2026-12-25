@@ -456,7 +456,7 @@ describe("V14-4 ~ V14-5: tri-state enterprise onboarding & 20-way concurrent app
         owner_password: "OtherPassword123!",
       }),
       409,
-      "email_already_exists",
+      "email_already_registered",
     );
 
     const newTeamRes = await expectJson<{

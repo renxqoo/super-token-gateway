@@ -250,6 +250,16 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
           );
         }
       }
+      if (input.settlement_enabled === false) {
+        const inSettings = await isCurrencyReferencedBySettings(tx, code);
+        if (inSettings) {
+          throw new GatewayError(
+            409,
+            "currency_in_use",
+            `Cannot disable settlement for currency referenced by platform settings: ${code}`,
+          );
+        }
+      }
 
       const update = createSqlUpdateBuilder();
       if (input.name !== undefined) update.set("name", input.name);
@@ -562,6 +572,8 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
             `;
           }
+        } else {
+          await tx`DELETE FROM public.platform_settings WHERE key = 'points_per_usd'`;
         }
       }
       await writeAuditLog(tx, {

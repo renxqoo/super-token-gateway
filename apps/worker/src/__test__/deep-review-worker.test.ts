@@ -114,12 +114,16 @@ describe("Deep review worker and billing regressions", () => {
       if (q.includes("pg_try_advisory_lock")) return [{ locked: true }];
       if (q.includes("pg_advisory_unlock")) return [{ unlocked: true }];
       if (q.includes("AS current_month")) return [{ current_month: "2026-12" }];
-      if (q.includes("SELECT c.relname")) {
+      if (q.includes("pg_catalog.pg_inherits")) {
         return [
-          { relname: "usage_charges_202612" },
-          { relname: "usage_charges_202701" },
-          { relname: "usage_charges_202702" },
-          { relname: "usage_charges_202703" },
+          { parent_name: "usage_charges", child_name: "usage_charges_202612" },
+          { parent_name: "usage_charges", child_name: "usage_charges_202701" },
+          { parent_name: "usage_charges", child_name: "usage_charges_202702" },
+          { parent_name: "usage_charges", child_name: "usage_charges_202703" },
+          { parent_name: "inference_request_logs", child_name: "inference_request_logs_202612" },
+          { parent_name: "inference_request_logs", child_name: "inference_request_logs_202701" },
+          { parent_name: "inference_request_logs", child_name: "inference_request_logs_202702" },
+          { parent_name: "inference_request_logs", child_name: "inference_request_logs_202703" },
         ];
       }
       if (q.includes("usage_rollup_watermark")) {
@@ -144,8 +148,14 @@ describe("Deep review worker and billing regressions", () => {
           },
         ];
       }
-      if (q.includes("FROM public.usage_daily_rollups") && q.includes("supplier_cost_usd_atoms")) {
-        return [{ spent_usd_atoms: "500" }];
+      if (q.includes("FROM public.usage_charges") && q.includes("supplier_cost_usd_atoms")) {
+        return [
+          {
+            supplier_currency: "USD",
+            supplier_cost_atoms: "500",
+            supplier_cost_usd_atoms: "500",
+          },
+        ];
       }
       if (q.startsWith("UPDATE public.channels")) return [{ id: String(values[1]) }];
       return [];
@@ -179,66 +189,67 @@ describe("Deep review worker and billing regressions", () => {
 
   test("symptom: formatMailBody renders raw JSON for explicit EMAIL_VERIFY and ACCOUNT_ACTIVATION templates", async () => {
     const sent: MailMessage[] = [];
-    const mockDb = Object.assign(
-      async (strings: TemplateStringsArray) => {
-        const q = strings.join("?").replace(/\s+/g, " ").trim();
-        if (q.includes("FROM public.mail_jobs")) {
-          return [
-            {
-              id: "01960000-0000-7000-8000-000000000301",
-              recipient_email: "a@example.com",
-              template: "EMAIL_VERIFY",
-              subject: "Verify email",
-              payload: {
-                verify_url: "https://app.example.com/verify?token=tok1",
-                verify_token: "tok1",
-                expires_at: "2026-12-25T00:00:00.000Z",
-              },
-              attempts: 0,
+    const mailQueryFn = async (strings: TemplateStringsArray) => {
+      const q = strings.join("?").replace(/\s+/g, " ").trim();
+      if (q.includes("FROM public.mail_jobs")) {
+        return [
+          {
+            id: "01960000-0000-7000-8000-000000000301",
+            recipient_email: "a@example.com",
+            template: "EMAIL_VERIFY",
+            subject: "Verify email",
+            payload: {
+              verify_url: "https://app.example.com/verify?token=tok1",
+              verify_token: "tok1",
+              expires_at: "2026-12-25T00:00:00.000Z",
             },
-            {
-              id: "01960000-0000-7000-8000-000000000302",
-              recipient_email: "b@example.com",
-              template: "ACCOUNT_ACTIVATION",
-              subject: "Activate account",
-              payload: {
-                organization_name: "Acme Corp",
-                reset_url: "https://app.example.com/reset?token=tok2&mode=activate",
-                reset_token: "tok2",
-                expires_at: "2026-12-27T00:00:00.000Z",
-              },
-              attempts: 0,
+            attempts: 0,
+          },
+          {
+            id: "01960000-0000-7000-8000-000000000302",
+            recipient_email: "b@example.com",
+            template: "ACCOUNT_ACTIVATION",
+            subject: "Activate account",
+            payload: {
+              organization_name: "Acme Corp",
+              reset_url: "https://app.example.com/reset?token=tok2&mode=activate",
+              reset_token: "tok2",
+              expires_at: "2026-12-27T00:00:00.000Z",
             },
-            {
-              id: "01960000-0000-7000-8000-000000000303",
-              recipient_email: "c@example.com",
-              template: "ALERT",
-              subject: "Legacy verify",
-              payload: {
-                kind: "EMAIL_VERIFY",
-                verify_url: "https://app.example.com/verify?token=tok3",
-                verify_token: "tok3",
-              },
-              attempts: 0,
+            attempts: 0,
+          },
+          {
+            id: "01960000-0000-7000-8000-000000000303",
+            recipient_email: "c@example.com",
+            template: "ALERT",
+            subject: "Legacy verify",
+            payload: {
+              kind: "EMAIL_VERIFY",
+              verify_url: "https://app.example.com/verify?token=tok3",
+              verify_token: "tok3",
             },
-            {
-              id: "01960000-0000-7000-8000-000000000304",
-              recipient_email: "d@example.com",
-              template: "PASSWORD_RESET",
-              subject: "Legacy activate",
-              payload: {
-                purpose: "ACCOUNT_ACTIVATION",
-                reset_url: "https://app.example.com/reset?token=tok4&mode=activate",
-                reset_token: "tok4",
-              },
-              attempts: 0,
+            attempts: 0,
+          },
+          {
+            id: "01960000-0000-7000-8000-000000000304",
+            recipient_email: "d@example.com",
+            template: "PASSWORD_RESET",
+            subject: "Legacy activate",
+            payload: {
+              purpose: "ACCOUNT_ACTIVATION",
+              reset_url: "https://app.example.com/reset?token=tok4&mode=activate",
+              reset_token: "tok4",
             },
-          ];
-        }
-        return [];
-      },
-      { json: (v: unknown) => v },
-    ) as unknown as SQL;
+            attempts: 0,
+          },
+        ];
+      }
+      return [];
+    };
+    const mockDb = Object.assign(mailQueryFn, {
+      json: (v: unknown) => v,
+      begin: async (_iso: string, fn: (tx: unknown) => Promise<unknown>) => fn(mailQueryFn),
+    }) as unknown as SQL;
 
     const summary = await runAlertsAndMailJob(mockDb, {
       nowMs: Date.UTC(2026, 11, 24, 12, 0, 0),
@@ -335,7 +346,8 @@ describe("Deep review worker and billing regressions", () => {
     expect(blockedRes.channelsAutoDisabled).toBe(1);
     expect(blockedRes.disabledChannelIds).toEqual([chUsd]);
     expect(privateFetchCalls).toBe(0);
-    expect(chargeQueries).toHaveLength(1);
+    expect(chargeQueries).toHaveLength(2);
+    expect(chargeQueries[0]?.sql).toContain("AND status = 'SETTLED'");
     expect(chargeQueries[0]?.sql).toContain("created_at >= ?::timestamptz");
     expect(chargeQueries[0]?.sql).toContain("created_at < ?::timestamptz");
     expect(chargeQueries[0]?.sql).not.toContain("AT TIME ZONE");

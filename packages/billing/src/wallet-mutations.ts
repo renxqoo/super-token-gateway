@@ -1,4 +1,4 @@
-import { NIL_UUID, type SubscriptionStatus } from "@gateway/db";
+import { type ApiKeySpendWindow, NIL_UUID, type SubscriptionStatus } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
 import { readOrgBalanceInTx, readOrgBalancesInTx } from "./hydration.ts";
@@ -9,6 +9,7 @@ import {
   type CancelOrExpireSubscriptionInput,
   type CreditTopupInput,
   type GrantCreditInput,
+  type HydratedKeySpend,
   type HydratedMemberAllocation,
   type HydratedOrgBalance,
   type QuotaGuard,
@@ -17,6 +18,7 @@ import {
   type SwitchOrganizationCurrencyResult,
   assertLuaSafeAtoms,
   assertNonNegAtoms,
+  computeSpendWindowKey,
   extractPgCode,
   minBig,
   sha256Hex,
@@ -63,6 +65,19 @@ type MemberAllocationSyncRow = {
   spent_atoms: string;
   allocation_version: string;
   expires_at_ms: string;
+};
+
+type ApiKeySpendMetaRow = {
+  spend_limit_window: ApiKeySpendWindow | null;
+  spend_limit_atoms: string | null;
+};
+
+type KeySpendSyncRow = {
+  api_key_id: string;
+  window_key: string;
+  currency: SettlementCurrency;
+  spent_atoms: string;
+  spend_version: string;
 };
 
 type ActiveSubscriptionRow = {
@@ -438,7 +453,7 @@ export function adminAdjustWallet(
       );
       const auditLogId = await writeAdminAuditLog(
         tx,
-        input,
+        { actorUserId: input.actorUserId, organizationId: wallet.organizationId, ip: input.ip },
         "wallet.admin_adjust",
         ["organization", wallet.organizationId],
         {
@@ -471,6 +486,7 @@ export type ChargeRefundInTxResult = {
   readonly cashRefundAtoms: bigint;
   readonly grantRefundAtoms: bigint;
   readonly refundGrantId: string | null;
+  readonly keySpendSnapshot: HydratedKeySpend | null;
   readonly memberAllocationSnapshot: HydratedMemberAllocation | null;
 };
 
@@ -481,6 +497,7 @@ function buildChargeRefundResult(
   cashRefundAtoms: bigint,
   grantRefundAtoms: bigint,
   refundGrantId: string | null,
+  keySpendSnapshot: HydratedKeySpend | null,
   memberAllocationSnapshot: HydratedMemberAllocation | null,
 ): ChargeRefundInTxResult {
   return {
@@ -491,6 +508,7 @@ function buildChargeRefundResult(
     cashRefundAtoms,
     grantRefundAtoms,
     refundGrantId,
+    keySpendSnapshot,
     memberAllocationSnapshot,
   };
 }
@@ -509,6 +527,7 @@ export async function refundUsageChargeInTx(
       toBigInt(existingTx.cash_delta_atoms, "cash_delta_atoms"),
       toBigInt(existingTx.grant_delta_atoms, "grant_delta_atoms"),
       firstGrantId(existingTx),
+      null,
       null,
     );
   }
@@ -531,7 +550,7 @@ export async function refundUsageChargeInTx(
     amountAtoms = input.amountAtoms;
   } else {
     if (remainingRefundableAtoms <= 0n) {
-      return buildChargeRefundResult(false, true, null, 0n, 0n, null, null);
+      return buildChargeRefundResult(false, true, null, 0n, 0n, null, null, null);
     }
     assertLuaSafeAtoms(remainingRefundableAtoms, "amountAtoms");
     amountAtoms = remainingRefundableAtoms;
@@ -546,6 +565,29 @@ export async function refundUsageChargeInTx(
       ? await createWalletGrantInTx(tx, wallet, "ADMIN_GRANT", grantRefundAtoms, null, charge.id)
       : null;
   await tx`UPDATE public.usage_charges SET refunded_atoms = refunded_atoms + ${`${amountAtoms}`}::bigint WHERE id = ${charge.id}::uuid AND created_at = ${charge.created_at_iso}::timestamptz`;
+  let keySpendSnapshot: HydratedKeySpend | null = null;
+  if (charge.api_key_id) {
+    const [keyMeta]: ApiKeySpendMetaRow[] =
+      await tx`SELECT spend_limit_window, spend_limit_atoms::text FROM public.api_keys WHERE id = ${charge.api_key_id}::uuid`;
+    if (keyMeta?.spend_limit_window) {
+      const chargeCreatedMs = Date.parse(charge.created_at_iso);
+      const windowKey = computeSpendWindowKey(
+        keyMeta.spend_limit_window,
+        Number.isFinite(chargeCreatedMs) ? chargeCreatedMs : Date.now(),
+      );
+      const [keyRow]: KeySpendSyncRow[] =
+        await tx`UPDATE public.api_key_spend_buckets SET spent_atoms = GREATEST(0, spent_atoms - ${`${amountAtoms}`}::bigint), spend_version = spend_version + 1, updated_at = now() WHERE api_key_id = ${charge.api_key_id}::uuid AND window_key = ${windowKey} RETURNING api_key_id, window_key, currency, spent_atoms::text, spend_version::text`;
+      if (keyRow) {
+        keySpendSnapshot = {
+          apiKeyId: keyRow.api_key_id,
+          windowKey: keyRow.window_key,
+          currency: keyRow.currency,
+          spentAtoms: toBigInt(keyRow.spent_atoms, "spent_atoms"),
+          spendVersion: toBigInt(keyRow.spend_version, "spend_version"),
+        };
+      }
+    }
+  }
   let memberAllocationSnapshot: HydratedMemberAllocation | null = null;
   if (charge.member_user_id) {
     const [memberRow]: MemberAllocationSyncRow[] =
@@ -575,15 +617,21 @@ export async function refundUsageChargeInTx(
     },
   );
   await tx`INSERT INTO public.usage_daily_rollups (day, organization_id, api_key_id, model_id, channel_id, customer_currency, refunded_atoms) VALUES (${charge.day}::date, ${charge.organization_id}::uuid, ${charge.api_key_id ?? NIL_UUID}::uuid, ${charge.model_id}::uuid, ${charge.channel_id ?? NIL_UUID}::uuid, ${charge.customer_currency}, ${`${amountAtoms}`}::bigint) ON CONFLICT (day, organization_id, api_key_id, model_id, channel_id) DO UPDATE SET refunded_atoms = public.usage_daily_rollups.refunded_atoms + EXCLUDED.refunded_atoms`;
-  await writeAdminAuditLog(tx, input, "billing.charge_refund", ["usage_charge", charge.id], {
-    organization_id: charge.organization_id,
-    amount_atoms: `${amountAtoms}`,
-    cash_refund_atoms: `${cashRefundAtoms}`,
-    grant_refund_atoms: `${grantRefundAtoms}`,
-    reason: input.reason.trim(),
-    idempotency_key: input.idempotencyKey,
-    transaction_id: transactionId,
-  });
+  await writeAdminAuditLog(
+    tx,
+    { actorUserId: input.actorUserId, organizationId: charge.organization_id, ip: input.ip },
+    "billing.charge_refund",
+    ["usage_charge", charge.id],
+    {
+      organization_id: charge.organization_id,
+      amount_atoms: `${amountAtoms}`,
+      cash_refund_atoms: `${cashRefundAtoms}`,
+      grant_refund_atoms: `${grantRefundAtoms}`,
+      reason: input.reason.trim(),
+      idempotency_key: input.idempotencyKey,
+      transaction_id: transactionId,
+    },
+  );
   return buildChargeRefundResult(
     true,
     false,
@@ -591,6 +639,7 @@ export async function refundUsageChargeInTx(
     cashRefundAtoms,
     grantRefundAtoms,
     refundGrantId,
+    keySpendSnapshot,
     memberAllocationSnapshot,
   );
 }
@@ -605,6 +654,7 @@ export async function refundUsageCharge(
     await db`SELECT id, organization_id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at FROM public.usage_charges WHERE id = ${input.chargeId}::uuid`;
   if (!probe) failBilling("CHARGE_NOT_FOUND", "Usage charge not found", 404);
   const key = { organizationId: probe.organization_id, idempotencyKey: input.idempotencyKey };
+  let keySpendSnapshot: HydratedKeySpend | null = null;
   let memberAllocationSnapshot: HydratedMemberAllocation | null = null;
   const result = await runOrgMutation(db, quotaGuard, key, async (tx, wallet) => {
     const out = await refundUsageChargeInTx(tx, wallet, {
@@ -616,6 +666,7 @@ export async function refundUsageCharge(
       actorUserId: input.actorUserId,
       ip: input.ip,
     });
+    keySpendSnapshot = out.keySpendSnapshot;
     memberAllocationSnapshot = out.memberAllocationSnapshot;
     return {
       applied: out.applied,
@@ -625,8 +676,11 @@ export async function refundUsageCharge(
       refundGrantId: out.refundGrantId,
     };
   });
+  if (quotaGuard && keySpendSnapshot) {
+    await quotaGuard.hydrateKey(keySpendSnapshot).catch(() => undefined);
+  }
   if (quotaGuard && memberAllocationSnapshot) {
-    await quotaGuard.syncMemberAllocation(memberAllocationSnapshot);
+    await quotaGuard.syncMemberAllocation(memberAllocationSnapshot).catch(() => undefined);
   }
   return result;
 }

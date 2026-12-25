@@ -1,11 +1,11 @@
 import {
   NIL_UUID,
   fastUuidV7,
+  loadCurrencyDecimalsMap,
   type UsageMonitorRuleCode,
   type UsageMonitorSeverity,
 } from "@gateway/db";
 import {
-  DEFAULT_CURRENCY_DECIMALS,
   convertAtomsByActiveFx,
   isCurrencyCode,
   type ActiveFxRateEntry,
@@ -53,6 +53,19 @@ type WindowStatsRow = {
 };
 
 type ActiveFxPairRow = ActiveFxRateEntry;
+
+type UsageMonitorResolvedConfig = {
+  readonly currencyDecimals: CurrencyDecimalsMap;
+  readonly activeFxRows: readonly ActiveFxPairRow[];
+  readonly defaultSettlementCurrency: string;
+  readonly pointsPerUsd: bigint;
+  readonly errorBurstThreshold: number;
+  readonly spendSpikeMultiplier: number;
+  readonly spendSpikeMinAtoms: bigint;
+  readonly highRejectRateBps: number;
+  readonly highRejectMinRequests: number;
+  readonly ipBlockBurstThreshold: number;
+};
 
 function parseSettingScalar(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
@@ -125,6 +138,87 @@ async function recordFindingIfNew(
   return inserted.length > 0;
 }
 
+async function loadUsageMonitorConfig(
+  db: SQL,
+  options?: UsageMonitorJobOptions,
+): Promise<UsageMonitorResolvedConfig> {
+  const [settingRows, currencyDecimals, activeFxRows] = await Promise.all([
+    db<SettingRow[]>`
+      SELECT key, value
+      FROM public.platform_settings
+      WHERE key IN (
+        'default_settlement_currency',
+        'points_per_usd',
+        'usage_monitor_error_burst_threshold',
+        'usage_monitor_spend_spike_multiplier',
+        'usage_monitor_spend_spike_min_atoms',
+        'usage_monitor_high_reject_rate_bps',
+        'usage_monitor_high_reject_min_requests',
+        'usage_monitor_ip_block_burst_threshold'
+      )
+    `,
+    loadCurrencyDecimalsMap(db),
+    db<ActiveFxPairRow[]>`
+      SELECT
+        base_currency,
+        quote_currency,
+        rate_numerator::text,
+        rate_denominator::text
+      FROM public.fx_rate_versions
+      WHERE cancelled_at IS NULL
+        AND effective_from <= now()
+        AND (effective_to IS NULL OR effective_to > now())
+      ORDER BY effective_from DESC, id ASC
+    `,
+  ]);
+  const settingsMap = new Map(settingRows.map((row) => [row.key, row.value]));
+
+  const rawDefaultCur = parseSettingScalar(settingsMap.get("default_settlement_currency"));
+  const candidateCur =
+    typeof rawDefaultCur === "string" ? rawDefaultCur.trim().toUpperCase() : "USD";
+  const defaultSettlementCurrency =
+    isCurrencyCode(candidateCur) && Object.hasOwn(currencyDecimals, candidateCur)
+      ? candidateCur
+      : "USD";
+  const pointsPerUsd = readBigIntSetting(settingsMap.get("points_per_usd"), 1_000n, 1n);
+
+  const errorBurstThreshold = Math.trunc(
+    options?.errorBurstThreshold ??
+      readNumSetting(settingsMap.get("usage_monitor_error_burst_threshold"), 20, 1),
+  );
+  const spendSpikeMultiplier =
+    options?.spendSpikeMultiplier ??
+    readNumSetting(settingsMap.get("usage_monitor_spend_spike_multiplier"), 5, 1);
+  const spendSpikeMinAtoms =
+    options?.spendSpikeMinAtoms ??
+    readBigIntSetting(settingsMap.get("usage_monitor_spend_spike_min_atoms"), 1_000_000n, 1n);
+  const highRejectRateBps = Math.trunc(
+    options?.highRejectRateBps ??
+      readNumSetting(settingsMap.get("usage_monitor_high_reject_rate_bps"), 5_000, 100),
+  );
+  const highRejectMinRequests = Math.trunc(
+    options?.highRejectMinRequests ??
+      readNumSetting(settingsMap.get("usage_monitor_high_reject_min_requests"), 20, 1),
+  );
+  const ipBlockBurstThreshold = Math.trunc(
+    options?.ipBlockBurstThreshold ??
+      readNumSetting(settingsMap.get("usage_monitor_ip_block_burst_threshold"), 10, 1),
+  );
+
+  return {
+    currencyDecimals,
+    activeFxRows,
+    defaultSettlementCurrency,
+    pointsPerUsd,
+    errorBurstThreshold,
+    spendSpikeMultiplier,
+    spendSpikeMinAtoms,
+    highRejectRateBps,
+    highRejectMinRequests,
+    ipBlockBurstThreshold,
+  };
+}
+
 export async function runUsageMonitorEvaluation(
   db: SQL,
   options?: UsageMonitorJobOptions,
@@ -158,18 +252,18 @@ export async function runUsageMonitorEvaluation(
     let spendSpikeFindings = 0;
     let highRejectRateFindings = 0;
     let ipBlockBurstFindings = 0;
-    for (const row of activeRows) {
-      const minuteMs = Number(row.minute_ms);
-      if (!Number.isFinite(minuteMs)) continue;
-      const single = await runSingleWindowUsageMonitorEvaluation(db, {
-        ...options,
-        nowMs: minuteMs,
-      });
-      findingsCreated += single.findingsCreated;
-      errorBurstFindings += single.errorBurstFindings;
-      spendSpikeFindings += single.spendSpikeFindings;
-      highRejectRateFindings += single.highRejectRateFindings;
-      ipBlockBurstFindings += single.ipBlockBurstFindings;
+    if (activeRows.length > 0) {
+      const config = await loadUsageMonitorConfig(db, options);
+      for (const row of activeRows) {
+        const minuteMs = Number(row.minute_ms);
+        if (!Number.isFinite(minuteMs)) continue;
+        const single = await runSingleWindowUsageMonitorEvaluation(db, config, minuteMs);
+        findingsCreated += single.findingsCreated;
+        errorBurstFindings += single.errorBurstFindings;
+        spendSpikeFindings += single.spendSpikeFindings;
+        highRejectRateFindings += single.highRejectRateFindings;
+        ipBlockBurstFindings += single.ipBlockBurstFindings;
+      }
     }
     return {
       windowStart: rangeStartIso,
@@ -182,14 +276,16 @@ export async function runUsageMonitorEvaluation(
       ipBlockBurstFindings,
     };
   }
-  return runSingleWindowUsageMonitorEvaluation(db, options);
+  const config = await loadUsageMonitorConfig(db, options);
+  return runSingleWindowUsageMonitorEvaluation(db, config, options?.nowMs);
 }
 
 async function runSingleWindowUsageMonitorEvaluation(
   db: SQL,
-  options?: UsageMonitorJobOptions,
+  config: UsageMonitorResolvedConfig,
+  rawNowMs?: number,
 ): Promise<UsageMonitorJobSummary> {
-  const nowMs = Math.trunc(options?.nowMs ?? Date.now());
+  const nowMs = Math.trunc(rawNowMs ?? Date.now());
   const windowStartMs = Math.floor(nowMs / 60_000) * 60_000;
   const windowEndMs = windowStartMs + 60_000;
   const baselineStartMs = windowStartMs - 86_400_000;
@@ -204,76 +300,18 @@ async function runSingleWindowUsageMonitorEvaluation(
     Math.min(86_400_000, 86_400_000 - (windowStartMs - todayStartMs)),
   );
 
-  const [settingRows, currencyRows, activeFxRows] = await Promise.all([
-    db<SettingRow[]>`
-      SELECT key, value
-      FROM public.platform_settings
-      WHERE key IN (
-        'default_settlement_currency',
-        'points_per_usd',
-        'usage_monitor_error_burst_threshold',
-        'usage_monitor_spend_spike_multiplier',
-        'usage_monitor_spend_spike_min_atoms',
-        'usage_monitor_high_reject_rate_bps',
-        'usage_monitor_high_reject_min_requests',
-        'usage_monitor_ip_block_burst_threshold'
-      )
-    `,
-    db<{ code: string; decimals: number }[]>`
-      SELECT code, decimals
-      FROM public.currencies
-    `,
-    db<ActiveFxPairRow[]>`
-      SELECT
-        base_currency,
-        quote_currency,
-        rate_numerator::text,
-        rate_denominator::text
-      FROM public.fx_rate_versions
-      WHERE cancelled_at IS NULL
-        AND effective_from <= now()
-        AND (effective_to IS NULL OR effective_to > now())
-      ORDER BY effective_from DESC, id ASC
-    `,
-  ]);
-  const settingsMap = new Map(settingRows.map((row) => [row.key, row.value]));
-
-  const currencyDecimalsMutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
-  for (const row of currencyRows) {
-    currencyDecimalsMutable[row.code] = Number(row.decimals);
-  }
-  const currencyDecimals: CurrencyDecimalsMap = currencyDecimalsMutable;
-  const rawDefaultCur = parseSettingScalar(settingsMap.get("default_settlement_currency"));
-  const candidateCur =
-    typeof rawDefaultCur === "string" ? rawDefaultCur.trim().toUpperCase() : "USD";
-  const defaultSettlementCurrency =
-    isCurrencyCode(candidateCur) && Object.hasOwn(currencyDecimals, candidateCur)
-      ? candidateCur
-      : "USD";
-  const pointsPerUsd = readBigIntSetting(settingsMap.get("points_per_usd"), 1_000n, 1n);
-
-  const errorBurstThreshold = Math.trunc(
-    options?.errorBurstThreshold ??
-      readNumSetting(settingsMap.get("usage_monitor_error_burst_threshold"), 20, 1),
-  );
-  const spendSpikeMultiplier =
-    options?.spendSpikeMultiplier ??
-    readNumSetting(settingsMap.get("usage_monitor_spend_spike_multiplier"), 5, 1);
-  const spendSpikeMinAtoms =
-    options?.spendSpikeMinAtoms ??
-    readBigIntSetting(settingsMap.get("usage_monitor_spend_spike_min_atoms"), 1_000_000n, 1n);
-  const highRejectRateBps = Math.trunc(
-    options?.highRejectRateBps ??
-      readNumSetting(settingsMap.get("usage_monitor_high_reject_rate_bps"), 5_000, 100),
-  );
-  const highRejectMinRequests = Math.trunc(
-    options?.highRejectMinRequests ??
-      readNumSetting(settingsMap.get("usage_monitor_high_reject_min_requests"), 20, 1),
-  );
-  const ipBlockBurstThreshold = Math.trunc(
-    options?.ipBlockBurstThreshold ??
-      readNumSetting(settingsMap.get("usage_monitor_ip_block_burst_threshold"), 10, 1),
-  );
+  const {
+    currencyDecimals,
+    activeFxRows,
+    defaultSettlementCurrency,
+    pointsPerUsd,
+    errorBurstThreshold,
+    spendSpikeMultiplier,
+    spendSpikeMinAtoms,
+    highRejectRateBps,
+    highRejectMinRequests,
+    ipBlockBurstThreshold,
+  } = config;
 
   const windowRows = await db.begin("isolation level read committed read only", async (tx) => {
     await tx`SET LOCAL enable_nestloop = off`;
@@ -434,7 +472,7 @@ async function runSingleWindowUsageMonitorEvaluation(
     const minuteSpend = BigInt(row.minute_spend_atoms);
     const baseline24h = BigInt(row.baseline_24h_atoms);
     const orgCurrency = row.settlement_currency || defaultSettlementCurrency;
-    if (minuteSpend > 0n && baseline24h > 0n) {
+    if (minuteSpend > 0n) {
       const effectiveMinAtoms = convertAtomsByActiveFx({
         atoms: spendSpikeMinAtoms,
         fromCurrency: defaultSettlementCurrency,
@@ -454,38 +492,51 @@ async function runSingleWindowUsageMonitorEvaluation(
             to_currency: orgCurrency,
           }),
         );
-      } else if (
-        minuteSpend >= effectiveMinAtoms &&
-        minuteSpend * 1_440_000n > baseline24h * multScaled
-      ) {
-        const avgPerMin = baseline24h / 1_440n;
-        const ratio =
-          baseline24h > 0n
-            ? Math.round((Number(minuteSpend) / (Number(baseline24h) / 1440)) * 100) / 100
-            : spendSpikeMultiplier;
-        const severity: UsageMonitorSeverity =
-          minuteSpend * 1_440_000n >= baseline24h * multScaled * 2n ? "CRITICAL" : "WARN";
-        const created = await recordFindingIfNew(db, {
-          organizationId: row.organization_id,
-          apiKeyId: row.api_key_id,
-          ruleCode: "SPEND_SPIKE",
-          severity,
-          windowStartIso,
-          windowEndIso,
-          metrics: {
-            currency: orgCurrency,
-            minute_spend_atoms: minuteSpend.toString(),
-            baseline_24h_atoms: baseline24h.toString(),
-            baseline_avg_per_minute_atoms: avgPerMin.toString(),
-            multiplier_observed: ratio,
-            multiplier_threshold: spendSpikeMultiplier,
-            min_spend_threshold_atoms: spendSpikeMinAtoms.toString(),
-            min_spend_threshold_currency: defaultSettlementCurrency,
-            effective_min_spend_threshold_atoms: effectiveMinAtoms.toString(),
-            threshold_fx_applied: orgCurrency !== defaultSettlementCurrency,
-          },
-        });
-        if (created) spendSpikeFindings += 1;
+      } else {
+        const coldStartThreshold =
+          effectiveMinAtoms * BigInt(Math.max(1, Math.ceil(spendSpikeMultiplier)));
+        const isColdStartSpike = baseline24h === 0n && minuteSpend >= coldStartThreshold;
+        const isBaselineSpike =
+          baseline24h > 0n &&
+          minuteSpend >= effectiveMinAtoms &&
+          minuteSpend * 1_440_000n > baseline24h * multScaled;
+        if (isColdStartSpike || isBaselineSpike) {
+          const avgPerMin = baseline24h / 1_440n;
+          const ratio =
+            baseline24h > 0n
+              ? Math.round((Number(minuteSpend) / (Number(baseline24h) / 1440)) * 100) / 100
+              : Math.round((Number(minuteSpend) / Math.max(1, Number(effectiveMinAtoms))) * 100) /
+                100;
+          const severity: UsageMonitorSeverity = isColdStartSpike
+            ? minuteSpend >= coldStartThreshold * 2n
+              ? "CRITICAL"
+              : "WARN"
+            : minuteSpend * 1_440_000n >= baseline24h * multScaled * 2n
+              ? "CRITICAL"
+              : "WARN";
+          const created = await recordFindingIfNew(db, {
+            organizationId: row.organization_id,
+            apiKeyId: row.api_key_id,
+            ruleCode: "SPEND_SPIKE",
+            severity,
+            windowStartIso,
+            windowEndIso,
+            metrics: {
+              currency: orgCurrency,
+              minute_spend_atoms: minuteSpend.toString(),
+              baseline_24h_atoms: baseline24h.toString(),
+              baseline_avg_per_minute_atoms: avgPerMin.toString(),
+              multiplier_observed: ratio,
+              multiplier_threshold: spendSpikeMultiplier,
+              min_spend_threshold_atoms: spendSpikeMinAtoms.toString(),
+              min_spend_threshold_currency: defaultSettlementCurrency,
+              effective_min_spend_threshold_atoms: effectiveMinAtoms.toString(),
+              threshold_fx_applied: orgCurrency !== defaultSettlementCurrency,
+              ...(isColdStartSpike ? { cold_start: true } : {}),
+            },
+          });
+          if (created) spendSpikeFindings += 1;
+        }
       }
     }
 

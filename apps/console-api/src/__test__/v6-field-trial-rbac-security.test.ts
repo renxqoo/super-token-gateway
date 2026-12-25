@@ -442,11 +442,11 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
       },
       body: JSON.stringify({ allow_member_key_creation: false }),
     });
-    expect(patchPersonal.status).toBe(200);
+    expect(patchPersonal.status).toBe(400);
     const patchedPersonalBody = (await patchPersonal.json()) as {
-      organization: { allow_member_key_creation: boolean };
+      error: { code: string };
     };
-    expect(patchedPersonalBody.organization.allow_member_key_creation).toBe(true);
+    expect(patchedPersonalBody.error.code).toBe("validation_error");
     await apps.close();
   });
 

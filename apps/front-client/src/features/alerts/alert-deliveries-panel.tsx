@@ -2,29 +2,29 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { alertsApi } from '@/api'
-import {
-  type AlertDelivery,
-  type AlertDeliveryStatus,
-  type AlertRule,
-} from '@/api/alerts'
-import { formatDateTime } from '@/lib/datetime'
-import { statusLabel } from '@/lib/status'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { JsonView } from '@gateway/console-ui/display/json-view'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
+} from '@gateway/console-ui/ui/select'
+import {
+  type AlertDelivery,
+  type AlertDeliveryStatus,
+  type AlertRule,
+} from '@/api/alerts'
+import { statusLabel } from '@/lib/status'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
-import { DataGrid } from '@/components/resource-table'
 
 export function AlertDeliveriesPanel({
   orgId,

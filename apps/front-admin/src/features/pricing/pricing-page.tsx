@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useSearch } from '@tanstack/react-router'
+import { Button } from '@gateway/console-ui/ui/button'
 import { Plus } from 'lucide-react'
-import { Button } from '@/components/ui/button'
 import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
 import { PricingModifiersPanel } from './pricing-modifiers-panel'
 import { PricingOverridesPanel } from './pricing-overrides-panel'

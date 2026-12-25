@@ -1,18 +1,19 @@
 import { type Dimension } from '@gateway/ai/values'
-import { Plus, Trash2 } from 'lucide-react'
-import { type PricingOperation } from '@/api/pricing'
-import { dimensionUnitLabel } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { type Rational } from '@gateway/kernel'
+import { Plus, Trash2 } from 'lucide-react'
+import { type PricingOperation } from '@/api/pricing'
+import { dimensionUnitLabel } from '@/lib/pricing'
 
 export type ImageMatrixRow = {
   id: string
@@ -21,6 +22,8 @@ export type ImageMatrixRow = {
   quality: string
   background: string
   rate: string
+  inputTokenRate?: string
+  preservedRates?: Partial<Record<Dimension, Rational>>
 }
 
 export type MediaMatrixRow = {

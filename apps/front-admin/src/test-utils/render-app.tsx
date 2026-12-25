@@ -5,9 +5,9 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { routeTree } from '@/routeTree.gen'
+import { DirectionProvider } from '@gateway/console-ui/context/direction-provider'
+import { ThemeProvider } from '@gateway/console-ui/context/theme-provider'
 import { render } from 'vitest-browser-react'
-import { DirectionProvider } from '@/context/direction-provider'
-import { ThemeProvider } from '@/context/theme-provider'
 
 export async function renderApp(path: string) {
   const queryClient = new QueryClient({

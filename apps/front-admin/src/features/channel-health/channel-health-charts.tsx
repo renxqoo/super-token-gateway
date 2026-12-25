@@ -1,11 +1,11 @@
 import { useId, useState } from 'react'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
 import {
   type ChannelFailureBreakdown,
   type ChannelHealthGranularity,
   type ChannelHealthTimeseriesPoint,
 } from '@/api/channel-health'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
 import {
   failureBreakdownRows,
   formatLatencyMs,

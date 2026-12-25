@@ -1,5 +1,15 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, index, integer, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import {
+  bigint,
+  boolean,
+  check,
+  index,
+  integer,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import {
   type AlertDeliveryChannel,
   type AlertDeliveryStatus,
@@ -132,6 +142,13 @@ export const usageMonitorFindings = pgTable(
   (t) => [
     index("usage_monitor_findings_status_created_idx").on(t.status, t.createdAt),
     index("usage_monitor_findings_org_idx").on(t.organizationId, t.createdAt),
+    uniqueIndex("usage_monitor_findings_dedup_uidx").on(
+      t.organizationId,
+      sql`coalesce(${t.apiKeyId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      t.ruleCode,
+      t.windowStart,
+      t.windowEnd,
+    ),
     check(
       "usage_monitor_findings_rule_code_check",
       sql`${t.ruleCode} IN ('SPEND_SPIKE', 'ERROR_BURST', 'HIGH_REJECT_RATE', 'KEY_ABUSE', 'IP_BLOCK_BURST')`,
@@ -176,6 +193,9 @@ export const mailJobs = pgTable(
     index("mail_jobs_pending_idx")
       .on(t.nextAttemptAt)
       .where(sql`${t.status} = 'PENDING'`),
+    index("mail_jobs_token_hash_idx")
+      .on(sql`(${t.payload}->>'token_hash')`)
+      .where(sql`${t.payload} ? 'token_hash'`),
     check("mail_jobs_email_lower_check", sql`${t.recipientEmail} = lower(${t.recipientEmail})`),
     check(
       "mail_jobs_template_check",

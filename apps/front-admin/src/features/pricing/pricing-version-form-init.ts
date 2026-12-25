@@ -1,6 +1,6 @@
 import { type Dimension } from '@gateway/ai/values'
+import { type CurrencyRegistry } from '@gateway/console-ui/lib/money'
 import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
-import { type CurrencyRegistry } from '@/lib/money'
 import { atomRationalToDisplayRate, isPerMillionDimension } from '@/lib/pricing'
 import {
   EXTRA_SIMPLE_DIMENSIONS,

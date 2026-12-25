@@ -2,14 +2,17 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { channelHealthApi, opsApi } from '@/api'
+import { RadialGauge } from '@gateway/console-ui/display/radial-gauge'
+import { buildMonotonePath } from '@gateway/console-ui/display/svg-path'
+import {
+  atomsToDecimal,
+  formatCurrencyAtoms,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
 import { ArrowUpRight } from 'lucide-react'
 import { type AnalyticsGroupBy, type DashboardOverview } from '@/api/ops'
-import { atomsToDecimal, formatCurrencyAtoms } from '@/lib/money'
-import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { ProviderBadge } from '@/components/display/provider-badge'
-import { RadialGauge } from '@/components/display/radial-gauge'
-import { buildMonotonePath } from '@/components/display/svg-path'
 import {
   fillHourlyPulseSeries,
   pickEvenTickIndices,

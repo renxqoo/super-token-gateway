@@ -1,24 +1,31 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
-import { Ban } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AdminSubscription, type SubscriptionStatus } from '@/api/billing'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
-import { uuidSchema } from '@/lib/validation'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { ProgressBar } from '@gateway/console-ui/display/progress-bar'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { formatCurrencyAtoms } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
+import {
+  FilterToolbar,
+  type QuickViewItem,
+} from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
 import {
   Table,
   TableBody,
@@ -26,18 +33,12 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
-import { ProgressBar } from '@/components/display/progress-bar'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { EmptyState } from '@/components/page/empty-state'
-import {
-  FilterToolbar,
-  type QuickViewItem,
-} from '@/components/page/filter-toolbar'
-import { QueryContent } from '@/components/page/query-content'
+} from '@gateway/console-ui/ui/table'
+import { Ban } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminSubscription, type SubscriptionStatus } from '@/api/billing'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
 
 const SUB_STATUS_OPTIONS: readonly {
   value: SubscriptionStatus
@@ -117,9 +118,13 @@ export function SubscriptionsTab() {
       billingApi.cancelSubscription(sub.id, {
         reason: 'admin_console_cancel',
       }),
-    onSuccess: ({ data }) => {
+    onSuccess: ({ data }, sub) => {
       toast.success(
-        `订阅已取消，已回收剩余周期额度 ${data.expired_atoms} atoms`
+        `订阅已取消，已回收剩余周期额度 ${formatCurrencyAtoms(
+          data.expired_atoms,
+          sub.currency,
+          { registry }
+        )}`
       )
       setCancelling(null)
       void queryClient.invalidateQueries({ queryKey: ['admin-subscriptions'] })

@@ -1,16 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { currenciesApi } from '@/api'
-import { AlertTriangle, TrendingUp } from 'lucide-react'
-import { type FxRateVersionView } from '@/api/currencies'
-import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import {
   formatRateWithCurrency,
   parseRatePerMillionNumber,
   type CurrencyRegistry,
-} from '@/lib/money'
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { AlertTriangle, TrendingUp } from 'lucide-react'
+import { type FxRateVersionView } from '@/api/currencies'
+import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { atomRationalToDisplayRate, formatRationalDisplay } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
 import { WILDCARD_MODEL } from './pricing-version-payload'
 
 type RateMarginComparison = {

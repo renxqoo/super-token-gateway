@@ -61,6 +61,7 @@ export const priceVersions = pgTable(
       .default(sql`now()`),
     effectiveTo: pgTimestamptz("effective_to"),
     cancelledAt: pgTimestamptz("cancelled_at"),
+    isDedicated: boolean("is_dedicated").notNull().default(false),
     source: text("source").$type<PricingSource>().notNull().default("MANUAL"),
     sourceDigest: text("source_digest").notNull(),
     createdAt: pgTimestamptz("created_at")
@@ -77,6 +78,9 @@ export const priceVersions = pgTable(
     index("price_versions_active_lookup_idx")
       .on(t.modelId, t.operation, t.side, t.currency, t.effectiveFrom, t.version)
       .where(sql`${t.cancelledAt} IS NULL`),
+    index("price_versions_standard_active_idx")
+      .on(t.modelId, t.operation, t.side, t.currency, t.effectiveFrom, t.version, t.id)
+      .where(sql`${t.cancelledAt} IS NULL AND ${t.isDedicated} = false`),
     check("price_versions_side_check", sql`${t.side} IN ('CUSTOMER', 'SUPPLIER')`),
     check(
       "price_versions_effective_window_check",
@@ -95,6 +99,10 @@ export const priceVersions = pgTable(
     check("price_versions_pricing_spec_check", sql`jsonb_typeof(${t.pricingSpec}) = 'object'`),
     check("price_versions_version_check", sql`${t.version} >= 1`),
     check("price_versions_source_check", sql`${t.source} IN ('MANUAL', 'SYNC')`),
+    check(
+      "price_versions_source_digest_check",
+      sql`char_length(${t.sourceDigest}) = 64 AND ltrim(${t.sourceDigest}, '0123456789abcdef') = ''`,
+    ),
   ],
 );
 
@@ -144,6 +152,10 @@ export const pricingModifiers = pgTable(
     ),
     check("pricing_modifiers_time_windows_check", sql`jsonb_typeof(${t.timeWindows}) = 'array'`),
     check("pricing_modifiers_match_check", sql`jsonb_typeof(${t.match}) = 'object'`),
+    check(
+      "pricing_modifiers_payload_check",
+      sql`(${t.kind} = 'MULTIPLIER' AND ${t.multiplierNumerator} > 0 AND ${t.multiplierDenominator} > 0 AND ${t.rateCardPriceVersionId} IS NULL) OR (${t.kind} = 'EXACT_RATE_CARD' AND ${t.rateCardPriceVersionId} IS NOT NULL AND ${t.stacking} <> 'BEST_FOR_CUSTOMER' AND ${t.multiplierNumerator} IS NULL AND ${t.multiplierDenominator} IS NULL)`,
+    ),
   ],
 );
 
@@ -173,10 +185,21 @@ export const orgPricingOverrides = pgTable(
       .default(sql`now()`),
   },
   (t) => [
+    uniqueIndex("org_pricing_overrides_active_uidx")
+      .on(
+        t.organizationId,
+        sql`coalesce(${t.modelId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+        t.operation,
+      )
+      .where(sql`${t.enabled}`),
     index("org_pricing_overrides_org_idx").on(t.organizationId),
     check(
       "org_pricing_overrides_kind_check",
       sql`${t.overrideKind} IN ('EXACT_PRICE', 'MULTIPLIER')`,
+    ),
+    check(
+      "org_pricing_overrides_payload_check",
+      sql`(${t.overrideKind} = 'EXACT_PRICE' AND ${t.modelId} IS NOT NULL AND ${t.priceVersionId} IS NOT NULL AND ${t.multiplierNumerator} IS NULL AND ${t.multiplierDenominator} IS NULL) OR (${t.overrideKind} = 'MULTIPLIER' AND ${t.multiplierNumerator} > 0 AND ${t.multiplierDenominator} > 0 AND ${t.priceVersionId} IS NULL)`,
     ),
   ],
 );

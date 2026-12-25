@@ -16,6 +16,7 @@ import { handleStreamResponse } from "./attempt/response/stream.ts";
 import { handleUnaryResponse } from "./attempt/response/unary.ts";
 import {
   candidateRouteKey,
+  sanitizeUpstreamContentType,
   type AttemptRetrySignal,
   type GatewayDeps,
   type RequestContext,
@@ -278,6 +279,7 @@ export async function dispatchInference(input: {
   const primaryCandidate = input.primaryCandidate ?? candidates[0];
   let currentHoldAtoms = ctx.admitted.lease.holdAtoms;
   let lastError: AttemptRetrySignal | null = null;
+  let lastBalanceError: GatewayError | null = null;
 
   for (let i = 0; i < candidates.length; i++) {
     if (accounting.isFinalized) break;
@@ -314,7 +316,18 @@ export async function dispatchInference(input: {
         });
         currentHoldAtoms = preparedFallback.newHoldAtoms;
         accounting.setSubsidyReservation(preparedFallback.subsidyToken);
+        lastBalanceError = null;
       } catch (error) {
+        if (error instanceof GatewayError && error.status === 402) {
+          recordAttempt(ctx, candidate, {
+            status: error.status,
+            latencyMs: 0,
+            retryKind: "insufficient_balance",
+            errorCode: error.code,
+          });
+          lastBalanceError = error;
+          continue;
+        }
         await accounting.releaseOnFailure({
           candidate,
           latencyMs: performance.now() - decoded.startedAtMs,
@@ -326,9 +339,7 @@ export async function dispatchInference(input: {
 
     const attemptStartedAtMs = performance.now();
     const attemptController = new AbortController();
-    const timeoutMs = decoded.isStream
-      ? deps.config.firstContentTimeoutMs
-      : Math.max(deps.config.firstContentTimeoutMs, 60_000);
+    const timeoutMs = deps.config.firstContentTimeoutMs;
     const attemptTimer = setTimeout(() => {
       attemptController.abort(new Error("upstream_attempt_timeout"));
     }, timeoutMs);
@@ -499,7 +510,14 @@ export async function dispatchInference(input: {
           errorCode: `upstream_client_${upstreamStatus}`,
           errorMessage: `Upstream returned HTTP ${upstreamStatus}`,
         });
-        const responseContentType = upstreamContentType || "application/json";
+        const responseContentType =
+          errorBytes.byteLength > 0
+            ? sanitizeUpstreamContentType(
+                upstreamContentType,
+                "application/json",
+                "application/octet-stream",
+              )
+            : "application/json";
         return new Response(
           errorBytes.byteLength > 0
             ? (errorBytes as BodyInit)
@@ -605,7 +623,12 @@ export async function dispatchInference(input: {
       if (ctx.drainSignal.aborted) {
         return finishDraining(ctx, accounting, candidate);
       }
-      if (error instanceof ModelError && error.status >= 400 && error.status < 500) {
+      if (
+        error instanceof ModelError &&
+        ((error.status >= 400 && error.status < 500) ||
+          error.code.startsWith("moderation_") ||
+          error.code.startsWith("policy_"))
+      ) {
         recordAttempt(ctx, candidate, {
           status: error.status,
           latencyMs: performance.now() - attemptStartedAtMs,
@@ -641,6 +664,15 @@ export async function dispatchInference(input: {
         accounting.releaseSubsidyReservation();
       }
     }
+  }
+
+  if (lastBalanceError) {
+    await accounting.releaseOnFailure({
+      candidate: candidates[0],
+      latencyMs: performance.now() - decoded.startedAtMs,
+      errorCode: lastBalanceError.code,
+    });
+    throw lastBalanceError;
   }
 
   await accounting.releaseOnFailure({

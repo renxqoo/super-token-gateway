@@ -13,14 +13,21 @@ import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
-  parseJsonField,
   parseOptionalJsonBody,
   requireUuid,
-  TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  DEFAULT_MODEL_CAPABILITIES,
+  mapModel,
+  mapRoute,
+  MODEL_COLUMNS,
+  ROUTE_COLUMNS,
+  type RawModelRow,
+  type RawRouteRow,
+} from "../lib/catalog-queries.ts";
+import { loadChannelAndSecret } from "../lib/channel-probe.ts";
 import { createSessionMiddleware } from "../security.ts";
-import { loadChannelAndSecret } from "./admin-channel-health.ts";
 
 const discoverBodySchema = z
   .object({
@@ -75,15 +82,6 @@ type NormalizedOnboardingItem = {
   readonly operations: readonly Operation[];
 };
 
-type RawRouteRow = Omit<
-  ModelRouteView,
-  "request_policy" | "retry_policy" | "fallback_subsidy_policy"
-> & {
-  request_policy: Record<string, unknown> | string;
-  retry_policy: Record<string, unknown> | string;
-  fallback_subsidy_policy: Record<string, unknown> | string;
-};
-
 function normalizeItems(
   rawItems: readonly z.infer<typeof onboardingItemSchema>[],
   defaultProviderFamily: string,
@@ -101,7 +99,7 @@ function normalizeItems(
       public_id: publicId,
       display_name: (item.display_name ?? publicId).slice(0, 150),
       provider_family: (item.provider_family ?? defaultProviderFamily).slice(0, 64),
-      capabilities: item.capabilities ?? ["chat"],
+      capabilities: item.capabilities ?? [...DEFAULT_MODEL_CAPABILITIES],
       allowed_operations: allowedOps,
       context_window: item.context_window ?? 128_000,
       max_output_tokens: item.max_output_tokens ?? 8_192,
@@ -318,17 +316,14 @@ export function registerAdminOnboardingRoutes(app: Hono<ConsoleEnv>, deps: Conso
 
       for (const item of normalized) {
         const modelId = fastUuidV7();
-        const [insertedModel] = await tx.unsafe<ModelView[]>(
+        const [insertedModel] = await tx.unsafe<RawModelRow[]>(
           `INSERT INTO public.models (
              id, public_id, display_name, provider_family, capabilities, allowed_operations,
              context_window, max_output_tokens, enabled
            )
            VALUES ($1::uuid, $2, $3, $4, $5::text[], $6::text[], $7, $8, true)
            ON CONFLICT (public_id) DO NOTHING
-           RETURNING
-             id, public_id, display_name, provider_family, capabilities, allowed_operations,
-             context_window, max_output_tokens, enabled,
-             to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
+           RETURNING ${MODEL_COLUMNS}`,
           [
             modelId,
             item.public_id,
@@ -345,7 +340,7 @@ export function registerAdminOnboardingRoutes(app: Hono<ConsoleEnv>, deps: Conso
         if (insertedModel) {
           createdModels += 1;
           targetModelId = insertedModel.id;
-          modelsOut.push(insertedModel);
+          modelsOut.push(mapModel(insertedModel));
         } else {
           skippedModels += 1;
           const [existing] = await tx<{ id: string }[]>`
@@ -362,9 +357,7 @@ export function registerAdminOnboardingRoutes(app: Hono<ConsoleEnv>, deps: Conso
            )
            VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::text[], $6, $7, true)
            ON CONFLICT (model_id, channel_id) DO NOTHING
-           RETURNING
-             id, model_id, channel_id, upstream_model_id, operations,
-             request_policy, retry_policy, fallback_subsidy_policy, priority, weight, enabled`,
+           RETURNING ${ROUTE_COLUMNS}`,
           [
             routeId,
             targetModelId,
@@ -377,19 +370,7 @@ export function registerAdminOnboardingRoutes(app: Hono<ConsoleEnv>, deps: Conso
         );
         if (insertedRoute) {
           createdRoutes += 1;
-          routesOut.push({
-            ...insertedRoute,
-            operations: Array.isArray(insertedRoute.operations) ? insertedRoute.operations : [],
-            request_policy: parseJsonField<Record<string, unknown>>(
-              insertedRoute.request_policy,
-              {},
-            ),
-            retry_policy: parseJsonField<Record<string, unknown>>(insertedRoute.retry_policy, {}),
-            fallback_subsidy_policy: parseJsonField<Record<string, unknown>>(
-              insertedRoute.fallback_subsidy_policy,
-              {},
-            ),
-          });
+          routesOut.push(mapRoute(insertedRoute));
         } else {
           skippedRoutes += 1;
         }

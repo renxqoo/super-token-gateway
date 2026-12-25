@@ -6,6 +6,31 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { authApi } from '@/api'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import {
+  ConfirmAction,
+  PasswordField,
+  TextField,
+} from '@gateway/console-ui/form'
+import { useApiMutation } from '@gateway/console-ui/hooks/use-api-mutation'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { requiredText } from '@gateway/console-ui/lib/validation'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
+import {
+  Form,
+  FormControl,
+  FormDescription,
+  FormField,
+  FormItem,
+  FormLabel,
+} from '@gateway/console-ui/ui/form'
 import { Loader2, LogOut } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AuthSessionRecord, toClientSession } from '@/api/auth'
@@ -15,29 +40,8 @@ import {
   type OAuthAccountSummary,
 } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { formatDateTime } from '@/lib/datetime'
-import { requiredText } from '@/lib/validation'
-import { useApiMutation } from '@/hooks/use-api-mutation'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-} from '@/components/ui/form'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
-import { ErrorAlert } from '@/components/display/error-alert'
 import { StatusBadge } from '@/components/display/status-badge'
-import { ConfirmAction, PasswordField, TextField } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
 import { EmailVerificationCard } from './email-verification-card'
 
 const profileSecuritySchema = z

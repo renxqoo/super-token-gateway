@@ -211,7 +211,9 @@ export function loadGatewayConfig(
     batchMaxSize: parseIntInRange(env.BATCH_MAX_SIZE, 256, 1, 1024, "BATCH_MAX_SIZE"),
     settlementLanes: parseIntInRange(env.SETTLEMENT_LANES, 4, 1, 16, "SETTLEMENT_LANES"),
     allowPrivateUpstream: parseBool(env.ALLOW_PRIVATE_UPSTREAM, false),
-    privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS),
+    privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS).map((entry) =>
+      validateCidr(entry),
+    ),
     trustedProxyCidrs: parseCidrs(env.TRUSTED_PROXY_CIDRS).map((entry) => validateCidr(entry)),
     maxBodyBytes: parseIntInRange(
       env.MAX_BODY_BYTES,

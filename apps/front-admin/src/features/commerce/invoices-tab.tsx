@@ -1,36 +1,25 @@
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { opsApi } from '@/api'
-import { AlertTriangle, Ban, Download } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AdminInvoiceRecord } from '@/api/ops'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { formatFiatCents } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { uuidSchema } from '@/lib/validation'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { useQuery } from '@tanstack/react-query'
+import { invoicesApi } from '@/api'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { formatFiatCents } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { uuidSchema } from '@gateway/console-ui/lib/validation'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { EmptyState } from '@gateway/console-ui/page/empty-state'
+import { FilterToolbar } from '@gateway/console-ui/page/filter-toolbar'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
 import {
   Table,
   TableBody,
@@ -38,13 +27,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { EmptyState } from '@/components/page/empty-state'
-import { FilterToolbar } from '@/components/page/filter-toolbar'
-import { QueryContent } from '@/components/page/query-content'
+} from '@gateway/console-ui/ui/table'
+import { Ban, Download } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminInvoiceRecord } from '@/api/invoices'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
+import { InvoiceVoidDialog } from './invoice-void-dialog'
 
 function triggerCsvDownload(filename: string, csv: string) {
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
@@ -59,16 +48,12 @@ function triggerCsvDownload(filename: string, csv: string) {
 }
 
 export function InvoicesTab() {
-  const queryClient = useQueryClient()
   const { registry } = useCurrencies()
   const [orgFilter, setOrgFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'ISSUED' | 'VOID'>(
     'all'
   )
   const [voidTarget, setVoidTarget] = useState<AdminInvoiceRecord | null>(null)
-  const [voidReason, setVoidReason] = useState('')
-  const [voidConfirmed, setVoidConfirmed] = useState(false)
-  const [voidError, setVoidError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
   const trimmedOrg = orgFilter.trim()
@@ -78,35 +63,17 @@ export function InvoicesTab() {
     queryKey: ['admin-invoices', trimmedOrg, statusFilter],
     enabled: orgValid,
     queryFn: () =>
-      opsApi.listInvoices({
+      invoicesApi.listInvoices({
         limit: 100,
         ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
       }),
   })
 
-  const voidMutation = useMutation({
-    mutationFn: () => {
-      if (!voidTarget) throw new Error('未选择发票')
-      if (!voidReason.trim()) throw new Error('请填写发票作废原因')
-      if (!voidConfirmed) throw new Error('请先勾选不可逆作废确认')
-      return opsApi.voidInvoice(voidTarget.id, { reason: voidReason.trim() })
-    },
-    onSuccess: () => {
-      toast.success('发票已作废（VOID）')
-      void queryClient.invalidateQueries({ queryKey: ['admin-invoices'] })
-      setVoidTarget(null)
-      setVoidReason('')
-      setVoidConfirmed(false)
-      setVoidError(null)
-    },
-    onError: (err) => setVoidError(describeError(err).message),
-  })
-
   async function handleExportCsv() {
     setExporting(true)
     try {
-      const csv = await opsApi.exportInvoicesCsv({
+      const csv = await invoicesApi.exportInvoicesCsv({
         ...(orgValid && trimmedOrg ? { organization_id: trimmedOrg } : {}),
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
       })
@@ -285,12 +252,7 @@ export function InvoicesTab() {
                               size='sm'
                               variant='ghost'
                               className='font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger)]'
-                              onClick={() => {
-                                setVoidTarget(invoice)
-                                setVoidReason('')
-                                setVoidConfirmed(false)
-                                setVoidError(null)
-                              }}
+                              onClick={() => setVoidTarget(invoice)}
                             >
                               <Ban className='size-3.5' />
                               作废发票
@@ -311,147 +273,12 @@ export function InvoicesTab() {
         </QueryContent>
       )}
 
-      <Dialog
-        open={Boolean(voidTarget)}
-        onOpenChange={(next) => !next && setVoidTarget(null)}
-      >
-        <DialogContent className='gap-0 overflow-hidden p-0 sm:max-w-[480px]'>
-          <DialogHeader className='border-b border-[var(--border-subtle)] px-6 py-4'>
-            <DialogTitle className='text-[15px] font-semibold'>
-              确认作废发票
-              {voidTarget && (
-                <>
-                  {' · '}
-                  <span className='font-mono-tabular text-[13.5px] text-[var(--status-danger)]'>
-                    {voidTarget.invoice_number}
-                  </span>
-                </>
-              )}
-            </DialogTitle>
-            <DialogDescription>
-              作废操作将永久留痕并同步写入平台管理审计日志。
-            </DialogDescription>
-          </DialogHeader>
-
-          {voidTarget && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault()
-                setVoidError(null)
-                voidMutation.mutate()
-              }}
-            >
-              <div className='space-y-4 px-6 py-5'>
-                {voidError && (
-                  <Alert variant='destructive'>
-                    <AlertDescription>{voidError}</AlertDescription>
-                  </Alert>
-                )}
-
-                <div className='token-well flex items-center justify-between gap-3 px-3.5 py-2.5'>
-                  <div className='min-w-0'>
-                    <div className='truncate text-[12.5px] font-semibold text-[var(--text-primary)]'>
-                      {voidTarget.organization_name}
-                    </div>
-                    <div className='font-mono-tabular mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]'>
-                      关联订单 {voidTarget.payment_order_id}
-                    </div>
-                  </div>
-                  <div className='shrink-0 text-right'>
-                    <div className='text-[11px] text-[var(--text-muted)]'>
-                      发票金额
-                    </div>
-                    <div className='font-mono-tabular text-[13.5px] font-bold text-[var(--text-primary)]'>
-                      {formatFiatCents(
-                        voidTarget.amount_cents,
-                        voidTarget.currency,
-                        registry
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className='flex items-start gap-2.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-3 text-[12.5px] text-[var(--status-danger)]'>
-                  <AlertTriangle
-                    aria-hidden='true'
-                    className='mt-0.5 size-4 shrink-0'
-                  />
-                  <div>
-                    <div className='font-semibold'>不可逆操作提示</div>
-                    <div className='mt-0.5 leading-relaxed'>
-                      状态将永久由{' '}
-                      <span className='font-mono-tabular font-semibold'>
-                        ISSUED
-                      </span>{' '}
-                      变更为{' '}
-                      <span className='font-mono-tabular font-semibold'>
-                        VOID
-                      </span>
-                      ，不可恢复，并写入管理审计日志。
-                    </div>
-                  </div>
-                </div>
-
-                <div className='space-y-1.5'>
-                  <div className='flex items-center gap-1'>
-                    <Label htmlFor='inv-void-reason'>作废原因</Label>
-                    <span
-                      aria-hidden='true'
-                      className='text-[var(--status-danger)]'
-                    >
-                      *
-                    </span>
-                  </div>
-                  <Textarea
-                    id='inv-void-reason'
-                    rows={3}
-                    autoFocus
-                    value={voidReason}
-                    onChange={(event) => setVoidReason(event.target.value)}
-                    placeholder='请输入作废原因（必填），例如：客户主体名称变更需重新开票'
-                    className='min-h-20 resize-none'
-                    required
-                  />
-                </div>
-
-                <label
-                  htmlFor='invoice-void-confirm'
-                  className='flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[12px] text-[var(--text-primary)] select-none'
-                >
-                  <Checkbox
-                    id='invoice-void-confirm'
-                    checked={voidConfirmed}
-                    onCheckedChange={(checked) =>
-                      setVoidConfirmed(checked === true)
-                    }
-                  />
-                  <span>
-                    确认永久作废该发票（ISSUED → VOID），知悉不可恢复。
-                  </span>
-                </label>
-              </div>
-
-              <DialogFooter className='border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  disabled={voidMutation.isPending}
-                  onClick={() => setVoidTarget(null)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type='submit'
-                  variant='destructive'
-                  disabled={voidMutation.isPending || !voidConfirmed}
-                >
-                  {voidMutation.isPending ? '处理中…' : '确认作废'}
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      <InvoiceVoidDialog
+        key={voidTarget?.id ?? 'none'}
+        invoice={voidTarget}
+        registry={registry}
+        onClose={() => setVoidTarget(null)}
+      />
     </div>
   )
 }

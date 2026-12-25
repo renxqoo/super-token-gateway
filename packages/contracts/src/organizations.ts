@@ -15,7 +15,7 @@ export const organizationSlugSchema = z
   .string()
   .trim()
   .toLowerCase()
-  .regex(/^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$/);
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
 
 export const createOrganizationInputSchema = z
   .object({
@@ -132,7 +132,7 @@ export const orgMemberSchema = z
 
 export type OrgMemberView = z.infer<typeof orgMemberSchema>;
 
-export const updateOrgMemberRoleInputSchema = z
+export const updateOrgMemberInputSchema = z
   .object({
     role: orgMemberRoleSchema.optional(),
     suspended: z.boolean().optional(),
@@ -142,7 +142,6 @@ export const updateOrgMemberRoleInputSchema = z
     message: "At least one of role or suspended must be provided",
   });
 
-export const updateOrgMemberInputSchema = updateOrgMemberRoleInputSchema;
 export type UpdateOrgMemberInput = z.infer<typeof updateOrgMemberInputSchema>;
 
 export const createOrgInvitationInputSchema = z

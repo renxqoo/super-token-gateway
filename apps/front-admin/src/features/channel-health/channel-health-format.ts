@@ -1,3 +1,8 @@
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import {
+  formatCurrencyAtoms,
+  resolveSettlementCurrency,
+} from '@gateway/console-ui/lib/money'
 import {
   type ChannelFailureBreakdown,
   type ChannelHealthEventType,
@@ -9,8 +14,6 @@ import {
   type ChannelRouteHealthSlaItem,
   type UpstreamBalanceSnapshot,
 } from '@/api/channel-health'
-import { formatDateTime } from '@/lib/datetime'
-import { formatCurrencyAtoms, resolveSettlementCurrency } from '@/lib/money'
 
 export type ModelFamilyKey = 'Claude' | 'GPT' | 'Gemini' | 'DeepSeek' | 'Other'
 export type HealthSignalTone = 'green' | 'amber' | 'red' | 'neutral' | 'standby'

@@ -1,14 +1,14 @@
-import { type SettlementCurrency } from '@gateway/kernel'
 import {
   currencyDecimalsFor,
   decimalToAtoms,
   formatBpsPercent,
   groupThousands,
   type CurrencyRegistry,
-} from '@/lib/money'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { SectionCard } from '@/components/page/section-card'
+} from '@gateway/console-ui/lib/money'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { type SettlementCurrency } from '@gateway/kernel'
 
 function tryFormatAtomsPreview(
   amount: string,

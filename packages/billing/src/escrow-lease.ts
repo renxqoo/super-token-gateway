@@ -1,12 +1,10 @@
-import { RedisClient } from "bun";
+import type { RedisClient } from "bun";
+import { type AcquireOutcome, createEscrowLifecycle } from "./escrow-lease-lifecycle.ts";
 import {
   type EscrowLease,
   type EscrowOpsCtx,
-  LEASE_SAFETY_MARGIN_MS,
   type LocalHold,
   canUseEscrowLease,
-  computeTargetAtoms,
-  computeWindowEndMs,
   execRenewHoldBatch,
   execRenewLocalHold,
   execSyncSettleEscrow,
@@ -14,8 +12,8 @@ import {
   isLeaseParamsCompatible,
   isReserveEscrowEligible,
   makeLeaseKey,
-  pruneBoundedMap,
 } from "./escrow-lease-ops.ts";
+import { createEscrowPubSub } from "./escrow-pubsub.ts";
 import type { BillingLuaScriptName } from "./lua-scripts.ts";
 import type {
   LuaRunner,
@@ -24,20 +22,6 @@ import type {
   SyncSettleEntry,
 } from "./quota-redis-batch.ts";
 import * as B from "./types.ts";
-
-const FALLBACK_COOLDOWN_MS = 250;
-const MAX_WARMTH_ENTRIES = 10_000;
-const MAX_FALLBACK_COOLDOWNS = 10_000;
-const MAX_REVOKED_HASHES = 50_000;
-const MAX_VERIFIED_KEYS = 100_000;
-const MAX_ORG_INV_GEN_ENTRIES = 10_000;
-
-type WarmthCounter = { bucketId: number; curCount: number; prevCount: number };
-
-type AcquireOutcome =
-  | { readonly kind: "LEASE"; readonly lease: EscrowLease }
-  | { readonly kind: "RESULT"; readonly result: B.ReserveResult; readonly keyHash: string }
-  | { readonly kind: "FALLBACK" };
 
 export type EscrowLeaseManagerOptions = {
   readonly prefix: string;
@@ -68,7 +52,8 @@ export type EscrowLeaseManager = {
     nowMs: number,
   ): B.ReserveResult | null;
   acquireAndReserve(req: B.ReserveRequest, n: NormalizedReserve): Promise<B.ReserveResult | null>;
-  noteDirectReserveResult(req: B.ReserveRequest, res: B.ReserveResult): void;
+  getKeyRevocationGen(): number;
+  noteDirectReserveResult(req: B.ReserveRequest, res: B.ReserveResult, revGen?: number): void;
   releaseLocalHold(orgId: string, requestId: string): Promise<boolean> | null;
   topUpLocalHold(
     orgId: string,
@@ -98,282 +83,45 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   const idleReleaseMs = Math.max(20, Math.trunc(opts.idleReleaseMs));
   const leaseTtlMs = Math.max(2_000, Math.trunc(opts.leaseTtlMs));
   const procNonce = crypto.randomUUID().replaceAll("-", "").slice(0, 8);
-  const revokedCh = `${opts.prefix}:key:revoked`;
-  const unrevokedCh = `${opts.prefix}:key:unrevoked`;
-  const cfgInvCh = `${opts.prefix}:config:invalidate`;
-  const orgInvCh = `${opts.prefix}:org:invalidate`;
 
-  const warmth = new Map<string, WarmthCounter>();
-  const activeLeases = new Map<string, EscrowLease>();
-  const drainingLeases = new Set<EscrowLease>();
   const localHolds = new Map<string, LocalHold>();
   const acquireInFlight = new Map<string, Promise<AcquireOutcome>>();
-  const fallbackCooldowns = new Map<string, number>();
-  const revokedHashes = new Set<string>();
-  const verifiedKeyHashes = new Set<string>();
-  const orgInvalidationGen = new Map<string, number>();
-
-  let leaseSeq = 0;
-  let lastConfigEpoch = 0;
-  let invalidationGen = 0;
   let closing = false;
-  let subClient: RedisClient | null = null;
-  let subConnectP: Promise<boolean> | null = null;
-  let subReady = opts.redisUrl === null && !opts.duplicateSubClient;
-  let idleTimer: ReturnType<typeof setInterval> | null = null;
 
-  const isWarm = (orgId: string, nowMs: number): boolean => {
-    const c = warmth.get(orgId);
-    if (!c) return false;
-    const b = Math.floor(nowMs / 1000);
-    if (c.bucketId === b) return c.curCount + c.prevCount >= warmupCount;
-    return c.bucketId === b - 1 && c.curCount >= warmupCount;
-  };
+  const pubsub = createEscrowPubSub({
+    prefix: opts.prefix,
+    redisUrl: opts.redisUrl,
+    duplicateSubClient: opts.duplicateSubClient,
+    warmupCount,
+    connectionTimeoutMs: opts.connectionTimeoutMs,
+    isClosed: opts.isClosed,
+    callbacks: {
+      onInvalidateAll: (releaseIdleNow) => lifecycle.invalidateAllLeases(releaseIdleNow),
+      onKeyRevokedLeases: (keyHash) => lifecycle.invalidateKeyLeases(keyHash),
+      onOrgInvalidateLeases: (orgId) => lifecycle.invalidateOrgLeases(orgId),
+      onBumpGlobalGen: () => lifecycle.bumpInvalidationGen(),
+    },
+  });
 
-  const recordCompleted = (orgId: string, count: number, nowMs = Date.now()): void => {
-    if (count <= 0) return;
-    const b = Math.floor(nowMs / 1000);
-    const c = warmth.get(orgId);
-    if (!c) {
-      pruneBoundedMap(warmth, MAX_WARMTH_ENTRIES, (v) => v.bucketId < b - 1);
-      warmth.set(orgId, { bucketId: b, curCount: count, prevCount: 0 });
-      return;
-    }
-    if (c.bucketId === b) c.curCount += count;
-    else if (c.bucketId === b - 1) {
-      c.prevCount = c.curCount;
-      c.curCount = count;
-      c.bucketId = b;
-    } else {
-      c.prevCount = 0;
-      c.curCount = count;
-      c.bucketId = b;
-    }
-  };
-
-  const setFallbackCooldown = (leaseKey: string, nowMs: number): void => {
-    if (fallbackCooldowns.has(leaseKey)) fallbackCooldowns.delete(leaseKey);
-    else pruneBoundedMap(fallbackCooldowns, MAX_FALLBACK_COOLDOWNS, (exp) => exp <= nowMs);
-    fallbackCooldowns.set(leaseKey, nowMs + FALLBACK_COOLDOWN_MS);
-  };
-
-  const rememberVerifiedKey = (keyHash: string): void => {
-    if (!keyHash || !subReady) return;
-    if (verifiedKeyHashes.size >= MAX_VERIFIED_KEYS) verifiedKeyHashes.clear();
-    verifiedKeyHashes.add(keyHash);
-    revokedHashes.delete(keyHash);
-  };
-
-  const maybeStopIdleTimer = (): void => {
-    if (idleTimer && activeLeases.size === 0 && drainingLeases.size === 0) {
-      clearInterval(idleTimer);
-      idleTimer = null;
-    }
-  };
-
-  const trackPendingOp = <T>(lease: EscrowLease, p: Promise<T>): Promise<T> => {
-    lease.pendingOps.add(p);
-    p.finally(() => {
-      lease.pendingOps.delete(p);
-    }).catch(() => undefined);
-    return p;
-  };
-
-  const releaseLeaseInRedis = (lease: EscrowLease): Promise<void> => {
-    if (lease.gone) return Promise.resolve();
-    if (lease.releasePromise) return lease.releasePromise;
-    lease.invalidated = true;
-    lease.releasing = true;
-    lease.remainingAtoms = 0n;
-    if (activeLeases.get(lease.leaseKey) === lease) activeLeases.delete(lease.leaseKey);
-    drainingLeases.delete(lease);
-    const p = (async () => {
-      try {
-        while (lease.pendingOps.size > 0) await Promise.allSettled(lease.pendingOps);
-        if (lease.gone || opts.isClosed()) return;
-        await opts.settleLuaFlag("RELEASE_HOLD", opts.orgKeys(lease.orgId), [
-          opts.prefix,
-          lease.orgId,
-          lease.leaseId,
-        ]);
-      } catch {
-      } finally {
-        lease.gone = true;
-        lease.redisReservedAtoms = 0n;
-        lease.releasing = false;
-        maybeStopIdleTimer();
-      }
-    })();
-    lease.releasePromise = p;
-    return p;
-  };
-
-  const shrinkUnusedLeaseAtoms = (lease: EscrowLease): Promise<void> => {
-    if (lease.gone || lease.releasing) return Promise.resolve();
-    const shrink = lease.remainingAtoms;
-    if (shrink <= 0n) return Promise.resolve();
-    lease.remainingAtoms = 0n;
-    lease.redisReservedAtoms =
-      lease.redisReservedAtoms > shrink ? lease.redisReservedAtoms - shrink : 0n;
-    const p = opts
-      .settleRunLua("SHRINK_ESCROW_LEASE", opts.orgKeys(lease.orgId), [
-        opts.prefix,
-        lease.orgId,
-        lease.leaseId,
-        `${shrink}`,
-      ])
-      .then((raw) => {
-        const st = B.toNum(raw ?? 0, "sh");
-        if (st === 0 || st === 2) {
-          lease.gone = true;
-          lease.redisReservedAtoms = 0n;
-          if (activeLeases.get(lease.leaseKey) === lease) activeLeases.delete(lease.leaseKey);
-          drainingLeases.delete(lease);
-          maybeStopIdleTimer();
-        }
-      })
-      .catch(() => undefined);
-    return trackPendingOp(lease, p);
-  };
-
-  const detachAndDrainLease = (lease: EscrowLease, shrinkUnused: boolean): Promise<void> => {
-    lease.invalidated = true;
-    if (activeLeases.get(lease.leaseKey) === lease) activeLeases.delete(lease.leaseKey);
-    if (lease.inFlightCount === 0) return releaseLeaseInRedis(lease);
-    drainingLeases.add(lease);
-    return shrinkUnused ? shrinkUnusedLeaseAtoms(lease) : Promise.resolve();
-  };
-
-  const invalidateAllLeases = (releaseIdleNow: boolean): void => {
-    invalidationGen += 1;
-    for (const lease of [...activeLeases.values(), ...drainingLeases]) {
-      if (releaseIdleNow) void detachAndDrainLease(lease, true);
-      else {
-        lease.invalidated = true;
-        if (activeLeases.get(lease.leaseKey) === lease) activeLeases.delete(lease.leaseKey);
-        drainingLeases.add(lease);
-      }
-    }
-  };
-
-  const ensureIdleTimer = (): void => {
-    if (idleTimer || closing) return;
-    const tickMs = Math.max(25, Math.min(100, Math.floor(idleReleaseMs / 2)));
-    idleTimer = setInterval(() => {
-      const now = Date.now();
-      for (const lease of [...activeLeases.values(), ...drainingLeases]) {
-        if (lease.inFlightCount !== 0 || lease.pendingOps.size > 0 || lease.releasing) continue;
-        if (
-          lease.invalidated ||
-          now - lease.lastActivityMs >= idleReleaseMs ||
-          now + LEASE_SAFETY_MARGIN_MS >= lease.localExpiresAtMs
-        ) {
-          void releaseLeaseInRedis(lease);
-        }
-      }
-      maybeStopIdleTimer();
-    }, tickMs);
-    idleTimer.unref();
-  };
-
-  const onKeyRevoked = (keyHash: string): void => {
-    if (!keyHash) return;
-    if (!revokedHashes.has(keyHash) && revokedHashes.size >= MAX_REVOKED_HASHES) {
-      revokedHashes.clear();
-      verifiedKeyHashes.clear();
-      invalidateAllLeases(true);
-    }
-    revokedHashes.add(keyHash);
-    verifiedKeyHashes.delete(keyHash);
-    for (const lease of activeLeases.values()) {
-      if (lease.keyHashes.has(keyHash) && lease.windowKey !== "") {
-        void detachAndDrainLease(lease, true);
-      }
-    }
-  };
-
-  const onKeyUnrevoked = (keyHash: string): void => {
-    if (keyHash) revokedHashes.delete(keyHash);
-  };
-
-  const onOrgInvalidate = (orgId: string): void => {
-    if (!orgId) return;
-    if (!orgInvalidationGen.has(orgId) && orgInvalidationGen.size >= MAX_ORG_INV_GEN_ENTRIES) {
-      invalidationGen += 1;
-      orgInvalidationGen.clear();
-    }
-    orgInvalidationGen.set(orgId, (orgInvalidationGen.get(orgId) ?? 0) + 1);
-    for (const key of fallbackCooldowns.keys()) {
-      if (key.startsWith(`${orgId}\0`)) fallbackCooldowns.delete(key);
-    }
-    for (const lease of [...activeLeases.values(), ...drainingLeases]) {
-      if (lease.orgId === orgId) void detachAndDrainLease(lease, true);
-    }
-  };
-
-  const onConfigInvalidate = (epoch?: number): void => {
-    if (epoch !== undefined && epoch > lastConfigEpoch) lastConfigEpoch = epoch;
-    invalidateAllLeases(true);
-  };
-
-  const onPubSubMessage = (message: string, channel: string): void => {
-    if (channel === revokedCh) onKeyRevoked(message);
-    else if (channel === unrevokedCh) onKeyUnrevoked(message);
-    else if (channel === orgInvCh) onOrgInvalidate(message);
-    else if (channel === cfgInvCh) {
-      const parsed = Number(message);
-      onConfigInvalidate(Number.isFinite(parsed) && parsed > 0 ? parsed : undefined);
-    }
-  };
-
-  const ensureSubReady = async (): Promise<boolean> => {
-    if (closing || opts.isClosed()) return false;
-    if (subReady) return true;
-    if (!opts.redisUrl && !opts.duplicateSubClient) return true;
-    if (subConnectP) return subConnectP;
-    subConnectP = (async () => {
-      try {
-        let client = subClient;
-        if (!client) {
-          client = opts.redisUrl
-            ? new RedisClient(opts.redisUrl, {
-                connectionTimeout: opts.connectionTimeoutMs,
-                autoReconnect: true,
-                maxRetries: 5,
-              })
-            : await opts.duplicateSubClient!();
-          client.onclose = () => {
-            subReady = false;
-            verifiedKeyHashes.clear();
-            invalidateAllLeases(false);
-          };
-          subClient = client;
-        }
-        if (!client.connected) await client.connect();
-        await client.subscribe([revokedCh, unrevokedCh, cfgInvCh, orgInvCh], onPubSubMessage);
-        if (!closing && !opts.isClosed()) {
-          subReady = true;
-          return true;
-        }
-        return false;
-      } catch {
-        subReady = false;
-        if (subClient && !subClient.connected) {
-          const dead = subClient;
-          subClient = null;
-          dead.close();
-        }
-        return false;
-      } finally {
-        subConnectP = null;
-      }
-    })();
-    return subConnectP;
-  };
+  const lifecycle = createEscrowLifecycle({
+    prefix: opts.prefix,
+    defaultGwId: opts.defaultGwId,
+    idleReleaseMs,
+    leaseTtlMs,
+    procNonce,
+    admitRunLua: opts.admitRunLua,
+    settleRunLua: opts.settleRunLua,
+    settleLuaFlag: opts.settleLuaFlag,
+    orgKeys: opts.orgKeys,
+    epochKey: opts.epochKey,
+    isClosed: opts.isClosed,
+    isClosing: () => closing,
+    pubsub,
+  });
 
   const isEligible = (req: B.ReserveRequest, n: NormalizedReserve, nowMs: number): boolean => {
-    if (closing || opts.isClosed() || !isWarm(n.orgId, nowMs)) return false;
-    return isReserveEscrowEligible(req, n, revokedHashes);
+    if (closing || opts.isClosed() || !pubsub.isWarm(n.orgId, nowMs)) return false;
+    return isReserveEscrowEligible(req, n, pubsub.revokedHashes);
   };
 
   const canUseLease = (
@@ -381,7 +129,8 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     req: B.ReserveRequest,
     n: NormalizedReserve,
     nowMs: number,
-  ): boolean => canUseEscrowLease(lease, req, n, nowMs, subReady, verifiedKeyHashes);
+  ): boolean =>
+    canUseEscrowLease(lease, req, n, nowMs, pubsub.isSubReady(), pubsub.verifiedKeyHashes);
 
   const tryReserveSync = (
     req: B.ReserveRequest,
@@ -390,10 +139,15 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   ): B.ReserveResult | null => {
     const dup = localHolds.get(n.requestId);
     if (dup && dup.orgId === n.orgId) {
-      return { status: "REJECT", reason: "DUPLICATE_REQUEST", nowMs, configEpoch: lastConfigEpoch };
+      return {
+        status: "REJECT",
+        reason: "DUPLICATE_REQUEST",
+        nowMs,
+        configEpoch: pubsub.getLastConfigEpoch(),
+      };
     }
     if (!isEligible(req, n, nowMs)) return null;
-    const lease = activeLeases.get(makeLeaseKey(n));
+    const lease = lifecycle.activeLeases.get(makeLeaseKey(n));
     if (!lease || !canUseLease(lease, req, n, nowMs)) return null;
     lease.remainingAtoms -= n.maxEst;
     lease.inFlightAtoms += n.maxEst;
@@ -415,189 +169,6 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     };
   };
 
-  const doAcquireLease = async (
-    leaseKey: string,
-    req: B.ReserveRequest,
-    n: NormalizedReserve,
-  ): Promise<AcquireOutcome> => {
-    const startGen = invalidationGen;
-    const startOrgGen = orgInvalidationGen.get(n.orgId) ?? 0;
-    if (!(await ensureSubReady()) || closing || opts.isClosed()) return { kind: "FALLBACK" };
-    let existing = activeLeases.get(leaseKey);
-    let isTopUp = false;
-    if (existing) {
-      if (isLeaseParamsCompatible(existing, n, Date.now())) isTopUp = true;
-      else {
-        await detachAndDrainLease(existing, true);
-        existing = undefined;
-      }
-    }
-
-    const lid = isTopUp && existing ? existing.leaseId : `esc:${procNonce}:${++leaseSeq}`;
-    const gwId = n.gwId || opts.defaultGwId;
-    const target = computeTargetAtoms(n.maxEst);
-    const rk = req.keyHash ? `${opts.prefix}:key:revoked:${req.keyHash}` : "";
-    const kqk =
-      n.spendLimit !== null && n.apiKeyId && n.explicitWindowKey
-        ? `${opts.prefix}:quota:key:${n.apiKeyId}:${n.windowKey}`
-        : "";
-    const raw = await opts.admitRunLua(
-      "ACQUIRE_ESCROW_LEASE",
-      [...opts.orgKeys(n.orgId), opts.epochKey, rk, kqk],
-      [
-        opts.prefix,
-        n.orgId,
-        lid,
-        gwId,
-        `${target}`,
-        `${n.maxEst}`,
-        `${n.minBal}`,
-        `${n.orgMaxConc}`,
-        `${leaseTtlMs}`,
-        n.spendLimit !== null ? n.apiKeyId : "",
-        `${n.spendLimit ?? -1n}`,
-        n.explicitWindowKey ? n.windowKey : "",
-        `${n.explicitWindowKey ? n.winExpSec : 0}`,
-        n.spendWindow ?? "",
-        isTopUp ? "1" : "0",
-      ],
-    );
-    if (!Array.isArray(raw) || raw.length < 10) {
-      throw new B.QuotaUnavailableError("Bad ACQUIRE_ESCROW_LEASE reply");
-    }
-    const [st, det] = [String(raw[0]), String(raw[1] ?? "")];
-    const [redisNow, ep] = [B.toNum(raw[2], "now"), B.toNum(raw[3], "ep")];
-    const ver = B.toBigInt(raw[4] ?? "0", "ver");
-    if (ep > lastConfigEpoch) lastConfigEpoch = ep;
-
-    if (st === "REJECT") {
-      if (det === "KEY_REVOKED" && req.keyHash) onKeyRevoked(req.keyHash);
-      if (det === "FROZEN_DEBT" && existing) void detachAndDrainLease(existing, true);
-      return {
-        kind: "RESULT",
-        keyHash: req.keyHash ?? "",
-        result: {
-          status: "REJECT",
-          reason: det as B.ReserveRejectReason,
-          nowMs: redisNow,
-          configEpoch: ep,
-        },
-      };
-    }
-    if (st === "CACHE_MISS" || st === "STALE_EXPIRY") {
-      return {
-        kind: "RESULT",
-        keyHash: "",
-        result: { status: st, nowMs: redisNow, configEpoch: ep },
-      };
-    }
-    if (st === "KEY_CACHE_MISS") {
-      return {
-        kind: "RESULT",
-        keyHash: "",
-        result: { status: st, windowKey: det, nowMs: redisNow, configEpoch: ep },
-      };
-    }
-    if (st === "LEASE_GONE") {
-      if (existing) {
-        existing.gone = true;
-        existing.invalidated = true;
-        existing.remainingAtoms = 0n;
-        existing.redisReservedAtoms = 0n;
-        if (activeLeases.get(leaseKey) === existing) activeLeases.delete(leaseKey);
-        drainingLeases.delete(existing);
-      }
-      return { kind: "FALLBACK" };
-    }
-    if (st !== "OK") {
-      setFallbackCooldown(leaseKey, Date.now());
-      if (existing) await detachAndDrainLease(existing, true);
-      return { kind: "FALLBACK" };
-    }
-
-    const granted = B.toBigInt(raw[5] ?? "0", "gr");
-    const expMs = B.toNum(raw[6] ?? "0", "exp");
-    const mwk = String(raw[7] ?? "");
-    const gconc = B.toNum(raw[8] ?? "0", "gc");
-    const topUpReply = B.toNum(raw[9] ?? "0", "tu") === 1;
-    const localNow = Date.now();
-    const localExp = localNow + Math.max(0, expMs - redisNow);
-    if (req.keyHash) rememberVerifiedKey(req.keyHash);
-
-    if (topUpReply && existing) {
-      existing.redisReservedAtoms += granted;
-      if (ver > existing.balanceVersion) existing.balanceVersion = ver;
-      existing.configEpoch = ep;
-      existing.localExpiresAtMs = localExp;
-      existing.lastActivityMs = localNow;
-      if (closing || opts.isClosed() || existing.releasing || existing.gone) {
-        void releaseLeaseInRedis(existing);
-        return { kind: "FALLBACK" };
-      }
-      if (
-        invalidationGen !== startGen ||
-        (orgInvalidationGen.get(n.orgId) ?? 0) !== startOrgGen ||
-        existing.invalidated
-      ) {
-        existing.invalidated = true;
-        if (activeLeases.get(leaseKey) === existing) activeLeases.delete(leaseKey);
-        if (existing.inFlightCount === 0) void releaseLeaseInRedis(existing);
-        else {
-          drainingLeases.add(existing);
-          existing.remainingAtoms += granted;
-          void shrinkUnusedLeaseAtoms(existing);
-        }
-        return { kind: "FALLBACK" };
-      }
-      existing.remainingAtoms += granted;
-      return { kind: "LEASE", lease: existing };
-    }
-
-    const created: EscrowLease = {
-      leaseId: lid,
-      leaseKey,
-      orgId: n.orgId,
-      apiKeyId: mwk !== "" ? n.apiKeyId : "",
-      windowKey: mwk,
-      windowEndMs: mwk !== "" ? computeWindowEndMs(mwk) : 0,
-      gwId,
-      minBal: n.minBal,
-      orgMaxConc: n.orgMaxConc,
-      localMaxConc: gconc,
-      spendLimitAtoms: n.spendLimit,
-      targetAtoms: target,
-      keyHashes: new Set(req.keyHash ? [req.keyHash] : []),
-      pendingOps: new Set(),
-      redisReservedAtoms: granted,
-      remainingAtoms: granted,
-      inFlightAtoms: 0n,
-      inFlightCount: 0,
-      balanceVersion: ver,
-      configEpoch: ep,
-      orgNextExpiryMs: 0,
-      localExpiresAtMs: localExp,
-      lastActivityMs: localNow,
-      invalidated: false,
-      releasing: false,
-      gone: false,
-      releasePromise: null,
-    };
-    if (
-      closing ||
-      opts.isClosed() ||
-      invalidationGen !== startGen ||
-      (orgInvalidationGen.get(n.orgId) ?? 0) !== startOrgGen
-    ) {
-      void releaseLeaseInRedis(created);
-      return { kind: "FALLBACK" };
-    }
-    const prev = activeLeases.get(leaseKey);
-    if (prev && prev !== created) void detachAndDrainLease(prev, true);
-    activeLeases.set(leaseKey, created);
-    ensureIdleTimer();
-    return { kind: "LEASE", lease: created };
-  };
-
   const acquireAndReserve = async (
     req: B.ReserveRequest,
     n: NormalizedReserve,
@@ -605,25 +176,25 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     const nowMs = Date.now();
     if (!isEligible(req, n, nowMs)) return null;
     const leaseKey = makeLeaseKey(n);
-    const cd = fallbackCooldowns.get(leaseKey);
+    const cd = pubsub.getFallbackCooldown(leaseKey);
     if (cd !== undefined) {
       if (cd > nowMs) return null;
-      fallbackCooldowns.delete(leaseKey);
+      pubsub.deleteFallbackCooldown(leaseKey);
     }
-    const cur = activeLeases.get(leaseKey);
+    const cur = lifecycle.activeLeases.get(leaseKey);
     if (cur && isLeaseParamsCompatible(cur, n, nowMs)) {
       if (cur.localMaxConc > 0 && cur.inFlightCount + 1 > cur.localMaxConc) return null;
       if (
         cur.remainingAtoms >= n.maxEst &&
         req.keyHash &&
-        (!subReady || !verifiedKeyHashes.has(req.keyHash))
+        (!pubsub.isSubReady() || !pubsub.hasVerifiedKey(req.keyHash))
       ) {
         return null;
       }
     }
     let p = acquireInFlight.get(leaseKey);
     if (!p) {
-      p = doAcquireLease(leaseKey, req, n).finally(() => {
+      p = lifecycle.doAcquireLease(leaseKey, req, n).finally(() => {
         if (acquireInFlight.get(leaseKey) === p) acquireInFlight.delete(leaseKey);
       });
       acquireInFlight.set(leaseKey, p);
@@ -648,7 +219,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       !outcome.lease.gone &&
       !outcome.lease.releasing
     ) {
-      await shrinkUnusedLeaseAtoms(outcome.lease);
+      await lifecycle.shrinkUnusedLeaseAtoms(outcome.lease);
     }
     return null;
   };
@@ -659,24 +230,26 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     settleRunLua: opts.settleRunLua,
     settleLuaFlag: opts.settleLuaFlag,
     orgKeys: opts.orgKeys,
-    activeLeases,
-    drainingLeases,
+    activeLeases: lifecycle.activeLeases,
+    drainingLeases: lifecycle.drainingLeases,
     localHolds,
-    trackPendingOp,
-    releaseLeaseInRedis,
-    shrinkUnusedLeaseAtoms,
-    maybeStopIdleTimer,
+    trackPendingOp: lifecycle.trackPendingOp,
+    releaseLeaseInRedis: lifecycle.releaseLeaseInRedis,
+    shrinkUnusedLeaseAtoms: lifecycle.shrinkUnusedLeaseAtoms,
+    ensureIdleTimer: lifecycle.ensureIdleTimer,
+    maybeStopIdleTimer: lifecycle.maybeStopIdleTimer,
   };
 
   return {
     isEligible,
     tryReserveSync,
     acquireAndReserve,
-    noteDirectReserveResult(req, res) {
-      if (res.configEpoch > lastConfigEpoch) lastConfigEpoch = res.configEpoch;
-      if (res.status === "OK" && req.keyHash) rememberVerifiedKey(req.keyHash);
+    getKeyRevocationGen: () => pubsub.getKeyRevocationGen(),
+    noteDirectReserveResult(req, res, revGen) {
+      pubsub.noteConfigEpoch(res.configEpoch);
+      if (res.status === "OK" && req.keyHash) pubsub.rememberVerifiedKey(req.keyHash, revGen);
       else if (res.status === "REJECT" && res.reason === "KEY_REVOKED" && req.keyHash) {
-        onKeyRevoked(req.keyHash);
+        pubsub.onKeyRevoked(req.keyHash);
       }
     },
     releaseLocalHold(orgId, requestId) {
@@ -689,8 +262,8 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       lease.lastActivityMs = Date.now();
       if (!lease.gone && !lease.releasing) lease.remainingAtoms += h.holdAtoms;
       if (lease.invalidated) {
-        if (lease.inFlightCount === 0) return releaseLeaseInRedis(lease).then(() => true);
-        if (lease.remainingAtoms > 0n) void shrinkUnusedLeaseAtoms(lease);
+        if (lease.inFlightCount === 0) return lifecycle.releaseLeaseInRedis(lease).then(() => true);
+        if (lease.remainingAtoms > 0n) void lifecycle.shrinkUnusedLeaseAtoms(lease);
       }
       return Promise.resolve(true);
     },
@@ -698,14 +271,12 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       execTopUpLocalHold(opsCtx, orgId, reqId, delta, topUpOpts),
     renewLocalHold: (orgId, reqId, ttlMs) => execRenewLocalHold(opsCtx, orgId, reqId, ttlMs),
     renewHoldBatch: (items, defTtl) => execRenewHoldBatch(opsCtx, items, defTtl),
-    recordCompleted,
+    recordCompleted: pubsub.recordCompleted,
     syncSettleOrg: (orgId, entries) => execSyncSettleEscrow(opsCtx, orgId, entries),
     async onOrgSnapshot(s) {
-      for (const key of fallbackCooldowns.keys()) {
-        if (key.startsWith(`${s.organizationId}\0`)) fallbackCooldowns.delete(key);
-      }
+      pubsub.clearOrgCooldowns(s.organizationId);
       const releases: Promise<void>[] = [];
-      for (const lease of [...activeLeases.values(), ...drainingLeases]) {
+      for (const lease of [...lifecycle.activeLeases.values(), ...lifecycle.drainingLeases]) {
         if (lease.orgId !== s.organizationId) continue;
         if (s.balanceVersion > lease.balanceVersion) lease.balanceVersion = s.balanceVersion;
         if (s.nextExpiryMs > 0) {
@@ -713,51 +284,26 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
           if (s.nextExpiryMs < lease.localExpiresAtMs) lease.localExpiresAtMs = s.nextExpiryMs;
         }
         if (s.frozenDebt || s.exactAvailAtoms < lease.redisReservedAtoms) {
-          releases.push(detachAndDrainLease(lease, true));
+          releases.push(lifecycle.detachAndDrainLease(lease, true));
         }
       }
       if (releases.length > 0) await Promise.allSettled(releases);
     },
-    onKeyRevoked,
-    onKeyUnrevoked,
-    onOrgInvalidate,
-    onConfigInvalidate,
-    async releaseIdleLeases() {
-      const tasks: Promise<void>[] = [];
-      for (const lease of [...activeLeases.values(), ...drainingLeases]) {
-        if (lease.inFlightCount === 0) tasks.push(releaseLeaseInRedis(lease));
-      }
-      if (tasks.length > 0) await Promise.allSettled(tasks);
-    },
-    async releaseAllLeases() {
-      invalidationGen += 1;
-      const tasks = [...activeLeases.values(), ...drainingLeases].map((l) =>
-        detachAndDrainLease(l, true),
-      );
-      if (tasks.length > 0) await Promise.allSettled(tasks);
-    },
+    onKeyRevoked: pubsub.onKeyRevoked,
+    onKeyUnrevoked: pubsub.onKeyUnrevoked,
+    onOrgInvalidate: pubsub.onOrgInvalidate,
+    onConfigInvalidate: pubsub.onConfigInvalidate,
+    releaseIdleLeases: lifecycle.releaseIdleLeases,
+    releaseAllLeases: lifecycle.releaseAllLeases,
     async close() {
       closing = true;
-      invalidationGen += 1;
-      if (idleTimer) {
-        clearInterval(idleTimer);
-        idleTimer = null;
-      }
+      lifecycle.bumpInvalidationGen();
+      lifecycle.stopIdleTimer();
       const pendingAcquires = [...acquireInFlight.values()];
       if (pendingAcquires.length > 0) await Promise.allSettled(pendingAcquires);
-      const releases = [...activeLeases.values(), ...drainingLeases].map((l) =>
-        releaseLeaseInRedis(l),
-      );
-      if (releases.length > 0) await Promise.allSettled(releases);
-      activeLeases.clear();
-      drainingLeases.clear();
+      await lifecycle.closeLeases();
       localHolds.clear();
-      subReady = false;
-      if (subClient) {
-        const c = subClient;
-        subClient = null;
-        c.close();
-      }
+      pubsub.close();
     },
   };
 }

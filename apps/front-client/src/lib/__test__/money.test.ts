@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
 import {
+  atomsShare,
   atomsToDecimal,
   currencyBadgeLabel,
   currencyDecimalsFor,
@@ -7,15 +7,22 @@ import {
   currencyUnitLabel,
   decimalToAtoms,
   formatAtoms,
+  formatBpsMultiplier,
+  formatBpsPercent,
   formatCurrencyAtoms,
   formatFiatCents,
   formatFxRateSnapshot,
   formatPerMillionRate,
   formatPerUnitRate,
+  formatUsdAtoms,
   isValidCurrencyAmount,
+  parseFiatAllowZeroToCents,
   parseFiatToCents,
+  resolveSettlementCurrency,
+  splitMicroDecimals,
   type CurrencyMetadata,
-} from '../money'
+} from '@gateway/console-ui/lib/money'
+import { describe, expect, it } from 'vitest'
 
 const eurMeta: CurrencyMetadata = {
   code: 'EUR',
@@ -184,6 +191,9 @@ describe('dynamic multi-currency money helpers', () => {
     expect(parseFiatToCents('-10')).toBeNull()
     expect(parseFiatToCents('5000', 0)).toBe(5000)
     expect(parseFiatToCents('50.5', 0)).toBeNull()
+    expect(parseFiatAllowZeroToCents('0')).toBe(0)
+    expect(parseFiatAllowZeroToCents('0.00')).toBe(0)
+    expect(parseFiatAllowZeroToCents('12.5')).toBe(1250)
   })
 
   it('formats per-1M and per-unit pricing rates across currencies', () => {
@@ -209,5 +219,32 @@ describe('dynamic multi-currency money helpers', () => {
       '1 CNY ≈ 0.1389 USD (5/36)'
     )
     expect(formatFxRateSnapshot(null, 'CNY', 'USD')).toBeNull()
+  })
+
+  it('handles invalid inputs, micro-decimal splits, share clamps, and bps helpers', () => {
+    expect(formatCurrencyAtoms(null, 'USD')).toBe('—')
+    expect(formatCurrencyAtoms(undefined, 'USD')).toBe('—')
+    expect(formatCurrencyAtoms('not-a-number', 'USD')).toBe('—')
+    expect(formatCurrencyAtoms('0123', 'USD')).toBe('—')
+    expect(formatUsdAtoms(1_250_000_000n, { fixedDecimals: 4 })).toBe('$1.2500')
+    expect(resolveSettlementCurrency(' cny ')).toBe('CNY')
+    expect(resolveSettlementCurrency('invalid!')).toBe('USD')
+    expect(splitMicroDecimals('$1.23456')).toEqual({
+      lead: '$1.23',
+      tail: '456',
+      suffix: '',
+    })
+    expect(splitMicroDecimals('12.3456 pts')).toEqual({
+      lead: '12.34',
+      tail: '56',
+      suffix: ' pts',
+    })
+    expect(splitMicroDecimals('$1.23')).toBeNull()
+    expect(atomsShare('250', '1000')).toBe(25)
+    expect(atomsShare('1500', '1000')).toBe(100)
+    expect(atomsShare('-10', '1000')).toBe(0)
+    expect(atomsShare('10', '0')).toBe(0)
+    expect(formatBpsMultiplier(12500)).toBe('1.25x')
+    expect(formatBpsPercent(500)).toBe('5.00%')
   })
 })

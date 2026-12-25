@@ -89,6 +89,15 @@
           "checksum": "3e956bc2ed7e95b44c7464bdd1fb96b004da1822816d0e8b8fe9a3885ab9b745"
         }
       ]
+    },
+    {
+      "version": 2026122502,
+      "files": [
+        {
+          "path": "./migrations/0011_v6_integrity_and_pricing_hardening.sql",
+          "checksum": "072edf1717666e7af4b5492ac69751cda2697d91f86c904eb688db64cf14ecce"
+        }
+      ]
     }
   ]
 }

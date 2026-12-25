@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react'
 import { type Dimension } from '@gateway/ai/values'
+import {
+  currencyBadgeLabel,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import { type Rational, type SettlementCurrency } from '@gateway/kernel'
 import { Sparkles } from 'lucide-react'
 import { type MarketplaceModelPricing } from '@/api/marketplace'
-import { currencyBadgeLabel, type CurrencyCatalog } from '@/lib/money'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { SectionCard } from '@/components/page/section-card'
 import {
   buildDisplayFallbackCard,
   modifierAppliesToCard,
@@ -34,12 +37,14 @@ type ModelCostEstimateProps = {
   pricing: MarketplaceModelPricing | null
   orgCurrency: SettlementCurrency
   currencies?: CurrencyCatalog
+  modelPublicId?: string
 }
 
 export function ModelCostEstimate({
   pricing,
   orgCurrency,
   currencies,
+  modelPublicId,
 }: ModelCostEstimateProps) {
   const cards = useMemo(() => {
     if (pricing?.rate_cards?.length) {
@@ -116,7 +121,9 @@ export function ModelCostEstimate({
       activeCard,
       pricing?.customer_rates ?? null,
       orgCurrency,
-      currencies
+      currencies,
+      pricing?.fx_atom_rates,
+      pricing?.display_currency
     )
   }, [activeCard, pricing, orgCurrency, currencies])
 
@@ -142,6 +149,7 @@ export function ModelCostEstimate({
       fxAtomRatio,
       outputCurrency: fxAtomRatio ? orgCurrency : activeCard.currency,
       currencies,
+      modelPublicId,
     })
   }, [
     activeCard,
@@ -151,6 +159,7 @@ export function ModelCostEstimate({
     fxAtomRatio,
     orgCurrency,
     currencies,
+    modelPublicId,
   ])
 
   const hasTextPreset =

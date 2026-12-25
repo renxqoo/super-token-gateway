@@ -1,54 +1,31 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { onboardingApi } from '@/api'
-import {
-  Check,
-  CheckCircle2,
-  Info,
-  RefreshCw,
-  Search,
-  Sparkles,
-} from 'lucide-react'
-import { toast } from 'sonner'
-import { type Channel } from '@/api/channels'
-import {
-  type DiscoveredChannelModel,
-  type OnboardingApplyResponse,
-  type OnboardingItemInput,
-  type OnboardingPreviewResponse,
-} from '@/api/onboarding'
-import { describeError } from '@/lib/api-error'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
+} from '@gateway/console-ui/ui/select'
+import { Check, CheckCircle2, RefreshCw, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+import { type Channel } from '@/api/channels'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { ProviderBadge } from '@/components/display/provider-badge'
-
-type EditableCandidate = DiscoveredChannelModel & {
-  selected: boolean
-  public_id: string
-  priority: number
-  weight: number
-}
+  type OnboardingApplyResponse,
+  type OnboardingItemInput,
+  type OnboardingPreviewResponse,
+} from '@/api/onboarding'
+import { describeError } from '@/lib/api-error'
+import {
+  ModelOnboardingTable,
+  type EditableCandidate,
+} from './model-onboarding-table'
 
 type StepStatus = 'done' | 'active' | 'pending'
 
@@ -153,6 +130,9 @@ export function ModelOnboardingSheet({
       )
       void queryClient.invalidateQueries({ queryKey: ['admin-models'] })
       void queryClient.invalidateQueries({ queryKey: ['admin-routes'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-channel-health-summary'],
+      })
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -372,142 +352,33 @@ export function ModelOnboardingSheet({
       )}
 
       {candidates.length > 0 && (
-        <div className='space-y-4'>
-          <div className='flex flex-wrap items-center justify-between gap-2.5'>
-            <div className='relative min-w-44 flex-1'>
-              <Search
-                aria-hidden='true'
-                className='pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--text-muted)]'
-              />
-              <Input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder='过滤上游模型 ID…'
-                aria-label='过滤上游模型'
-                className='h-8 pl-8 text-[12px]'
-              />
-            </div>
-            <div className='flex flex-wrap items-center gap-1.5'>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                onClick={() => toggleAllFiltered(true)}
-              >
-                全选当前
-              </Button>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                onClick={() => toggleAllFiltered(false)}
-              >
-                取消全选
-              </Button>
-              <Badge variant='brand' className='font-mono-tabular h-8 px-2.5'>
-                已选 {selectedItems.length} / {candidates.length}
-              </Badge>
-            </div>
-          </div>
-
-          <div className='token-card max-h-[360px] overflow-auto'>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className='w-10'>选</TableHead>
-                  <TableHead>上游模型 ID &amp; 家族</TableHead>
-                  <TableHead>建议公开 ID</TableHead>
-                  <TableHead className='text-right'>状态</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredCandidates.map((item) => (
-                  <TableRow
-                    key={item.upstream_model_id}
-                    className={cn(
-                      'h-[52px]',
-                      item.route_exists && 'bg-[var(--bg-surface-subtle)]'
-                    )}
-                  >
-                    <TableCell>
-                      <Checkbox
-                        aria-label={`选择模型 ${item.upstream_model_id}`}
-                        checked={item.selected}
-                        onCheckedChange={(checked) => {
-                          setCandidates((prev) =>
-                            prev.map((c) =>
-                              c.upstream_model_id === item.upstream_model_id
-                                ? { ...c, selected: Boolean(checked) }
-                                : c
-                            )
-                          )
-                          setPreview(null)
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <div className='flex items-center gap-1.5'>
-                        <ProviderBadge
-                          provider={
-                            item.provider_family || item.upstream_model_id
-                          }
-                        />
-                        <span className='font-mono-tabular text-[12.5px] font-semibold text-[var(--text-primary)]'>
-                          {item.upstream_model_id}
-                        </span>
-                      </div>
-                      <div className='mt-0.5 text-[11px] text-[var(--text-muted)]'>
-                        {item.display_name} · {item.provider_family}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        value={item.public_id}
-                        aria-label={`建议公开 ID ${item.upstream_model_id}`}
-                        onChange={(event) => {
-                          const nextVal = event.target.value
-                          setCandidates((prev) =>
-                            prev.map((c) =>
-                              c.upstream_model_id === item.upstream_model_id
-                                ? { ...c, public_id: nextVal }
-                                : c
-                            )
-                          )
-                          setPreview(null)
-                        }}
-                        className='font-mono-tabular h-8 text-[12px]'
-                      />
-                    </TableCell>
-                    <TableCell className='text-right whitespace-nowrap'>
-                      <div className='inline-flex flex-wrap justify-end gap-1'>
-                        {item.route_exists ? (
-                          <Badge variant='outline'>路由已存在</Badge>
-                        ) : item.already_exists ? (
-                          <Badge variant='secondary'>模型已存在</Badge>
-                        ) : (
-                          <Badge variant='success'>新建模型</Badge>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-
-          {preview && (
-            <div className='flex items-start gap-2.5 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)] px-4 py-3 text-[12.5px] font-medium text-[var(--brand-on-soft)]'>
-              <Info className='mt-0.5 size-4 shrink-0 text-[var(--brand-text)]' />
-              <div>
-                差异预览：共提交 {preview.summary.total} 项，将新建模型{' '}
-                {preview.summary.to_create_models} 个（跳过已有{' '}
-                {preview.summary.existing_models} 个），新建路由{' '}
-                {preview.summary.to_create_routes} 条（跳过已有{' '}
-                {preview.summary.existing_routes} 条）。
-              </div>
-            </div>
-          )}
-        </div>
+        <ModelOnboardingTable
+          search={search}
+          onSearchChange={setSearch}
+          candidatesCount={candidates.length}
+          selectedCount={selectedItems.length}
+          filteredCandidates={filteredCandidates}
+          preview={preview}
+          onToggleAllFiltered={toggleAllFiltered}
+          onToggleCandidate={(upstreamModelId, selected) => {
+            setCandidates((prev) =>
+              prev.map((c) =>
+                c.upstream_model_id === upstreamModelId ? { ...c, selected } : c
+              )
+            )
+            setPreview(null)
+          }}
+          onChangePublicId={(upstreamModelId, publicId) => {
+            setCandidates((prev) =>
+              prev.map((c) =>
+                c.upstream_model_id === upstreamModelId
+                  ? { ...c, public_id: publicId }
+                  : c
+              )
+            )
+            setPreview(null)
+          }}
+        />
       )}
     </DetailSheet>
   )

@@ -1,5 +1,5 @@
+import { atomsShare } from '@gateway/console-ui/lib/money'
 import { type MemberAllocation, type OrgBudgetSummary } from '@/api/enterprise'
-import { atomsShare } from '@/lib/money'
 
 export type AllocationProgressMetrics = {
   spentBig: bigint

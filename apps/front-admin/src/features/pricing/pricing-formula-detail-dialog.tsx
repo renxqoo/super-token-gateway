@@ -1,12 +1,15 @@
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import {
+  formatPerMillionRate,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import { Copy } from 'lucide-react'
 import { type PriceVersionView } from '@/api/pricing'
-import { formatDateTime } from '@/lib/datetime'
-import { formatPerMillionRate, type CurrencyRegistry } from '@/lib/money'
 import { operationLabel } from '@/lib/pricing'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { DetailList } from '@/components/display/detail-list'
-import { DetailSheet } from '@/components/display/detail-sheet'
 import { StatusBadge } from '@/components/display/status-badge'
 
 type Props = {

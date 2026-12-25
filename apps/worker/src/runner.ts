@@ -6,7 +6,12 @@ import {
   tryAdvisorySessionLock,
 } from "@gateway/db";
 import type { PricingSyncSource } from "@gateway/providers";
-import { createTransport, VertexTokens, type EncryptionKeyring } from "@gateway/runtime";
+import {
+  createTransport,
+  publishConfigEpoch,
+  VertexTokens,
+  type EncryptionKeyring,
+} from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
 import { runAlertsAndMailJob, type MailSender } from "./alerts-and-mail-job.ts";
 import { runAsyncTasksJob } from "./async-tasks-job.ts";
@@ -131,7 +136,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
   let lastSweepAt: string | null = null;
   let lastMaintenanceAt: string | null = null;
 
-  const invalidateConfig: ConfigInvalidator = async (reason) => {
+  const invalidateConfig: ConfigInvalidator = async () => {
     if (quotaGuard) {
       await quotaGuard.publishConfigEpoch().catch(() => 0);
       return;
@@ -150,10 +155,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       }
       const epochRaw = await pubClient.send("INCR", [`${redisKeyPrefix}:config:epoch`]);
       const epoch = Number(epochRaw) || 0;
-      await pubClient.send("PUBLISH", [
-        `${redisKeyPrefix}:config:invalidate`,
-        JSON.stringify({ epoch, reason, at: Date.now() }),
-      ]);
+      await publishConfigEpoch(pubClient, redisKeyPrefix, epoch);
     } catch {
       void 0;
     }

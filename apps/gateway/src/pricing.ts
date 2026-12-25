@@ -1,6 +1,7 @@
 import type { AttrValue, Operation, Usage } from "@gateway/ai/values";
 import type { PricingSnapshotSummary } from "@gateway/db";
 import {
+  applyCostMultiplierBps,
   backfillCardCeilings,
   compileSnapshot,
   convertAtomsWithFx,
@@ -9,6 +10,7 @@ import {
   DomainError,
   evaluateCompiledSnapshotInternal,
   findActiveFx,
+  normalizeUsageForSnapshot,
   quoteCompiledSnapshotReservation,
   resolveNativeSupplierCurrency,
   resolvePricingSnapshot,
@@ -28,7 +30,6 @@ export { backfillCardCeilings, resolveNativeSupplierCurrency };
 import {
   computeTimeCacheKey,
   getPlanResolutionCache,
-  getSnapshotUsageFlags,
   putBounded,
   serializeAttrsCacheKey,
   serializeDecimalsCacheKey,
@@ -199,11 +200,16 @@ export function resolveSupplierPricingSnapshot(input: {
       return cache.supplier.get(cacheKey) ?? null;
     }
   }
+  const parsedRatedAtMs =
+    input.ratedAtMs ?? (input.ratedAtIso ? Date.parse(input.ratedAtIso) : undefined);
+  const effectiveRatedAtMs =
+    parsedRatedAtMs !== undefined && Number.isFinite(parsedRatedAtMs) ? parsedRatedAtMs : undefined;
   const nativeCurrency = resolveNativeSupplierCurrency(
     input.plan,
     input.modelPublicId,
     input.operation,
     input.channelId,
+    effectiveRatedAtMs,
   );
   try {
     const ratedAtIso = input.ratedAtIso || new Date(input.ratedAtMs ?? Date.now()).toISOString();
@@ -230,51 +236,6 @@ export function resolveSupplierPricingSnapshot(input: {
     }
     throw error;
   }
-}
-
-function normalizeUsageForSnapshot(compiled: CompiledSnapshot, usage: Usage): Usage {
-  const { hasSplitCacheWrites, hasAggregateCacheWrite, hasReasoningRate } =
-    getSnapshotUsageFlags(compiled);
-
-  let normalized = usage;
-  if (
-    hasSplitCacheWrites &&
-    !hasAggregateCacheWrite &&
-    normalized.cache_write_tokens !== undefined &&
-    normalized.cache_write_5m_tokens === undefined &&
-    normalized.cache_write_1h_tokens === undefined
-  ) {
-    normalized = {
-      ...normalized,
-      cache_write_5m_tokens: normalized.cache_write_tokens,
-      cache_write_1h_tokens: "0",
-    };
-  } else if (
-    !hasSplitCacheWrites &&
-    hasAggregateCacheWrite &&
-    normalized.cache_write_tokens === undefined &&
-    (normalized.cache_write_5m_tokens !== undefined ||
-      normalized.cache_write_1h_tokens !== undefined)
-  ) {
-    const total =
-      BigInt(normalized.cache_write_5m_tokens ?? "0") +
-      BigInt(normalized.cache_write_1h_tokens ?? "0");
-    normalized = {
-      ...normalized,
-      cache_write_tokens: total.toString(),
-    };
-  }
-  if (
-    hasReasoningRate &&
-    normalized.output_tokens !== undefined &&
-    normalized.reasoning_tokens === undefined
-  ) {
-    normalized = {
-      ...normalized,
-      reasoning_tokens: "0",
-    };
-  }
-  return normalized;
 }
 
 export type SnapshotEvalExtras = Omit<
@@ -306,12 +267,6 @@ export function evaluateSnapshotAtoms(
   const fast = tryEvaluateFastLinearAtoms(compiled, usage);
   if (fast !== null) return fast;
   return evaluateSnapshotCost(compiled, usage, inputCharacters, extras).total_atoms;
-}
-
-function applyCostMultiplierBps(atoms: bigint, costMultiplierBps: number): bigint {
-  if (atoms <= 0n || costMultiplierBps === 10_000) return atoms;
-  if (costMultiplierBps <= 0) return 0n;
-  return (atoms * BigInt(costMultiplierBps) + 9_999n) / 10_000n;
 }
 
 export function evaluateSupplierCost(input: {

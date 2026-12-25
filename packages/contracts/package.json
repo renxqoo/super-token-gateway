@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./console-types": "./src/console-types.ts",
     "./public-inference": "./src/public-inference.ts"
   },
   "dependencies": {

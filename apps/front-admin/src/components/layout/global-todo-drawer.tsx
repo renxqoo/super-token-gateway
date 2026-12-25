@@ -2,14 +2,17 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi } from '@/api'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { formatCurrencyAtoms } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import { ArrowUpRight, CheckCircle2, RefreshCw } from 'lucide-react'
-import { formatCurrencyAtoms } from '@/lib/money'
-import { cn } from '@/lib/utils'
+import { type PricingOperation } from '@/api/pricing'
+import { operationLabel } from '@/lib/pricing'
+import { statusLabel } from '@/lib/status'
 import { useTodoDrawer } from '@/context/todo-drawer-context'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { DetailSheet } from '@/components/display/detail-sheet'
 
 type TodoFilterTab = 'all' | 'supply' | 'finance' | 'risk' | 'apps'
 
@@ -207,7 +210,12 @@ export function GlobalTodoDrawer() {
                   asChild
                   onClick={closeAndNavigate}
                 >
-                  <Link to='/channel-health'>处理</Link>
+                  <Link
+                    to='/channel-health'
+                    search={{ channel_id: ch.channel_id } as never}
+                  >
+                    处理
+                  </Link>
                 </Button>
               </div>
             ))}
@@ -245,10 +253,14 @@ export function GlobalTodoDrawer() {
                     <span className='font-mono-tabular truncate text-[13px] font-semibold text-[var(--text-primary)]'>
                       {task.model_public_id}
                     </span>
-                    <Badge variant='warning'>{task.operation}</Badge>
+                    <Badge variant='warning'>
+                      {operationLabel(task.operation as PricingOperation)}
+                    </Badge>
                   </div>
                   <div className='font-mono-tabular truncate text-[11.5px] text-[var(--text-muted)]'>
-                    {task.public_id} · {task.failure_category ?? task.status}
+                    {task.public_id} ·{' '}
+                    {task.failure_category ??
+                      statusLabel('asyncTaskStatus', task.status)}
                   </div>
                 </div>
                 <Button size='sm' asChild onClick={closeAndNavigate}>
@@ -290,12 +302,13 @@ export function GlobalTodoDrawer() {
                     <span className='truncate text-[13px] font-semibold text-[var(--text-primary)]'>
                       {finding.organization_name ?? finding.organization_id}
                     </span>
-                    <Badge variant='destructive' className='font-mono-tabular'>
-                      {finding.rule_code}
+                    <Badge variant='destructive'>
+                      {statusLabel('usageMonitorRule', finding.rule_code)}
                     </Badge>
                   </div>
-                  <div className='font-mono-tabular text-[11.5px] text-[var(--text-muted)]'>
-                    等级 {finding.severity} · 状态 {finding.status}
+                  <div className='text-[11.5px] text-[var(--text-muted)]'>
+                    等级 {statusLabel('usageMonitorSeverity', finding.severity)}{' '}
+                    · 状态 {statusLabel('usageMonitorStatus', finding.status)}
                   </div>
                 </div>
                 <Button

@@ -1,5 +1,6 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
+import { toast } from 'sonner'
 import { expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
@@ -207,7 +208,9 @@ it('maintains strict contract parity with POST /admin/v1/playground/completions 
     mode = 'upstream401'
     await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
     await expect
-      .element(screen.getByText('HTTP 401: Invalid upstream key'))
+      .element(
+        screen.getByText('HTTP 401 (invalid_api_key): Invalid upstream key')
+      )
       .toBeVisible()
     expect(useAuthStore.getState().session).not.toBeNull()
 
@@ -299,6 +302,60 @@ it('auto-selects first catalog model in a single Select, toggles custom model in
       .element(screen.getByLabelText(/模型名称/))
       .toHaveValue('openai/gpt-4o-mini')
   } finally {
+    useAuthStore.getState().clear()
+  }
+})
+
+it('symptom: playground billing trace link omits request_id and clipboard copy ignores rejection', async () => {
+  toast.dismiss()
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({ body: { items: [] } }))
+  const reqId = '01234567-89ab-7000-8000-0123456789ef'
+  const original = globalThis.fetch
+  const stub = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation((input, init) =>
+      input === '/admin/v1/playground/completions'
+        ? Promise.resolve(
+            Response.json(
+              { choices: [{ message: { content: 'Trace OK' } }] },
+              { headers: { 'x-request-id': reqId } }
+            )
+          )
+        : original(input, init)
+    )
+  const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'))
+  const originalClipboard = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  })
+  try {
+    const { screen } = await renderApp('/playground')
+    await userEvent.fill(screen.getByLabelText(/模型名称/), 'probe')
+    await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_local')
+    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+    const traceLink = screen.getByRole('link', { name: /计费轨迹/ })
+    await expect.element(traceLink).toBeVisible()
+    await expect
+      .element(traceLink)
+      .toHaveAttribute('href', `/request-logs?request_id=${reqId}`)
+
+    await userEvent.click(screen.getByRole('button', { name: '复制 cURL' }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    await expect
+      .element(screen.getByText('复制 cURL 失败，请检查浏览器剪贴板权限'))
+      .toBeVisible()
+    expect(
+      screen.getByText('cURL 命令已复制（已自动脱敏密钥）').query()
+    ).toBeNull()
+  } finally {
+    stub.mockRestore()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: originalClipboard,
+    })
     useAuthStore.getState().clear()
   }
 })

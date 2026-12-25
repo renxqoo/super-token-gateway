@@ -1,6 +1,19 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { channelHealthApi } from '@/api'
+import { DetailSheet } from '@gateway/console-ui/display/detail-sheet'
+import { JsonView } from '@gateway/console-ui/display/json-view'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
 import {
   Activity,
   ExternalLink,
@@ -13,15 +26,7 @@ import {
   type ChannelHealthWindow,
 } from '@/api/channel-health'
 import { type KeysetCursor } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
 import { ChannelHealthTimeseriesCharts } from './channel-health-charts'
 import {
   describeChannelRuntimeDetail,

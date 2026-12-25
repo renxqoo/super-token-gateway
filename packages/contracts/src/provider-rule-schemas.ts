@@ -1,3 +1,4 @@
+import { headerNameSchema, headerValueSchema } from "./url.ts";
 import { z } from "zod";
 import { binaryResponseOperations, operations } from "@gateway/ai/values";
 import {
@@ -66,12 +67,7 @@ export type ExactDiscriminatedUnionSchemaFor<
     ? z.ZodType<WithUndefinedOptional<Expected>>
     : never;
 
-export const headerNameSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-
-export const headerValueSchema = z
-  .string()
-  .max(2048)
-  .regex(/^[\t\x20-\x7e]*$/, "Header value must contain only printable ASCII characters");
+export { headerNameSchema, headerValueSchema };
 
 export const safeFieldPathSchema = z
   .string()

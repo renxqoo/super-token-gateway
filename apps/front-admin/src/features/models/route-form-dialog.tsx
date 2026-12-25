@@ -2,20 +2,13 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { catalogApi } from '@/api'
 import { type Operation } from '@gateway/ai/values'
-import { toast } from 'sonner'
-import {
-  type AdminModel,
-  type FallbackSubsidyPolicy,
-  type ModelRoute,
-} from '@/api/catalog'
-import { describeError } from '@/lib/api-error'
 import {
   atomsToDecimal,
   decimalToAtoms,
   isValidCurrencyAmount,
-} from '@/lib/money'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+} from '@gateway/console-ui/lib/money'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -23,17 +16,24 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
+} from '@gateway/console-ui/ui/select'
+import { Switch } from '@gateway/console-ui/ui/switch'
+import { toast } from 'sonner'
+import {
+  type AdminModel,
+  type FallbackSubsidyPolicy,
+  type ModelRoute,
+} from '@/api/catalog'
+import { describeError } from '@/lib/api-error'
 import { ProviderBadge } from '@/components/display/provider-badge'
 import { OperationCheckboxes } from './model-dialogs'
 import { RoutePolicyFields } from './route-policy-fields'

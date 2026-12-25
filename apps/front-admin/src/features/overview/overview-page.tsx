@@ -2,18 +2,25 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi, quickstartApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { StatCard } from '@gateway/console-ui/display/stat-card'
+import {
+  atomsToDecimal,
+  formatCurrencyAtoms,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Skeleton } from '@gateway/console-ui/ui/skeleton'
 import { AlertTriangle, Calendar, Rocket } from 'lucide-react'
-import { atomsToDecimal, formatCurrencyAtoms } from '@/lib/money'
-import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Amount } from '@/components/display/amount'
-import { StatCard } from '@/components/display/stat-card'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
 import { OverviewActionItems } from './overview-action-items'
 import { OverviewAnalyticsPanel } from './overview-analytics-panel'
 import { OverviewComboChart } from './overview-combo-chart'

@@ -1,49 +1,39 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { catalogApi, pricingApi } from '@/api'
-import { type PricingSide } from '@gateway/kernel'
-import {
-  type PriceVersionLifecycleStatus,
-  type PriceVersionView,
-  type PricingOperation,
-} from '@/api/pricing'
-import { OPERATION_OPTIONS } from '@/lib/pricing'
-import { cn } from '@/lib/utils'
-import { useCurrencies } from '@/hooks/use-currencies'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
+import { DataTableCard } from '@gateway/console-ui/page/data-table-card'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
 import {
   Table,
   TableBody,
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
-import { DataTableCard } from '@/components/page/data-table-card'
-import { FilterToolbar } from '@/components/page/filter-toolbar'
-import { QueryContent } from '@/components/page/query-content'
+} from '@gateway/console-ui/ui/table'
+import { type PricingSide } from '@gateway/kernel'
+import {
+  type PriceVersionLifecycleStatus,
+  type PriceVersionView,
+  type PricingOperation,
+} from '@/api/pricing'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { PricingFormulaDetailDialog } from './pricing-formula-detail-dialog'
 import {
   PricingCancelDialog,
   PricingRetireDialog,
 } from './pricing-lifecycle-dialogs'
 import { PricingVersionDialog } from './pricing-version-dialog'
-import { type PriceVersionDialogMode } from './pricing-version-scope-header'
+import { type PriceVersionDialogMode } from './pricing-version-dialog-meta'
 import {
   estimateSameCurrencyMarginPct,
-  PricingVersionTableRow,
   resolveLifecycleStatus,
-} from './pricing-version-table-row'
-
-type QuickViewKey = 'all' | 'negative_margin' | 'formula'
-type ScopeViewKey = 'active_scheduled' | 'all_history'
+} from './pricing-version-row-helpers'
+import { PricingVersionTableRow } from './pricing-version-table-row'
+import {
+  PricingVersionsToolbar,
+  type PricingQuickViewKey,
+  type PricingScopeViewKey,
+} from './pricing-versions-toolbar'
 
 type DialogTarget = {
   readonly mode: PriceVersionDialogMode
@@ -58,8 +48,9 @@ export function PricingVersionsPanel({
   onCreateOpenChange?: (open: boolean) => void
 }) {
   const { currencies, registry } = useCurrencies()
-  const [quickView, setQuickView] = useState<QuickViewKey>('all')
-  const [scopeView, setScopeView] = useState<ScopeViewKey>('active_scheduled')
+  const [quickView, setQuickView] = useState<PricingQuickViewKey>('all')
+  const [scopeView, setScopeView] =
+    useState<PricingScopeViewKey>('active_scheduled')
   const [statusFilter, setStatusFilter] = useState<
     'all' | PriceVersionLifecycleStatus
   >('all')
@@ -171,10 +162,7 @@ export function PricingVersionsPanel({
       if (marginPct !== null && marginPct < 0) negativeMargin += 1
       if (entry.pricing_spec.formula) formula += 1
     }
-    return {
-      negativeMargin,
-      formula,
-    }
+    return { negativeMargin, formula }
   }, [enrichedVersions])
 
   const filteredVersions = useMemo(() => {
@@ -197,208 +185,27 @@ export function PricingVersionsPanel({
 
   return (
     <div className='space-y-4'>
-      <FilterToolbar
-        rightSlot={
-          <div
-            className='flex items-center gap-2'
-            role='group'
-            aria-label='价卡快捷筛选'
-          >
-            <button
-              type='button'
-              aria-pressed={quickView === 'formula'}
-              onClick={() =>
-                setQuickView((prev) => (prev === 'formula' ? 'all' : 'formula'))
-              }
-              className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] whitespace-nowrap transition-colors',
-                quickView === 'formula'
-                  ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
-              )}
-            >
-              <span>公式 DSL</span>
-              <span className='font-mono-tabular text-[11px] opacity-80'>
-                {triageCounts.formula}
-              </span>
-            </button>
-            <button
-              type='button'
-              aria-pressed={quickView === 'negative_margin'}
-              onClick={() =>
-                setQuickView((prev) =>
-                  prev === 'negative_margin' ? 'all' : 'negative_margin'
-                )
-              }
-              className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] whitespace-nowrap transition-colors',
-                quickView === 'negative_margin' ||
-                  triageCounts.negativeMargin > 0
-                  ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] font-semibold text-[var(--status-danger)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
-              )}
-            >
-              <span
-                aria-hidden='true'
-                className={cn(
-                  'size-1.5 shrink-0 rounded-full',
-                  triageCounts.negativeMargin > 0
-                    ? 'bg-[var(--status-danger)]'
-                    : 'bg-[var(--text-muted)]'
-                )}
-              />
-              <span>负毛利风险</span>
-              <span className='font-mono-tabular text-[11px]'>
-                {triageCounts.negativeMargin}
-              </span>
-            </button>
-          </div>
-        }
-      >
-        <div
-          className='inline-flex h-9 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5'
-          role='group'
-          aria-label='价目状态视图'
-        >
-          {(
-            [
-              { id: 'active_scheduled', label: '生效与预约' },
-              { id: 'all_history', label: '全部历史' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type='button'
-              aria-pressed={scopeView === item.id}
-              onClick={() => {
-                setScopeView(item.id)
-                if (item.id === 'active_scheduled') setStatusFilter('all')
-              }}
-              className={cn(
-                'h-8 rounded-md px-3 text-[12.5px] whitespace-nowrap transition-colors',
-                scopeView === item.id
-                  ? 'bg-[var(--bg-surface)] font-semibold text-[var(--text-primary)] shadow-xs'
-                  : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              )}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        {scopeView === 'all_history' && (
-          <Select
-            value={statusFilter}
-            onValueChange={(value) =>
-              setStatusFilter(value as 'all' | PriceVersionLifecycleStatus)
-            }
-          >
-            <SelectTrigger
-              className='w-36 bg-[var(--bg-surface)]'
-              aria-label='按生命周期状态筛选'
-            >
-              <SelectValue placeholder='全部状态' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部状态</SelectItem>
-              <SelectItem value='ACTIVE'>生效中</SelectItem>
-              <SelectItem value='SCHEDULED'>待生效预约</SelectItem>
-              <SelectItem value='SUPERSEDED'>已替代</SelectItem>
-              <SelectItem value='RETIRED'>已停用</SelectItem>
-              <SelectItem value='CANCELLED'>已撤销</SelectItem>
-            </SelectContent>
-          </Select>
-        )}
-
-        <Select value={modelFilter} onValueChange={setModelFilter}>
-          <SelectTrigger
-            className='w-44 bg-[var(--bg-surface)]'
-            aria-label='按模型筛选价目表'
-          >
-            <SelectValue placeholder='全部模型' />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='all'>全部模型</SelectItem>
-            {models.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.public_id}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Select
-          value={sideFilter}
-          onValueChange={(value) => setSideFilter(value as 'all' | PricingSide)}
-        >
-          <SelectTrigger
-            className='w-32 bg-[var(--bg-surface)]'
-            aria-label='按侧别筛选价目表'
-          >
-            <SelectValue placeholder='全部侧别' />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='all'>全部侧别</SelectItem>
-            <SelectItem value='CUSTOMER'>客户售价</SelectItem>
-            <SelectItem value='SUPPLIER'>供应商成本</SelectItem>
-          </SelectContent>
-        </Select>
-
-        <Select value={currencyFilter} onValueChange={setCurrencyFilter}>
-          <SelectTrigger
-            className='w-28 bg-[var(--bg-surface)]'
-            aria-label='按币种筛选价目表'
-          >
-            <SelectValue placeholder='全部币种' />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='all'>全部币种</SelectItem>
-            {currencies.map((item) => (
-              <SelectItem key={item.code} value={item.code}>
-                {item.code} ({item.symbol})
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Select
-          value={operationFilter}
-          onValueChange={(value) =>
-            setOperationFilter(value as 'all' | PricingOperation)
-          }
-        >
-          <SelectTrigger
-            className='w-36 bg-[var(--bg-surface)]'
-            aria-label='按操作筛选价目表'
-          >
-            <SelectValue placeholder='全部操作' />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='all'>全部操作</SelectItem>
-            {OPERATION_OPTIONS.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <div className='mx-1 hidden h-5 w-px bg-[var(--border-subtle)] sm:block' />
-
-        <div className='flex items-center gap-1.5'>
-          <Switch
-            id='pv-include-override'
-            checked={includeOverrideCards}
-            onCheckedChange={setIncludeOverrideCards}
-          />
-          <Label
-            htmlFor='pv-include-override'
-            className='cursor-pointer text-[12.5px] font-medium whitespace-nowrap text-[var(--text-secondary)]'
-          >
-            含覆盖专用价卡
-          </Label>
-        </div>
-      </FilterToolbar>
+      <PricingVersionsToolbar
+        quickView={quickView}
+        onQuickViewChange={setQuickView}
+        triageCounts={triageCounts}
+        scopeView={scopeView}
+        onScopeViewChange={setScopeView}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        modelFilter={modelFilter}
+        onModelFilterChange={setModelFilter}
+        sideFilter={sideFilter}
+        onSideFilterChange={setSideFilter}
+        currencyFilter={currencyFilter}
+        onCurrencyFilterChange={setCurrencyFilter}
+        operationFilter={operationFilter}
+        onOperationFilterChange={setOperationFilter}
+        includeOverrideCards={includeOverrideCards}
+        onIncludeOverrideCardsChange={setIncludeOverrideCards}
+        models={models}
+        currencies={currencies}
+      />
 
       <QueryContent query={versionsQuery}>
         {() => (
@@ -406,7 +213,7 @@ export function PricingVersionsPanel({
             isEmpty={filteredVersions.length === 0}
             emptyTitle='暂无匹配的价目版本'
             emptyDescription='当前筛选条件下未找到价卡记录，点击右上角「新建价目版本」创建多模态价卡。'
-            footerLeft={<span>V11 BigInt 精确有理数引擎</span>}
+            footerLeft={<span>BigInt 精确有理数计价引擎</span>}
             countLabel={
               scopeView === 'active_scheduled'
                 ? `共 ${filteredVersions.length} 条生效与预约价目`

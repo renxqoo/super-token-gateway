@@ -41,6 +41,25 @@ type DueResetSubRow = {
   reset_interval: PlanResetInterval;
 };
 
+const DAY_MS = 86_400_000;
+
+function addUtcMonthsClamped(base: Date, months: number): number {
+  const totalMonths = base.getUTCFullYear() * 12 + base.getUTCMonth() + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = totalMonths - targetYear * 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(base.getUTCDate(), lastDayOfTargetMonth);
+  return Date.UTC(
+    targetYear,
+    targetMonth,
+    clampedDay,
+    base.getUTCHours(),
+    base.getUTCMinutes(),
+    base.getUTCSeconds(),
+    base.getUTCMilliseconds(),
+  );
+}
+
 export function computeNextResetAt(
   currentResetIso: string,
   periodEndIso: string,
@@ -48,23 +67,28 @@ export function computeNextResetAt(
   nowMs: number,
 ): string {
   const periodEndMs = Date.parse(periodEndIso);
-  const base = new Date(Math.max(Date.parse(currentResetIso), nowMs));
-  const y = base.getUTCFullYear();
-  const m = base.getUTCMonth();
-  const d = base.getUTCDate();
-  const hh = base.getUTCHours();
-  const mm = base.getUTCMinutes();
-  const ss = base.getUTCSeconds();
-  const ms = base.getUTCMilliseconds();
+  const parsedAnchorMs = Date.parse(currentResetIso);
+  const anchorMs = Number.isFinite(parsedAnchorMs) ? parsedAnchorMs : nowMs;
   let nextMs: number;
   if (interval === "DAILY") {
-    nextMs = Date.UTC(y, m, d + 1, hh, mm, ss, ms);
+    const steps = anchorMs <= nowMs ? Math.floor((nowMs - anchorMs) / DAY_MS) + 1 : 1;
+    nextMs = anchorMs + steps * DAY_MS;
   } else {
-    const targetYear = m === 11 ? y + 1 : y;
-    const targetMonth = (m + 1) % 12;
-    const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-    const clampedDay = Math.min(d, lastDayOfTargetMonth);
-    nextMs = Date.UTC(targetYear, targetMonth, clampedDay, hh, mm, ss, ms);
+    const base = new Date(anchorMs);
+    const nowDate = new Date(nowMs);
+    let months =
+      anchorMs <= nowMs
+        ? Math.max(
+            1,
+            (nowDate.getUTCFullYear() - base.getUTCFullYear()) * 12 +
+              (nowDate.getUTCMonth() - base.getUTCMonth()),
+          )
+        : 1;
+    nextMs = addUtcMonthsClamped(base, months);
+    while (nextMs <= nowMs) {
+      months += 1;
+      nextMs = addUtcMonthsClamped(base, months);
+    }
   }
   const targetMs = Math.min(nextMs, periodEndMs);
   return new Date(targetMs).toISOString();
@@ -166,8 +190,8 @@ export async function runBillingMaintenance(
   }
 
   const ensuredMonths = await ensureUsageChargesPartitionRunway(db, targetRunway);
-  const partitionRunwayMonths = await getPartitionRunwayMonths(db);
   const ensuredRequestLogMonths = await ensureInferenceRequestLogPartitions(db, targetRunway);
+  const partitionRunwayMonths = await getPartitionRunwayMonths(db);
   const droppedRequestLogPartitions = await dropExpiredInferenceRequestLogPartitions(
     db,
     requestLogRetentionDays,

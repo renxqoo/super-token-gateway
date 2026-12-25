@@ -25,6 +25,7 @@ describe("V15 Price Version Guards, Clock Boundaries & Concurrency (V15-6 ~ V15-
           operation: "chat",
           side: "CUSTOMER",
           currency: "USD",
+          is_dedicated: true,
           rates: {
             input_tokens: { numerator: "900", denominator: "1" },
             output_tokens: { numerator: "3600", denominator: "1" },
@@ -40,6 +41,7 @@ describe("V15 Price Version Guards, Clock Boundaries & Concurrency (V15-6 ~ V15-
           operation: "chat",
           side: "CUSTOMER",
           currency: "USD",
+          is_dedicated: true,
           rates: {
             input_tokens: { numerator: "800", denominator: "1" },
             output_tokens: { numerator: "3200", denominator: "1" },
@@ -55,6 +57,7 @@ describe("V15 Price Version Guards, Clock Boundaries & Concurrency (V15-6 ~ V15-
           operation: "chat",
           side: "CUSTOMER",
           currency: "USD",
+          is_dedicated: true,
           rates: {
             input_tokens: { numerator: "700", denominator: "1" },
             output_tokens: { numerator: "2800", denominator: "1" },

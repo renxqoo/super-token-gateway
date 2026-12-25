@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { grantCredit } from "@gateway/billing";
+import { grantCreditInTx, type HydratedOrgBalance } from "@gateway/billing";
 import {
   atomsSchema,
   GatewayError,
@@ -7,7 +7,6 @@ import {
   quickstartBootstrapInputSchema,
   type AuthUserView,
   type ChannelKeyView,
-  type ChannelView,
   type ModelRouteView,
   type ModelView,
 } from "@gateway/contracts";
@@ -17,7 +16,33 @@ import { encryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { getClientIp, parseJsonBody, parseJsonField, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  getClientIp,
+  parseJsonBody,
+  RateLimitExceededError,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
+import {
+  CHANNEL_COLUMNS,
+  CHANNEL_KEY_COLUMNS,
+  DEFAULT_MODEL_CAPABILITIES,
+  mapChannel,
+  mapModel,
+  mapRoute,
+  MODEL_COLUMNS,
+  ROUTE_COLUMNS,
+  type RawChannelRow,
+  type RawModelRow,
+  type RawRouteRow,
+} from "../lib/catalog-queries.ts";
+import {
+  allocateNextPriceVersionInTx,
+  assertCustomerMarginInTx,
+  insertPriceVersionInTx,
+  resolveEffectiveFromInTx,
+  validateAndPrepareRateCard,
+} from "../lib/pricing-versions.ts";
 import {
   assertSettlementCurrencyEnabled,
   createOrgWithWalletInTx,
@@ -25,7 +50,6 @@ import {
   readDefaultSettlementCurrency,
 } from "../org-provisioning.ts";
 import {
-  computePriceVersionDigest,
   convertLegacyRatesToPriceVersionPayload,
   loadCurrencyDecimalsMap,
 } from "../pricing-compiler.ts";
@@ -47,6 +71,7 @@ const quickstartBootstrapExtendedSchema = quickstartBootstrapInputSchema
     admin_password: z.string().min(8).max(128).optional(),
     admin_name: z.string().trim().min(1).max(120).optional(),
     initial_grant_atoms: atomsSchema.optional(),
+    allow_negative_margin: z.boolean().optional(),
   })
   .strict();
 
@@ -65,9 +90,28 @@ function matchesBootstrapToken(provided: string | undefined, expected: string): 
   return timingSafeEqual(providedBuf, expectedBuf);
 }
 
-type RawChannelRow = Omit<ChannelView, "routing_policy"> & {
-  routing_policy: ChannelView["routing_policy"] | string;
-};
+function assertFirstRunAuthConfig(
+  deps: ConsoleDeps,
+  providedBootstrapToken: string | undefined,
+): void {
+  if (!deps.config.insecureLocalDev && !deps.config.adminBootstrapToken) {
+    throw new GatewayError(
+      403,
+      "bootstrap_token_required",
+      "ADMIN_BOOTSTRAP_TOKEN must be configured before initial bootstrap in production",
+    );
+  }
+  if (
+    deps.config.adminBootstrapToken &&
+    !matchesBootstrapToken(providedBootstrapToken, deps.config.adminBootstrapToken)
+  ) {
+    throw new GatewayError(
+      403,
+      "invalid_bootstrap_token",
+      "Invalid or missing admin bootstrap token",
+    );
+  }
+}
 
 export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   app.get("/admin/v1/quickstart/status", async (c) => {
@@ -100,6 +144,21 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
   });
 
   app.post("/admin/v1/quickstart/bootstrap", async (c) => {
+    const ip = getClientIp(c);
+    const rateDecision = await deps.authRateLimiter.checkAndConsumeIpAttempt({
+      scope: "admin",
+      ip: ip ?? "unknown",
+      bucket: "quickstart_bootstrap",
+      maxAttempts: 20,
+      windowSec: 900,
+    });
+    if (!rateDecision.allowed) {
+      throw new RateLimitExceededError(
+        "Too many bootstrap attempts; please try again later",
+        rateDecision.retryAfterSec,
+      );
+    }
+
     const input = await parseJsonBody(c, quickstartBootstrapExtendedSchema);
     const preset = getProviderPresetReadonly(input.provider_preset);
     if (!preset) {
@@ -124,10 +183,38 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       audience: "admin",
       cookieHeader: c.req.header("cookie"),
     });
-    const passwordHash = input.admin_password ? await hashPassword(input.admin_password) : null;
     const providedBootstrapToken = c.req.header("x-admin-bootstrap-token")?.trim();
-    const ip = getClientIp(c);
     const userAgent = c.req.header("user-agent")?.slice(0, 512) ?? null;
+
+    const [preAdminCheck] = await deps.db<{ exists: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM public.users WHERE role = 'SUPER_ADMIN') AS exists
+    `;
+    const preHasSuperAdmin = preAdminCheck?.exists === true;
+    let passwordHash: string | null = null;
+    if (preHasSuperAdmin) {
+      if (!sessionCheck.ok) {
+        throw new GatewayError(sessionCheck.status, sessionCheck.code, sessionCheck.message);
+      }
+    } else {
+      assertFirstRunAuthConfig(deps, providedBootstrapToken);
+      if (!input.admin_email || !input.admin_password) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "admin_email and admin_password are required for initial bootstrap",
+        );
+      }
+      passwordHash = await hashPassword(input.admin_password);
+    }
+
+    const seenPublicIds = new Set<string>();
+    const dedupedModels = input.models.filter((seed) => {
+      if (seenPublicIds.has(seed.public_id)) return false;
+      seenPublicIds.add(seed.public_id);
+      return true;
+    });
+    const allowNegativeMargin = input.allow_negative_margin === true;
+    const initialGrant = input.initial_grant_atoms ? BigInt(input.initial_grant_atoms) : 0n;
 
     const result = await deps.db.begin("isolation level read committed", async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(${QUICKSTART_BOOTSTRAP_LOCK_KEY})`;
@@ -144,37 +231,22 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
 
       if (!hasSuperAdmin) {
-        if (!deps.config.insecureLocalDev && !deps.config.adminBootstrapToken) {
-          throw new GatewayError(
-            403,
-            "bootstrap_token_required",
-            "ADMIN_BOOTSTRAP_TOKEN must be configured before initial bootstrap in production",
-          );
-        }
-        if (
-          deps.config.adminBootstrapToken &&
-          !matchesBootstrapToken(providedBootstrapToken, deps.config.adminBootstrapToken)
-        ) {
-          throw new GatewayError(
-            403,
-            "invalid_bootstrap_token",
-            "Invalid or missing admin bootstrap token",
-          );
-        }
-        if (!input.admin_email || !passwordHash) {
+        assertFirstRunAuthConfig(deps, providedBootstrapToken);
+        if (!input.admin_email || !input.admin_password) {
           throw new GatewayError(
             400,
             "validation_error",
             "admin_email and admin_password are required for initial bootstrap",
           );
         }
+        const effectivePasswordHash = passwordHash ?? (await hashPassword(input.admin_password));
         const validatedDefaultCurrency = input.default_settlement_currency
           ? await assertSettlementCurrencyEnabled(tx, input.default_settlement_currency)
           : undefined;
         const adminName = input.admin_name ?? input.admin_email.split("@")[0] ?? "Admin";
         const [createdUser] = await tx<AuthUserView[]>`
           INSERT INTO public.users (email, email_verified, password_hash, name, role)
-          VALUES (${input.admin_email}, true, ${passwordHash}, ${adminName}, 'SUPER_ADMIN')
+          VALUES (${input.admin_email}, true, ${effectivePasswordHash}, ${adminName}, 'SUPER_ADMIN')
           RETURNING
             id,
             email,
@@ -244,28 +316,13 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       }
 
       const channelId = fastUuidV7();
-      const [rawChannel] = await tx<RawChannelRow[]>`
-        INSERT INTO public.channels (id, name, provider_preset, base_url, routing_policy)
-        VALUES (${channelId}::uuid, ${input.channel_name}, ${preset.key}, ${baseUrl}, '{}'::jsonb)
-        RETURNING
-          id,
-          name,
-          provider_preset,
-          base_url,
-          routing_policy,
-          cost_multiplier_bps,
-          soft_budget_usd_atoms::text,
-          soft_budget_window,
-          priority,
-          weight,
-          enabled,
-          auto_disabled_reason,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
-      const channel: ChannelView = {
-        ...rawChannel!,
-        routing_policy: parseJsonField(rawChannel!.routing_policy, {}),
-      };
+      const [rawChannel] = await tx.unsafe<RawChannelRow[]>(
+        `INSERT INTO public.channels (id, name, provider_preset, base_url, routing_policy)
+         VALUES ($1::uuid, $2, $3, $4, '{}'::jsonb)
+         RETURNING ${CHANNEL_COLUMNS}`,
+        [channelId, input.channel_name, preset.key, baseUrl],
+      );
+      const channel = mapChannel(rawChannel!);
 
       const channelKeyId = fastUuidV7();
       const encryptedSecret = encryptWithKeyring(
@@ -274,100 +331,108 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
         `channel_key:${channelId}:${channelKeyId}`,
       );
       const secretHint = maskSecret(input.api_key);
-      const [channelKey] = await tx<ChannelKeyView[]>`
-        INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint)
-        VALUES (
-          ${channelKeyId}::uuid,
-          ${channelId}::uuid,
-          ${input.key_label},
-          ${encryptedSecret},
-          ${secretHint}
-        )
-        RETURNING
-          id,
-          channel_id,
-          label,
-          secret_hint,
-          weight,
-          enabled,
-          to_char(cooldown_until AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS cooldown_until,
-          consecutive_failures,
-          last_error_code,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
+      const [channelKey] = await tx.unsafe<ChannelKeyView[]>(
+        `INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5)
+         RETURNING ${CHANNEL_KEY_COLUMNS}`,
+        [channelKeyId, channelId, input.key_label, encryptedSecret, secretHint],
+      );
 
+      const effectiveFromIso = await resolveEffectiveFromInTx(tx);
       const models: ModelView[] = [];
       const routes: ModelRouteView[] = [];
-      for (const seed of input.models) {
-        const [existingModel] = await tx<ModelView[]>`
-          SELECT
-            id,
-            public_id,
-            display_name,
-            provider_family,
-            capabilities,
-            context_window,
-            max_output_tokens,
-            enabled,
-            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-          FROM public.models
-          WHERE public_id = ${seed.public_id}
-        `;
+      for (const seed of dedupedModels) {
+        const [existingRaw] = await tx.unsafe<RawModelRow[]>(
+          `SELECT ${MODEL_COLUMNS}
+           FROM public.models
+           WHERE public_id = $1
+           FOR UPDATE`,
+          [seed.public_id],
+        );
         let model: ModelView;
-        if (existingModel) {
-          model = existingModel;
+        if (existingRaw) {
+          model = mapModel(existingRaw);
         } else {
-          const [insertedModel] = await tx<ModelView[]>`
-            INSERT INTO public.models (
-              public_id, display_name, provider_family, capabilities
-            )
-            VALUES (
-              ${seed.public_id},
-              ${seed.display_name ?? seed.public_id},
-              ${preset.key},
-              ARRAY['text']::text[]
-            )
-            RETURNING
-              id,
-              public_id,
-              display_name,
-              provider_family,
-              capabilities,
-              context_window,
-              max_output_tokens,
-              enabled,
-              to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-          `;
-          model = insertedModel!;
+          const modelId = fastUuidV7();
+          const [insertedRaw] = await tx.unsafe<RawModelRow[]>(
+            `INSERT INTO public.models (
+               id, public_id, display_name, provider_family, capabilities
+             )
+             VALUES ($1::uuid, $2, $3, $4, $5::text[])
+             RETURNING ${MODEL_COLUMNS}`,
+            [
+              modelId,
+              seed.public_id,
+              seed.display_name ?? seed.public_id,
+              preset.key,
+              [...DEFAULT_MODEL_CAPABILITIES],
+            ],
+          );
+          model = mapModel(insertedRaw!);
         }
         models.push(model);
 
-        const [route] = await tx<ModelRouteView[]>`
-          INSERT INTO public.model_routes (model_id, channel_id, upstream_model_id)
-          VALUES (${model.id}::uuid, ${channelId}::uuid, ${seed.upstream_model_id})
-          RETURNING id, model_id, channel_id, upstream_model_id, priority, weight, enabled
-        `;
-        routes.push(route!);
+        const [rawRoute] = await tx.unsafe<RawRouteRow[]>(
+          `INSERT INTO public.model_routes (model_id, channel_id, upstream_model_id)
+           VALUES ($1::uuid, $2::uuid, $3)
+           RETURNING ${ROUTE_COLUMNS}`,
+          [model.id, channelId, seed.upstream_model_id],
+        );
+        routes.push(mapRoute(rawRoute!));
 
         const supplierRates = seed.supplier_rates_usd ?? { input: "0", output: "0" };
         const customerRates = seed.customer_rates_usd ?? supplierRates;
-        const effectiveFromIso = new Date().toISOString();
+        const checkNegativeMargin =
+          seed.supplier_rates_usd !== undefined && seed.customer_rates_usd !== undefined;
         const sideBundles: readonly (readonly ["SUPPLIER" | "CUSTOMER", typeof supplierRates])[] = [
           ["SUPPLIER", supplierRates],
           ["CUSTOMER", customerRates],
         ];
         for (const [side, rawRates] of sideBundles) {
-          const [verRow] = await tx<{ next_version: number }[]>`
-            SELECT coalesce(max(version), 0) + 1 AS next_version
-            FROM public.price_versions
-            WHERE model_id = ${model.id}::uuid
-              AND operation = '*'
-              AND side = ${side}
-              AND currency = 'USD'
-          `;
-          const nextVersion = verRow?.next_version ?? 1;
           const payload = convertLegacyRatesToPriceVersionPayload(rawRates, "USD", decimalsMap);
-          const digest = computePriceVersionDigest({
+          if (
+            Object.keys(payload.rates).length === 0 &&
+            payload.pricingSpec.reasoning_rate === undefined
+          ) {
+            throw new GatewayError(
+              400,
+              "validation_error",
+              `Quickstart ${side} USD rate card for ${model.public_id} must specify at least one rate`,
+            );
+          }
+          const pvId = fastUuidV7();
+          const candidateCard = validateAndPrepareRateCard({
+            id: pvId,
+            side,
+            currency: "USD",
+            basis: "PROVIDER_USAGE",
+            modelRow: {
+              public_id: model.public_id,
+              context_window: model.context_window,
+              max_output_tokens: model.max_output_tokens,
+            },
+            operation: "*",
+            rates: payload.rates,
+            ceilings: payload.ceilings,
+            pricingSpec: payload.pricingSpec,
+          });
+          if (side === "CUSTOMER" && checkNegativeMargin) {
+            await assertCustomerMarginInTx(tx, {
+              candidateCard,
+              modelPublicId: model.public_id,
+              effectiveFromIso,
+              allowNegativeMargin,
+            });
+          }
+          const nextVersion = await allocateNextPriceVersionInTx(tx, {
+            modelId: model.id,
+            operation: "*",
+            side,
+            currency: "USD",
+            modelAlreadyLocked: true,
+          });
+          await insertPriceVersionInTx(tx, {
+            id: pvId,
             modelId: model.id,
             operation: "*",
             side,
@@ -378,28 +443,9 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
             pricingSpec: payload.pricingSpec,
             version: nextVersion,
             effectiveFrom: effectiveFromIso,
+            isDedicated: false,
+            source: "MANUAL",
           });
-          await tx`
-            INSERT INTO public.price_versions (
-              id, model_id, operation, side, currency, basis,
-              rates, ceilings, pricing_spec, version, effective_from, source, source_digest
-            )
-            VALUES (
-              ${fastUuidV7()}::uuid,
-              ${model.id}::uuid,
-              '*',
-              ${side},
-              'USD',
-              'PROVIDER_USAGE',
-              ${tx.json(payload.rates)},
-              ${tx.json(payload.ceilings)},
-              ${tx.json(payload.pricingSpec)},
-              ${nextVersion},
-              ${effectiveFromIso}::timestamptz,
-              'MANUAL',
-              ${digest}
-            )
-          `;
         }
       }
 
@@ -427,6 +473,19 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
         };
       }
 
+      let grantSyncSnapshot: HydratedOrgBalance | null = null;
+      if (initialGrant > 0n) {
+        const granted = await grantCreditInTx(tx, {
+          organizationId,
+          source: "ADMIN_GRANT",
+          amountAtoms: initialGrant,
+          idempotencyKey: `quickstart_grant:${channelId}`,
+          referenceType: "quickstart_bootstrap",
+          referenceId: channelId,
+        });
+        grantSyncSnapshot = granted.syncSnapshot;
+      }
+
       await writeAuditLog(tx, {
         actorUserId: actorUser.id,
         action: "quickstart.bootstrap",
@@ -450,19 +509,12 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
         organization_id: organizationId,
         admin_user: actorUser,
         newAdminCookie,
+        grantSyncSnapshot,
       };
     });
 
-    const initialGrant = input.initial_grant_atoms ? BigInt(input.initial_grant_atoms) : 0n;
-    if (initialGrant > 0n) {
-      await grantCredit(deps.db, deps.quotaGuard, {
-        organizationId: result.organization_id,
-        source: "ADMIN_GRANT",
-        amountAtoms: initialGrant,
-        idempotencyKey: `quickstart_grant:${result.channel.id}`,
-        referenceType: "quickstart_bootstrap",
-        referenceId: result.channel.id,
-      });
+    if (result.grantSyncSnapshot) {
+      await deps.quotaGuard.syncBalance(result.grantSyncSnapshot).catch(() => undefined);
     }
 
     await deps.invalidator.bumpConfigEpoch();

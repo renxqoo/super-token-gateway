@@ -23,6 +23,7 @@ import {
 
 export type RequestAccounting = {
   readonly isFinalized: boolean;
+  getCustomerSnapshot(candidate: DispatchCandidate): CompiledSnapshot | null;
   setSubsidyReservation(token: SubsidyReservationToken | null): void;
   releaseSubsidyReservation(): void;
   estimateCustomerCostAtoms(candidate: DispatchCandidate, usage: Usage): bigint;
@@ -137,6 +138,8 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
     get isFinalized() {
       return finalized;
     },
+
+    getCustomerSnapshot,
 
     setSubsidyReservation(token: SubsidyReservationToken | null) {
       if (activeSubsidyToken) {
@@ -293,6 +296,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         const cacheWrite1h = toBigIntCount(input.usage.cache_write_1h_tokens);
 
         const item: SettlementItem = {
+          ...(input.chargeId ? { id: input.chargeId } : {}),
           requestId,
           organizationId: apiKey.organizationId,
           apiKeyId: apiKey.id,

@@ -313,20 +313,3 @@ export type MarginEvaluation = {
   allowed: boolean;
   reason: string | null;
 };
-
-export type AccountPricingOverrideCandidate = {
-  id: string;
-  model_name: string;
-  operation: string;
-  override_kind: "EXACT_PRICE" | "MULTIPLIER";
-  billing_price_id: string | null;
-  multiplier_numerator: string | null;
-  multiplier_denominator: string | null;
-  enabled: boolean;
-};
-
-export type OverridePriceLookup = {
-  side: PricingSide;
-  currency: string;
-  rates: Pricing["rates"];
-};

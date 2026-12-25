@@ -13,7 +13,7 @@ import {
 } from "../../index.ts";
 import { normalizeModelCapabilities } from "../../values/index.ts";
 import { encodeResponse } from "../response.ts";
-import { SSEParser } from "../sse.ts";
+import { encodeSSE, SSEParser } from "../sse.ts";
 import { StreamTranslator } from "../stream.ts";
 
 const signer = { staticHeader: () => null, sign: async () => {} };
@@ -51,6 +51,8 @@ describe("Field-trial protocol and metering regressions", () => {
       ["responses", { model: "m1", input: "" }],
       ["responses", { model: "m1", input: [] }],
       ["responses", { model: "m1", input: {} }],
+      ["responses", { model: "m1", input: { foo: 1 } }],
+      ["responses", { model: "m1", input: { role: "user", content: "hi" } }],
       ["responses", { model: "m1", prompt: "" }],
       ["responses", { model: "m1", prompt: {} }],
       ["messages", { model: "m1", max_tokens: 16 }],
@@ -68,6 +70,22 @@ describe("Field-trial protocol and metering regressions", () => {
       ["embeddings", { model: "m1" }],
       ["embeddings", { model: "m1", input: "" }],
       ["embeddings", { model: "m1", input: [] }],
+      ["images", { model: "m1" }],
+      ["images", { model: "m1", prompt: "" }],
+      ["images", { model: "m1", prompt: "   " }],
+      ["videos", { model: "m1" }],
+      ["videos", { model: "m1", prompt: "" }],
+      ["speech", { model: "m1" }],
+      ["speech", { model: "m1", input: "" }],
+      ["music", { model: "m1" }],
+      ["music", { model: "m1", prompt: "" }],
+      ["moderations", { model: "m1" }],
+      ["moderations", { model: "m1", input: "" }],
+      ["moderations", { model: "m1", input: [] }],
+      ["rerank", { model: "m1", documents: ["doc"] }],
+      ["rerank", { model: "m1", query: "", documents: ["doc"] }],
+      ["rerank", { model: "m1", query: "q" }],
+      ["rerank", { model: "m1", query: "q", documents: [] }],
     ];
     for (const [op, body] of invalidCases) {
       expect(() => validateProtocolRequest(op, body), `${op}: ${JSON.stringify(body)}`).toThrow(
@@ -81,7 +99,6 @@ describe("Field-trial protocol and metering regressions", () => {
       ["chat", { model: "m1", messages: [{ role: "user", content: "hi" }] }],
       ["responses", { model: "m1", input: "hi" }],
       ["responses", { model: "m1", input: [{ role: "user", content: "hi" }] }],
-      ["responses", { model: "m1", input: { role: "user", content: "hi" } }],
       ["responses", { model: "m1", prompt: { id: "pmpt_1" } }],
       ["responses", { model: "m1", prompt: "stored-prompt" }],
       ["messages", { model: "m1", max_tokens: 16, messages: [{ role: "user", content: "hi" }] }],
@@ -90,6 +107,14 @@ describe("Field-trial protocol and metering regressions", () => {
       ["completions", { model: "m1", prompt: ["hi"] }],
       ["embeddings", { model: "m1", input: "hi" }],
       ["embeddings", { model: "m1", input: ["hi"] }],
+      ["images", { model: "m1", prompt: "a red fox" }],
+      ["image_edits", { model: "m1" }],
+      ["videos", { model: "m1", prompt: "ocean wave" }],
+      ["speech", { model: "m1", input: "hello world" }],
+      ["music", { model: "m1", prompt: "ambient synth" }],
+      ["moderations", { model: "m1", input: "check text" }],
+      ["moderations", { model: "m1", input: ["check text"] }],
+      ["rerank", { model: "m1", query: "search", documents: ["doc a"] }],
     ];
     for (const [op, body] of validCases) {
       expect(
@@ -531,6 +556,18 @@ describe("Field-trial protocol and metering regressions", () => {
     expect(normalizeModelCapabilities(["text", "video"])).toEqual(["text", "video"]);
     expect(normalizeModelCapabilities([])).toEqual(["text"]);
     expect(normalizeModelCapabilities(null)).toEqual(["text"]);
+  });
+
+  test("symptom: encodeSSE allows raw newlines in string data and CRLF in event names", () => {
+    const encoded = encodeSSE("line1\r\nline2\nline3\rline4", "custom\r\nevent\ninjected");
+    const wire = new TextDecoder().decode(encoded);
+    expect(wire).toBe(
+      "event: customeventinjected\ndata: line1\ndata: line2\ndata: line3\ndata: line4\n\n",
+    );
+    const parsed = new SSEParser().feed(encoded, true);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.event).toBe("customeventinjected");
+    expect(parsed[0]?.data).toBe("line1\nline2\nline3\nline4");
   });
 
   test("symptom: formatProtocolError maps HTTP 402 to permission_error instead of insufficient_quota (OpenAI) and billing_error (Anthropic)", () => {

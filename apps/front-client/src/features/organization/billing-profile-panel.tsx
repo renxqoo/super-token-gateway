@@ -3,18 +3,22 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { enterpriseApi } from '@/api'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { TextField } from '@gateway/console-ui/form'
+import { useApiMutation } from '@gateway/console-ui/hooks/use-api-mutation'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { requiredText } from '@gateway/console-ui/lib/validation'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Form } from '@gateway/console-ui/ui/form'
 import { FileText, Loader2, Lock } from 'lucide-react'
 import { type OrgBillingProfile } from '@/api/enterprise'
-import { formatDateTime } from '@/lib/datetime'
-import { requiredText } from '@/lib/validation'
-import { useApiMutation } from '@/hooks/use-api-mutation'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Form } from '@/components/ui/form'
-import { ErrorAlert } from '@/components/display/error-alert'
-import { TextField } from '@/components/form'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 
 const billingProfileSchema = z.object({
   legal_name: requiredText('开票主体法定名称', 200),

@@ -26,6 +26,7 @@ import {
   parseJsonBody,
   parseJsonField,
   parseQuery,
+  RateLimitExceededError,
   requireUuid,
   TS_ISO_FMT,
   writeAuditLog,
@@ -40,6 +41,10 @@ const alertDeliveriesQuerySchema = z
     limit: z.coerce.number().int().min(1).max(200).default(50),
   })
   .strict();
+
+const MAX_ALERT_RULES_PER_ORG = 50;
+const ALERT_TEST_MAX_ATTEMPTS = 10;
+const ALERT_TEST_WINDOW_SEC = 60;
 
 type RawAlertDeliveryRow = Omit<AlertDeliveryView, "payload"> & {
   payload: Record<string, unknown> | string;
@@ -166,6 +171,21 @@ export function registerClientAlertRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
     }
     const ip = getClientIp(c);
     const alertRule = await deps.db.begin("isolation level read committed", async (tx) => {
+      await tx`
+        SELECT id FROM public.organizations WHERE id = ${orgId}::uuid FOR UPDATE
+      `;
+      const [countRow] = await tx<{ total: string }[]>`
+        SELECT count(*)::text AS total
+        FROM public.alert_rules
+        WHERE organization_id = ${orgId}::uuid
+      `;
+      if (Number(countRow?.total ?? "0") >= MAX_ALERT_RULES_PER_ORG) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          `Organization cannot exceed ${MAX_ALERT_RULES_PER_ORG} alert rules`,
+        );
+      }
       const id = fastUuidV7();
       const [row] = await tx<AlertRuleView[]>`
         INSERT INTO public.alert_rules (
@@ -342,6 +362,20 @@ export function registerClientAlertRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const ruleId = requireUuid(c.req.param("ruleId"), "ruleId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
+
+    const decision = await deps.authRateLimiter.checkAndConsumeIpAttempt({
+      scope: "client",
+      ip: getClientIp(c) ?? "unknown",
+      bucket: `alert_test:${orgId}`,
+      maxAttempts: ALERT_TEST_MAX_ATTEMPTS,
+      windowSec: ALERT_TEST_WINDOW_SEC,
+    });
+    if (!decision.allowed) {
+      throw new RateLimitExceededError(
+        "Too many alert test requests; please try again later",
+        decision.retryAfterSec,
+      );
+    }
 
     const [rule] = await deps.db<
       { id: string; kind: AlertRuleView["kind"]; webhook_url: string | null }[]

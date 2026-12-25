@@ -1,10 +1,7 @@
-import { Code2 } from 'lucide-react'
-import { type AdminModel } from '@/api/catalog'
-import { type PriceVersionView } from '@/api/pricing'
-import { cn } from '@/lib/utils'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -12,22 +9,23 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+} from '@gateway/console-ui/ui/dialog'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Label } from '@gateway/console-ui/ui/label'
+import { Code2 } from 'lucide-react'
+import { type AdminModel } from '@/api/catalog'
+import { type PriceVersionView } from '@/api/pricing'
 import { PricingCostPlusFields } from './pricing-cost-plus-fields'
 import { PricingFormulaEditor } from './pricing-formula-editor'
 import { type PricingEditorMode } from './pricing-formula-helpers'
 import { PricingNegativeMarginAlert } from './pricing-negative-margin-alert'
 import { PricingSimpleMarginPreview } from './pricing-simple-margin-preview'
+import { type PriceVersionDialogMode } from './pricing-version-dialog-meta'
 import {
   PricingVersionImageFields,
   PricingVersionMediaFields,
 } from './pricing-version-media-fields'
-import {
-  PricingVersionScopeHeader,
-  type PriceVersionDialogMode,
-} from './pricing-version-scope-header'
+import { PricingVersionScopeHeader } from './pricing-version-scope-header'
 import { PricingVersionTextFields } from './pricing-version-text-fields'
 import { usePricingVersionForm } from './use-pricing-version-form'
 
@@ -351,6 +349,7 @@ export function PricingVersionDialog({
               <Input
                 id='pv-eff-from'
                 type='datetime-local'
+                step={1}
                 value={form.effectiveFrom}
                 onChange={(e) => form.setEffectiveFrom(e.target.value)}
                 className='font-mono-tabular h-9 w-56 bg-[var(--bg-surface)] text-[12px]'

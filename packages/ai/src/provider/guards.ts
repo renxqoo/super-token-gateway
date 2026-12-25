@@ -1,3 +1,7 @@
+import { assertSafeRelativePath, hasAsciiControlChar } from "../values/paths.ts";
+
+export { assertSafeRelativePath, hasAsciiControlChar };
+
 const SAFE_PATH_RE = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){0,7}$/;
 
 const FORBIDDEN_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
@@ -95,33 +99,6 @@ export function assertSafeFieldPath(path: string): string[] {
   return parts;
 }
 
-function hasAsciiControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-const UNSAFE_ENCODED_PATH_RE =
-  /(?:^|\/)(?:%2e|(?:%2e|\.)(?:%2e|\.))(?=\/|$|[?#])|%5c|%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
-
-export function assertSafeRelativePath(path: string): string {
-  if (
-    !path.startsWith("/") ||
-    path.includes("://") ||
-    path.includes("..") ||
-    path.includes("\\") ||
-    path.includes("#") ||
-    hasAsciiControlChar(path) ||
-    UNSAFE_ENCODED_PATH_RE.test(path) ||
-    path.startsWith("//")
-  ) {
-    throw new Error(`Unsafe provider relative path: ${path}`);
-  }
-  return path;
-}
-
 export function assertSafeEndpointTemplate(
   tpl: string,
   allowed: ReadonlySet<string> = ALLOWED_TEMPLATE_VARS,
@@ -142,7 +119,7 @@ export function sanitizeProviderHeaders(
   for (const [k, v] of Object.entries(headers)) {
     const lower = k.toLowerCase().trim();
     if (!lower || PROTECTED_HEADER_NAMES.has(lower)) continue;
-    if (lower.includes("\r") || lower.includes("\n") || v.includes("\r") || v.includes("\n")) {
+    if (hasAsciiControlChar(k) || hasAsciiControlChar(v)) {
       continue;
     }
     out[k] = v;

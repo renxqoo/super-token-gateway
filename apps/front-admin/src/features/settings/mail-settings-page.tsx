@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { Alert, AlertDescription } from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
 import { ArrowUpRight, MailCheck, Save, Send } from 'lucide-react'
 import {
   type PlatformSettingsMap,
   type UpdatePlatformSettingsInput,
 } from '@/api/ops'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
 import {
   usePlatformSettingsQuery,
   useSavePlatformSettings,

@@ -3,36 +3,37 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi } from '@/api'
-import {
-  type CreatedCursor,
-  type TransactionChargeItem,
-  type WalletTransaction,
-  type WalletTransactionKind,
-} from '@/api/billing'
-import { formatDateTime } from '@/lib/datetime'
-import { statusLabel } from '@/lib/status'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { ErrorAlert } from '@gateway/console-ui/display/error-alert'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { DataGrid } from '@gateway/console-ui/table'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog'
+} from '@gateway/console-ui/ui/dialog'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select'
-import { Amount } from '@/components/display/amount'
-import { CopyableText } from '@/components/display/copyable-text'
+} from '@gateway/console-ui/ui/select'
+import {
+  type CreatedCursor,
+  type TransactionChargeItem,
+  type WalletTransaction,
+  type WalletTransactionKind,
+} from '@/api/billing'
+import { statusLabel } from '@/lib/status'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
 
 const txKinds: WalletTransactionKind[] = [
   'TOPUP',
@@ -374,13 +375,21 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
       }
     >
       <div className='space-y-3'>
-        <DataGrid
-          rows={rows}
-          columns={columns}
-          getRowId={(row) => row.id}
-          loading={query.isPending}
-          emptyText='暂无资金流水记录。'
-        />
+        {query.isError && (
+          <ErrorAlert
+            error={query.error}
+            onRetry={() => void query.refetch()}
+          />
+        )}
+        {(!query.isError || query.data !== undefined) && (
+          <DataGrid
+            rows={rows}
+            columns={columns}
+            getRowId={(row) => row.id}
+            loading={query.isPending}
+            emptyText='暂无资金流水记录。'
+          />
+        )}
         {query.hasNextPage && (
           <div className='flex justify-center'>
             <Button

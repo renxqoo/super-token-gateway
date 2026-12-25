@@ -1,20 +1,27 @@
 import { type UseQueryResult } from '@tanstack/react-query'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import {
+  currencyBadgeLabel,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
 import { ArrowLeftRight, Lock, Pencil, Plus } from 'lucide-react'
 import {
   type CreateInvitationResponse,
   type OrgDetailResponse,
   type PendingOrgInvitation,
 } from '@/api/orgs'
-import { formatDateTime } from '@/lib/datetime'
-import { currencyBadgeLabel, type CurrencyCatalog } from '@/lib/money'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { invitationDeliveryText, resolveInviteUrl } from './invitation-format'
 
 type OrgDetailsSectionProps = {

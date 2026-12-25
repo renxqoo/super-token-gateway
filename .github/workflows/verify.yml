@@ -40,6 +40,11 @@ jobs:
         run: bun run infra:down
       - name: Install Playwright Chromium for frontend tests
         run: bun run --cwd apps/front-admin test:browser:install
+      - name: Verify console-ui
+        run: |
+          bun run --cwd packages/console-ui typecheck
+          bun run --cwd packages/console-ui lint
+          bun run --cwd packages/console-ui format:check
       - name: Verify front-client
         run: |
           bun run --cwd apps/front-client typecheck

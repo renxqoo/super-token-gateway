@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { useAuthStore } from '@/stores/auth-store'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+} from '@gateway/console-ui/ui/dropdown-menu'
+import { useAuthStore } from '@/stores/auth-store'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { UserMenuContent } from '@/components/user-menu-content'
 

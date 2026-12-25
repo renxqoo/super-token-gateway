@@ -1,8 +1,11 @@
+import {
+  formatCurrencyAtoms,
+  type CurrencyRegistry,
+} from '@gateway/console-ui/lib/money'
+import { Checkbox } from '@gateway/console-ui/ui/checkbox'
+import { Label } from '@gateway/console-ui/ui/label'
 import { AlertTriangle } from 'lucide-react'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
 import { type NegativeMarginDetails } from '@/lib/pricing'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Label } from '@/components/ui/label'
 
 type Props = {
   details: NegativeMarginDetails

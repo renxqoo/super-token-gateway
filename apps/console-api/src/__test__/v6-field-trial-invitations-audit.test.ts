@@ -40,11 +40,8 @@ describe("v6 field-trial invitations, audit diff, and member redaction regressio
       if (q.includes("SELECT value FROM public.platform_settings WHERE key = 'smtp_enabled'")) {
         return [{ value: smtpEnabled }];
       }
-      if (q.includes("SELECT kind, name FROM public.organizations")) {
-        return [{ kind: "TEAM", name: "Acme AI" }];
-      }
-      if (q.includes("SELECT kind FROM public.organizations")) {
-        return [{ kind: "TEAM" }];
+      if (q.includes("FROM public.organizations") && q.includes("kind")) {
+        return [{ kind: "TEAM", name: "Acme AI", disabled: false }];
       }
       if (q.startsWith("INSERT INTO public.org_invitations")) {
         return [
