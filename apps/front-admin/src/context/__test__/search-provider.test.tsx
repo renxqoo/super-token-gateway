@@ -3,7 +3,7 @@ import { render, type RenderResult } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { SearchProvider } from '@/context/search-provider'
 
-const COMMAND_MENU_PLACEHOLDER = '搜索页面或命令'
+const COMMAND_MENU_PLACEHOLDER = '搜索页面、模型、组织或命令…'
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -18,7 +18,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   }
 })
 
-vi.mock('@/context/theme-provider', () => ({
+vi.mock('@gateway/console-ui/context/theme-provider', () => ({
   useTheme: () => ({ setTheme: mocks.setTheme }),
 }))
 
@@ -106,7 +106,7 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '渠道管理', exact: true })
+      screen.getByRole('option', { name: '渠道与密钥池', exact: true })
     )
 
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/channels' })
@@ -121,10 +121,10 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '价格与调价', exact: true })
+      screen.getByRole('option', { name: '定价中心', exact: true })
     )
 
-    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing/rules' })
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing' })
     await expect
       .element(screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER))
       .not.toBeInTheDocument()
@@ -136,11 +136,11 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
     await userEvent.fill(
       screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER),
-      '价格与调价'
+      '币种与汇率'
     )
 
     await expect
-      .element(screen.getByRole('option', { name: '价格与调价', exact: true }))
+      .element(screen.getByRole('option', { name: '币种与汇率', exact: true }))
       .toBeInTheDocument()
   })
 
@@ -167,6 +167,8 @@ describe('SearchProvider and CommandMenu', () => {
       'zzzz-no-match-xxxx'
     )
 
-    await expect.element(screen.getByText('没有匹配的页面')).toBeInTheDocument()
+    await expect
+      .element(screen.getByText('没有匹配的页面、模型、组织或命令'))
+      .toBeInTheDocument()
   })
 })

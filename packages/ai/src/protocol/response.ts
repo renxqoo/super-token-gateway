@@ -45,6 +45,34 @@ export function isGeminiThoughtMetadata(part: Record<string, unknown>): boolean 
   );
 }
 
+export function normalizeSameProtocolUnaryResponse(
+  operation: Operation,
+  body: Record<string, unknown>,
+  created = Math.floor(Date.now() / 1000),
+): boolean {
+  let modified = false;
+  if (operation === "chat") {
+    if (typeof body.object !== "string" || body.object.length === 0) {
+      body.object = "chat.completion";
+      modified = true;
+    }
+    if (typeof body.created !== "number" || !Number.isFinite(body.created)) {
+      body.created = created;
+      modified = true;
+    }
+  } else if (operation === "responses") {
+    if (!Object.hasOwn(body, "error")) {
+      body.error = null;
+      modified = true;
+    }
+    if (!Object.hasOwn(body, "metadata")) {
+      body.metadata = {};
+      modified = true;
+    }
+  }
+  return modified;
+}
+
 export function isProviderFailureResponse(
   body: Record<string, unknown>,
   source: Operation,
@@ -461,6 +489,7 @@ export function encodeResponse(
       created_at: created,
       model,
       status: ["length", "content_filter"].includes(result.finish) ? "incomplete" : "completed",
+      error: null,
       incomplete_details:
         result.finish === "content_filter"
           ? { reason: "content_filter" }
@@ -499,6 +528,7 @@ export function encodeResponse(
                 ],
               },
       ),
+      metadata: {},
       ...(result.usage ? { usage } : {}),
     };
     if (responsesToolBindings) for (const item of response.output) trackExactChild(response, item);

@@ -1,418 +1,517 @@
 import { useMemo, useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Link, getRouteApi } from '@tanstack/react-router'
-import { financeApi, parityApi } from '@/api'
-import { AlertCircle, CheckCircle2, Clock } from 'lucide-react'
-import { formatDateTime } from '@/lib/datetime'
-import { billingUnitLabel } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Amount } from '@/components/display/amount'
-import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { FilterBar, type FilterField } from '@/components/resource-table'
-import { BillingUnitFilter } from '@/features/shared/currency-select'
-import { BillingAccountFilter } from '@/features/shared/entity-filter'
-import { useChannels } from '@/features/shared/entity-options'
-import { CashflowAnalytics } from './cashflow-analytics'
-import { DimensionAnalytics } from './dimension-analytics'
-import { KpiHeroStrip } from './kpi-hero-strip'
-import { buildTimeseriesQueryParams } from './overview-metrics'
-import { PlatformHealthPanel } from './platform-health-panel'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { opsApi, quickstartApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { StatCard } from '@gateway/console-ui/display/stat-card'
 import {
-  activeRange,
-  summaryRanges,
-  toSummaryQuery,
-  type SummaryRange,
-} from './summary'
-import { OverviewTimeseries } from './timeseries-chart'
-import { TokenMixCard } from './token-mix-card'
+  atomsToDecimal,
+  formatCurrencyAtoms,
+} from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Input } from '@gateway/console-ui/ui/input'
+import { Skeleton } from '@gateway/console-ui/ui/skeleton'
+import { AlertTriangle, Calendar, Rocket } from 'lucide-react'
+import { useCurrencies } from '@/hooks/use-currencies'
+import { PageLayout } from '@/components/page/page-layout'
+import { OverviewActionItems } from './overview-action-items'
+import { OverviewAnalyticsPanel } from './overview-analytics-panel'
+import { OverviewComboChart } from './overview-combo-chart'
+import { OverviewCurrencyDonut } from './overview-currency-donut'
 
-const route = getRouteApi('/_authenticated/')
-
-const rangeLabels: Record<SummaryRange, string> = {
-  '24h': '近 24 小时',
-  '7d': '近 7 天',
-  '30d': '近 30 天',
-  all: '全部',
+function isoDateDaysAgo(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)
 }
 
-const filters: FilterField[] = [
-  { key: 'from', label: '开始时间', type: 'datetime' },
-  { key: 'to', label: '结束时间', type: 'datetime' },
-  {
-    key: 'billing_account_id',
-    label: '计费账户',
-    control: BillingAccountFilter,
-  },
-  { key: 'currency', label: '计费单位', control: BillingUnitFilter },
-]
+function computeMarginPercent(
+  revenueAtoms: string,
+  marginAtoms: string
+): string | null {
+  const rev = BigInt(revenueAtoms)
+  const margin = BigInt(marginAtoms)
+  if (rev <= 0n) return null
+  const bps = Number((margin * 10_000n) / rev)
+  return `${(bps / 100).toFixed(1)}%`
+}
 
-function ActionItemsBar() {
-  const query = useQuery({
-    queryKey: ['overview-action-items'],
-    queryFn: parityApi.getOverviewActionItems,
-    refetchInterval: 30_000,
-    retry: false,
-  })
-  const data = query.data
-  if (!data) return null
-  const items = [
-    {
-      label: '待审批企业',
-      count: data.pending_enterprise_apps,
-      to: '/organizations' as const,
-      search: { tab: 'applications' },
-    },
-    {
-      label: '异常积分订单',
-      count: data.point_orders_attention,
-      to: '/finance/points' as const,
-      search: { state: 'ATTENTION' },
-    },
-    {
-      label: '待对账请求',
-      count: data.reconciliation_pending ?? 0,
-      to: '/finance/reconciliation' as const,
-      search: { filter: 'unknown' },
-    },
-    {
-      label: '超预扣待复核',
-      count: data.supplier_overruns_pending ?? 0,
-      to: '/finance/reconciliation' as const,
-      search: { filter: 'overrun' },
-    },
-    {
-      label: '对账待复核',
-      count: data.receipt_reviews_pending ?? 0,
-      to: '/finance/reconciliation' as const,
-      search: { filter: 'review' },
-    },
-    {
-      label: '配置同步异常',
-      count: data.sync_failures + data.sync_pending,
-      to: '/ops/health' as const,
-      search: { tab: 'sync' },
-    },
-  ]
-  const totalAttention = items.reduce((sum, item) => sum + item.count, 0)
+function computeRatioPercent(
+  partAtoms: string,
+  totalAtoms: string
+): string | null {
+  const total = BigInt(totalAtoms)
+  if (total <= 0n) return null
+  const bps = Number((BigInt(partAtoms) * 10_000n) / total)
+  return `${(bps / 100).toFixed(1)}%`
+}
 
+function OverviewSkeleton() {
   return (
-    <div
-      className={cn(
-        'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-colors',
-        totalAttention > 0
-          ? 'border-amber-500/35 bg-amber-500/[0.04]'
-          : 'bg-card'
-      )}
-    >
-      <div className='flex flex-wrap items-center gap-2'>
-        <span className='inline-flex items-center gap-1.5 text-sm font-medium'>
-          {totalAttention > 0 ? (
-            <AlertCircle className='size-4 text-amber-500' />
-          ) : (
-            <CheckCircle2 className='size-4 text-emerald-500' />
-          )}
-          <span>待办与风险提醒</span>
-        </span>
-        {items.map((item) => (
-          <Link
-            key={item.label}
-            to={item.to}
-            search={item.search}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors',
-              item.count > 0
-                ? 'border-destructive/30 bg-destructive/[0.06] font-medium text-foreground hover:bg-destructive/15'
-                : 'border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground'
-            )}
+    <div role='status' aria-label='加载经营概览数据' className='space-y-6'>
+      <section
+        aria-label='核心指标加载骨架'
+        className='grid gap-5 sm:grid-cols-2 xl:grid-cols-4'
+      >
+        {Array.from({ length: 4 }).map((_, index) => (
+          <div
+            key={index}
+            data-slot='overview-kpi-skeleton'
+            className='kpi-card flex flex-col justify-between gap-3 p-5'
           >
-            <span>{item.label}</span>
-            <Badge
-              variant={item.count > 0 ? 'destructive' : 'secondary'}
-              className='rounded-full px-1.5 py-0 font-mono text-[11px] tabular-nums'
-            >
-              {item.count}
-            </Badge>
-          </Link>
+            <div className='flex items-center justify-between gap-2'>
+              <Skeleton className='h-4 w-28 rounded-md bg-[var(--bg-surface-muted)]' />
+              <Skeleton className='h-5 w-14 rounded-full bg-[var(--bg-surface-subtle)]' />
+            </div>
+            <Skeleton className='h-8 w-36 rounded-md bg-[var(--bg-surface-muted)]' />
+            <div className='flex items-center justify-between gap-2 pt-1'>
+              <Skeleton className='h-3.5 w-32 rounded bg-[var(--bg-surface-subtle)]' />
+              <Skeleton className='h-7 w-20 rounded bg-[var(--bg-surface-subtle)]' />
+            </div>
+          </div>
         ))}
+      </section>
+
+      <section
+        aria-label='趋势与多币种图表加载骨架'
+        className='grid grid-cols-12 items-stretch gap-5'
+      >
+        <div
+          data-slot='overview-chart-skeleton'
+          className='token-card col-span-12 space-y-4 p-6 xl:col-span-8'
+        >
+          <div className='flex items-center justify-between gap-2'>
+            <div className='space-y-1.5'>
+              <Skeleton className='h-5 w-44 rounded-md bg-[var(--bg-surface-muted)]' />
+              <Skeleton className='h-3.5 w-64 rounded bg-[var(--bg-surface-subtle)]' />
+            </div>
+            <Skeleton className='h-7 w-32 rounded-lg bg-[var(--bg-surface-subtle)]' />
+          </div>
+          <Skeleton className='h-[280px] w-full rounded-xl bg-[var(--bg-surface-subtle)]' />
+        </div>
+
+        <div
+          data-slot='overview-chart-skeleton'
+          className='token-card col-span-12 flex flex-col justify-between gap-4 p-6 xl:col-span-4'
+        >
+          <div className='space-y-1.5'>
+            <Skeleton className='h-5 w-36 rounded-md bg-[var(--bg-surface-muted)]' />
+            <Skeleton className='h-3.5 w-52 rounded bg-[var(--bg-surface-subtle)]' />
+          </div>
+          <div className='my-2 flex items-center justify-center'>
+            <Skeleton className='size-[176px] rounded-full bg-[var(--bg-surface-subtle)]' />
+          </div>
+          <div className='space-y-2.5 border-t border-[var(--border-subtle)] pt-3'>
+            <Skeleton className='h-9 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+            <Skeleton className='h-9 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+          </div>
+        </div>
+      </section>
+
+      <div className='token-card space-y-3 p-6'>
+        <Skeleton className='h-5 w-48 rounded-md bg-[var(--bg-surface-muted)]' />
+        <Skeleton className='h-10 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+        <Skeleton className='h-10 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
       </div>
-      {data.usage_projection_latest_at && (
-        <span className='inline-flex items-center gap-1 text-xs text-muted-foreground'>
-          <Clock className='size-3' />
-          用量趋势最近同步：{formatDateTime(data.usage_projection_latest_at)}
-        </span>
-      )}
     </div>
   )
 }
 
 export function OverviewPage() {
-  const search = route.useSearch()
-  const navigate = route.useNavigate()
-  const channels = useChannels()
-  const range = activeRange(search)
-  const [selectedCurrencyState, setSelectedCurrencyState] = useState<{
-    scope: string
-    value: string
-  } | null>(null)
-  const [granularityOverride, setGranularityOverride] = useState<{
-    scope: string
-    value: 'hour' | 'day'
-  } | null>(null)
+  const { registry } = useCurrencies()
+  const [activeDays, setActiveDays] = useState<number | null>(30)
+  const [from, setFrom] = useState(() => isoDateDaysAgo(30))
+  const [to, setTo] = useState(() => isoDateDaysAgo(0))
+  const [validRange, setValidRange] = useState(() => ({
+    from: isoDateDaysAgo(30),
+    to: isoDateDaysAgo(0),
+  }))
 
-  const currencyScope = search.currency ?? ''
-  const selectedCurrency =
-    selectedCurrencyState?.scope === currencyScope
-      ? selectedCurrencyState.value
-      : null
+  const isDateRangeInvalid = Boolean(from && to && from > to)
 
-  const rangeScope = `${range ?? 'custom'}:${search.from ?? ''}:${search.to ?? ''}`
-  const defaultGranularity: 'hour' | 'day' = range === '24h' ? 'hour' : 'day'
-  const granularity: 'hour' | 'day' =
-    granularityOverride?.scope === rangeScope
-      ? granularityOverride.value
-      : defaultGranularity
-
-  const summaryParams = useMemo(
-    () => toSummaryQuery(search, new Date()),
-    [search]
-  )
-
-  const summaryQuery = useQuery({
-    queryKey: ['summary', summaryParams],
-    queryFn: () => financeApi.getSummary(summaryParams),
-    placeholderData: keepPreviousData,
+  const overviewQuery = useQuery({
+    queryKey: ['admin-overview', validRange.from, validRange.to],
+    queryFn: () =>
+      opsApi.getOverview({ from: validRange.from, to: validRange.to }),
   })
-
-  const timeseriesParams = useMemo(
-    () =>
-      buildTimeseriesQueryParams({
-        granularity,
-        currency: search.currency,
-        billingAccountId: search.billing_account_id,
-        from: summaryParams.from,
-        to: summaryParams.to,
-      }),
-    [
-      granularity,
-      search.currency,
-      search.billing_account_id,
-      summaryParams.from,
-      summaryParams.to,
-    ]
-  )
 
   const timeseriesQuery = useQuery({
-    queryKey: ['analytics-timeseries', timeseriesParams],
-    queryFn: () => parityApi.getAnalyticsTimeseries(timeseriesParams),
+    queryKey: [
+      'admin-analytics-timeseries',
+      validRange.from,
+      validRange.to,
+      'day',
+    ],
+    queryFn: () =>
+      opsApi.getAnalyticsTimeseries({
+        from: validRange.from,
+        to: validRange.to,
+        group_by: 'day',
+      }),
+    retry: false,
   })
 
-  const channelLabelOf = useMemo(() => {
-    const options = [
-      ...channels.options,
-      { value: 'unknown', label: '未知渠道' },
-    ]
-    return (key: string) =>
-      options.find(({ value }) => value === key)?.label ?? key
-  }, [channels.options])
+  const statusQuery = useQuery({
+    queryKey: ['quickstart-status'],
+    queryFn: () => quickstartApi.getStatus(),
+    retry: false,
+  })
 
-  const currencies = useMemo(
-    () => summaryQuery.data?.by_currency ?? [],
-    [summaryQuery.data]
-  )
-  const activeCurrencySummary = useMemo(() => {
-    if (currencies.length === 0) return null
-    if (selectedCurrency) {
-      const matched = currencies.find(
-        (item) => item.currency === selectedCurrency
-      )
-      if (matched) return matched
+  function updateDateRange(nextFrom: string, nextTo: string) {
+    setActiveDays(null)
+    setFrom(nextFrom)
+    setTo(nextTo)
+    if (nextFrom && nextTo && nextFrom <= nextTo) {
+      setValidRange({ from: nextFrom, to: nextTo })
     }
-    return currencies[0] ?? null
-  }, [currencies, selectedCurrency])
+  }
 
-  const timeseriesItems = timeseriesQuery.data?.items ?? []
-  const multiCurrencyFilter =
-    currencies.length > 1 && !search.currency && activeCurrencySummary
-      ? activeCurrencySummary.currency
-      : undefined
+  function applyWindow(days: number) {
+    const nextFrom = isoDateDaysAgo(days)
+    const nextTo = isoDateDaysAgo(0)
+    setActiveDays(days)
+    setFrom(nextFrom)
+    setTo(nextTo)
+    setValidRange({ from: nextFrom, to: nextTo })
+  }
+
+  const sparklines = useMemo(() => {
+    const points = timeseriesQuery.data?.timeseries ?? []
+    const currency =
+      timeseriesQuery.data?.reporting_base_currency ??
+      overviewQuery.data?.reporting_summary?.currency ??
+      overviewQuery.data?.reporting_base_currency ??
+      'USD'
+    return {
+      revenue: points.map((p) =>
+        Number(
+          atomsToDecimal(p.net_revenue_reporting_atoms, currency, { registry })
+        )
+      ),
+      cost: points.map((p) =>
+        Number(
+          atomsToDecimal(p.supplier_cost_reporting_atoms, currency, {
+            registry,
+          })
+        )
+      ),
+      margin: points.map((p) =>
+        Number(
+          atomsToDecimal(p.gross_margin_reporting_atoms, currency, { registry })
+        )
+      ),
+      requests: points.map((p) => Number(p.request_count)),
+    }
+  }, [timeseriesQuery.data, overviewQuery.data, registry])
 
   return (
     <PageLayout
-      title='经营概览'
-      description='按客户币种实时洞察平台营收、上游成本、毛利结构、Token 效率与渠道健康态势。'
+      title='经营概览与数据分析'
+      description='统一基准币种折算营收、毛利趋势、多币种构成与平台供给健康实时洞察。'
       actions={
-        <div
-          className='inline-flex flex-wrap items-center rounded-lg bg-muted p-0.5'
-          role='group'
-          aria-label='时间范围'
-        >
-          {summaryRanges.map((option) => (
-            <Button
-              key={option}
-              size='sm'
-              variant={range === option ? 'secondary' : 'ghost'}
-              aria-pressed={range === option}
-              className={cn(
-                'h-7 rounded-md px-3 text-xs',
-                range === option && 'bg-background shadow-xs'
-              )}
-              onClick={() =>
-                void navigate({
-                  search: (previous) => ({
-                    ...previous,
-                    range: option,
-                    from: undefined,
-                    to: undefined,
-                  }),
-                })
-              }
-            >
-              {rangeLabels[option]}
-            </Button>
-          ))}
+        <div className='flex w-full max-w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto'>
+          <div
+            className={cn(
+              'flex min-h-9 w-full max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-[var(--bg-surface)] px-2.5 py-1 sm:w-auto sm:flex-nowrap sm:py-0',
+              isDateRangeInvalid
+                ? 'border-[var(--status-danger-border)]'
+                : 'border-[var(--border-subtle)]'
+            )}
+          >
+            <Calendar className='size-3.5 shrink-0 text-[var(--text-muted)]' />
+            <Input
+              id='ov-from'
+              aria-label='开始日期'
+              aria-invalid={isDateRangeInvalid}
+              type='date'
+              max={to || undefined}
+              value={from}
+              onChange={(event) => updateDateRange(event.target.value, to)}
+              className='font-mono-tabular h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12px] shadow-none focus-visible:ring-0 sm:w-[124px] sm:flex-none'
+            />
+            <span className='shrink-0 text-[12px] text-[var(--text-muted)]'>
+              至
+            </span>
+            <Input
+              id='ov-to'
+              aria-label='结束日期'
+              aria-invalid={isDateRangeInvalid}
+              type='date'
+              min={from || undefined}
+              value={to}
+              onChange={(event) => updateDateRange(from, event.target.value)}
+              className='font-mono-tabular h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12px] shadow-none focus-visible:ring-0 sm:w-[124px] sm:flex-none'
+            />
+          </div>
+
+          <div
+            role='group'
+            aria-label='时间窗口快捷切换'
+            className='flex h-9 max-w-full items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
+          >
+            {[7, 30, 90].map((days) => (
+              <button
+                key={days}
+                type='button'
+                onClick={() => applyWindow(days)}
+                className={cn(
+                  'h-full rounded-md px-2.5 text-[12.5px] whitespace-nowrap transition-colors',
+                  activeDays === days
+                    ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-semibold text-[var(--brand-text)] shadow-xs'
+                    : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                近 {days} 天
+              </button>
+            ))}
+          </div>
         </div>
       }
     >
-      <div className='space-y-3'>
-        <div className='rounded-xl border bg-muted/20 px-4 py-2.5'>
-          <FilterBar
-            fields={filters.map((field) =>
-              field.key === 'currency'
-                ? {
-                    ...field,
-                    knownValues: currencies.map((item) => item.currency),
-                  }
-                : field
-            )}
-            value={search}
-            onApply={(patch) =>
-              void navigate({
-                search: (previous) => ({ ...previous, ...patch }),
-              })
-            }
-          />
-        </div>
-
-        <ActionItemsBar />
-      </div>
-
-      <QueryContent query={summaryQuery}>
-        {(summary) => (
-          <div
-            className={cn(
-              'space-y-6',
-              summaryQuery.isPlaceholderData && 'opacity-60'
-            )}
-          >
-            {summary.by_currency.length > 1 && (
-              <div
-                className='flex flex-wrap items-center gap-2'
-                role='tablist'
-                aria-label='按计费单位切换经营视角'
+      {isDateRangeInvalid && (
+        <Alert variant='destructive'>
+          <AlertTriangle className='size-4' />
+          <AlertTitle>日期区间无效</AlertTitle>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <span>
+              开始日期（{from}）不能晚于结束日期（{to}
+              ），当前仍展示最近有效区间（{validRange.from} 至 {validRange.to}
+              ）的数据。
+            </span>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => updateDateRange(to, from)}
               >
-                {summary.by_currency.map((item) => {
-                  const isActive =
-                    activeCurrencySummary?.currency === item.currency
-                  return (
-                    <button
-                      key={item.currency}
-                      type='button'
-                      role='tab'
-                      aria-selected={isActive}
-                      onClick={() =>
-                        setSelectedCurrencyState({
-                          scope: currencyScope,
-                          value: item.currency,
-                        })
-                      }
-                      className={cn(
-                        'inline-flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-left transition-all',
-                        isActive
-                          ? 'border-chart-1 bg-chart-1/[0.07] shadow-xs ring-1 ring-chart-1/20'
-                          : 'bg-card hover:border-foreground/25 hover:bg-accent/40'
-                      )}
-                    >
-                      <Badge
-                        variant={isActive ? 'default' : 'secondary'}
-                        className='font-mono text-[11px]'
-                      >
-                        {billingUnitLabel(item.currency)}
-                      </Badge>
-                      <Amount
-                        atoms={item.net_customer_revenue_atoms}
-                        compact
-                        className='font-mono text-sm font-semibold'
-                      />
-                      <span className='text-xs text-muted-foreground tabular-nums'>
-                        {item.charge_count.toLocaleString('zh-CN')} 笔
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {activeCurrencySummary ? (
-              <KpiHeroStrip
-                summary={activeCurrencySummary}
-                timeseriesItems={timeseriesItems}
-              />
-            ) : (
-              <div className='rounded-xl border border-dashed bg-card/50 px-6 py-8 text-center text-sm text-muted-foreground'>
-                所选范围内没有账务数据。
-              </div>
-            )}
-          </div>
-        )}
-      </QueryContent>
-
-      <div className='grid items-stretch gap-4 xl:grid-cols-12'>
-        <div className='xl:col-span-8'>
-          <OverviewTimeseries
-            currency={search.currency}
-            billingAccountId={search.billing_account_id}
-            from={summaryParams.from}
-            to={summaryParams.to}
-            granularity={granularity}
-            onGranularityChange={(next) =>
-              setGranularityOverride({ scope: rangeScope, value: next })
-            }
-            externalQuery={timeseriesQuery}
-            currencyFilter={multiCurrencyFilter}
-          />
-        </div>
-        <div className='xl:col-span-4'>
-          <TokenMixCard
-            query={timeseriesQuery}
-            currencyFilter={multiCurrencyFilter}
-          />
-        </div>
-      </div>
-
-      {summaryQuery.data && activeCurrencySummary && (
-        <div
-          className={cn(
-            'space-y-6',
-            summaryQuery.isPlaceholderData && 'opacity-60'
-          )}
-        >
-          <CashflowAnalytics summary={activeCurrencySummary} />
-          <DimensionAnalytics
-            currency={activeCurrencySummary.currency}
-            byModel={summaryQuery.data.by_model}
-            byBillingAccount={summaryQuery.data.by_billing_account}
-            byChannel={summaryQuery.data.by_channel}
-            channelLabelOf={channelLabelOf}
-            from={summaryParams.from}
-            to={summaryParams.to}
-          />
-        </div>
+                互换起止日期
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => applyWindow(30)}
+              >
+                恢复近 30 天
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
       )}
 
-      <PlatformHealthPanel />
+      {statusQuery.data && !statusQuery.data.initialized && (
+        <Alert variant='info'>
+          <Rocket className='size-4' />
+          <AlertTitle>尚需完成初始渠道与模型配置</AlertTitle>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <span>
+              当前尚未同时配置启用中的渠道和模型，请使用 60 秒向导快速开通。
+            </span>
+            <Button size='sm' asChild>
+              <Link to='/quickstart'>启动 60 秒快速向导</Link>
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <QueryContent query={overviewQuery} fallback={<OverviewSkeleton />}>
+        {(data) => {
+          const currencyEntries = Object.entries(data.revenue_by_currency)
+          let rollupRequests = 0n
+          let rollupErrors = 0n
+          for (const [, summary] of currencyEntries) {
+            rollupRequests += BigInt(summary.request_count)
+            rollupErrors += BigInt(summary.error_count)
+          }
+          const totalRequests = data.request_summary
+            ? BigInt(data.request_summary.settled_requests)
+            : rollupRequests
+          const totalErrors = data.request_summary
+            ? BigInt(data.request_summary.charge_errors)
+            : rollupErrors
+          const gatewayRejected = BigInt(
+            data.request_summary?.gateway_rejected ??
+              data.gateway_rejected_count ??
+              timeseriesQuery.data?.totals?.gateway_rejected_count ??
+              '0'
+          )
+
+          const reportingCurrency =
+            data.reporting_summary?.currency ??
+            data.reporting_base_currency ??
+            'USD'
+          const reportingNetRevenue =
+            data.reporting_summary?.net_customer_revenue_atoms ??
+            data.usd_summary.net_customer_revenue_usd_atoms
+          const reportingSupplierCost =
+            data.reporting_summary?.supplier_cost_atoms ??
+            data.usd_summary.supplier_cost_usd_atoms
+          const reportingGrossMargin =
+            data.reporting_summary?.gross_margin_atoms ??
+            data.usd_summary.gross_margin_usd_atoms
+          const reportingSubsidy =
+            data.reporting_summary?.subsidy_atoms ??
+            data.usd_summary.subsidy_usd_atoms ??
+            '0'
+          const unconverted =
+            data.reporting_summary?.unconverted_currencies ?? []
+
+          const marginPct = computeMarginPercent(
+            reportingNetRevenue,
+            reportingGrossMargin
+          )
+          const costRatioPct = computeRatioPercent(
+            reportingSupplierCost,
+            reportingNetRevenue
+          )
+          const availabilityPct =
+            totalRequests > 0n
+              ? (
+                  ((Number(totalRequests) - Number(totalErrors)) /
+                    Number(totalRequests)) *
+                  100
+                ).toFixed(2)
+              : null
+          const errorPct =
+            totalRequests > 0n
+              ? ((Number(totalErrors) / Number(totalRequests)) * 100).toFixed(2)
+              : '0.00'
+
+          return (
+            <div className='space-y-6'>
+              <OverviewActionItems unconvertedCurrencies={unconverted} />
+
+              <section className='grid gap-5 sm:grid-cols-2 xl:grid-cols-4'>
+                <StatCard
+                  label={`折算净营收 (${reportingCurrency})`}
+                  value={
+                    <Amount
+                      atoms={reportingNetRevenue}
+                      currency={reportingCurrency}
+                      registry={registry}
+                      className='font-kpi-tabular'
+                    />
+                  }
+                  badge={reportingCurrency}
+                  badgeTone='brand'
+                  hint={`积分锚定 ${data.usd_summary.points_per_usd} pts/$1`}
+                  sparkline={sparklines.revenue}
+                  sparklineTone='brand'
+                />
+
+                <StatCard
+                  label={`上游供应商成本 (${reportingCurrency})`}
+                  value={
+                    <Amount
+                      atoms={reportingSupplierCost}
+                      currency={reportingCurrency}
+                      registry={registry}
+                      className='font-kpi-tabular'
+                    />
+                  }
+                  badge={costRatioPct ? `占比 ${costRatioPct}` : undefined}
+                  badgeTone='neutral'
+                  hint={
+                    reportingCurrency !== 'USD'
+                      ? `原生 USD：${formatCurrencyAtoms(data.usd_summary.supplier_cost_usd_atoms, 'USD', { registry })}`
+                      : `统计区间 ${data.from} 至 ${data.to}`
+                  }
+                  sparkline={sparklines.cost}
+                  sparklineTone='neutral'
+                />
+
+                <StatCard
+                  label={`综合毛利 (${reportingCurrency})`}
+                  value={
+                    <Amount
+                      atoms={reportingGrossMargin}
+                      currency={reportingCurrency}
+                      registry={registry}
+                      showSign
+                      className='font-kpi-tabular'
+                    />
+                  }
+                  badge={marginPct ? `毛利率 ${marginPct}` : undefined}
+                  badgeTone={
+                    BigInt(reportingGrossMargin) < 0n ? 'danger' : 'success'
+                  }
+                  hint={
+                    BigInt(reportingSubsidy) > 0n
+                      ? `含平台补贴 ${formatCurrencyAtoms(reportingSubsidy, reportingCurrency, { registry })}`
+                      : '折算净营收 − 上游成本'
+                  }
+                  sparkline={sparklines.margin}
+                  sparklineTone='success'
+                />
+
+                <StatCard
+                  label='上游推理可用性'
+                  value={totalRequests.toLocaleString()}
+                  badge={availabilityPct ? `${availabilityPct}%` : '待采样'}
+                  badgeTone={
+                    availabilityPct && Number(availabilityPct) < 98
+                      ? 'warning'
+                      : 'success'
+                  }
+                  hint={
+                    <div className='flex flex-wrap items-center gap-x-1.5 gap-y-1'>
+                      <span>
+                        结算错误{' '}
+                        <span className='font-mono-tabular font-medium text-[var(--text-secondary)]'>
+                          {totalErrors.toLocaleString()} ({errorPct}%)
+                        </span>
+                      </span>
+                      {gatewayRejected > 0n && (
+                        <>
+                          <span aria-hidden='true'>·</span>
+                          <Link
+                            to='/request-logs'
+                            className='font-mono-tabular inline-flex items-center rounded-full border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-1.5 py-0.25 text-[11px] font-semibold whitespace-nowrap text-[var(--status-warning)] hover:opacity-85'
+                          >
+                            网关拦截 {gatewayRejected.toLocaleString()}
+                          </Link>
+                        </>
+                      )}
+                    </div>
+                  }
+                  sparkline={sparklines.requests}
+                  sparklineTone='info'
+                />
+              </section>
+
+              <section className='grid grid-cols-12 items-stretch gap-5'>
+                <div className='col-span-12 xl:col-span-8'>
+                  <OverviewComboChart
+                    timeseries={timeseriesQuery.data?.timeseries ?? []}
+                    reportingCurrency={reportingCurrency}
+                    registry={registry}
+                  />
+                </div>
+                <div className='col-span-12 xl:col-span-4'>
+                  <OverviewCurrencyDonut
+                    revenueByCurrency={data.revenue_by_currency}
+                    reportingCurrency={reportingCurrency}
+                    reportingTotalAtoms={reportingNetRevenue}
+                    registry={registry}
+                  />
+                </div>
+              </section>
+
+              <OverviewAnalyticsPanel
+                from={validRange.from}
+                to={validRange.to}
+                overview={data}
+              />
+            </div>
+          )
+        }}
+      </QueryContent>
     </PageLayout>
   )
 }

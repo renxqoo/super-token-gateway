@@ -6,9 +6,9 @@ import {
   BookOpen,
   Building2,
   CreditCard,
+  FileSearch,
   KeyRound,
   LayoutDashboard,
-  ScrollText,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -19,6 +19,7 @@ export type NavItem = {
   title: string
   url: LinkProps['to']
   icon: ComponentType<{ className?: string }>
+  adminOnly?: boolean
 }
 
 export type NavGroup = {
@@ -37,21 +38,31 @@ export const clientNavGroups: NavGroup[] = [
     ],
   },
   {
-    title: '密钥与消费',
+    title: '密钥与观测',
     items: [
-      { title: 'API Keys', url: '/api-keys', icon: KeyRound },
-      { title: '用量分析', url: '/usage', icon: Activity },
-      { title: '请求与任务', url: '/logs', icon: ScrollText },
-      { title: '账单与额度', url: '/billing', icon: CreditCard },
+      { title: 'API Keys', url: '/keys', icon: KeyRound },
+      { title: '用量与明细', url: '/usage', icon: Activity },
+      { title: '请求日志与任务', url: '/logs', icon: FileSearch },
+      {
+        title: '账单与充值',
+        url: '/billing',
+        icon: CreditCard,
+        adminOnly: true,
+      },
     ],
   },
   {
-    title: '组织与配置',
+    title: '路由与风控',
     items: [
-      { title: '组织与企业', url: '/organization', icon: Building2 },
-      { title: '告警与 Webhook', url: '/alerts', icon: Bell },
       { title: '路由偏好', url: '/preferences', icon: SlidersHorizontal },
-      { title: '账号安全', url: '/account', icon: ShieldCheck },
+      { title: '告警中心', url: '/alerts', icon: Bell, adminOnly: true },
+    ],
+  },
+  {
+    title: '账户与设置',
+    items: [
+      { title: '组织与团队', url: '/organization', icon: Building2 },
+      { title: '账号与安全', url: '/account', icon: ShieldCheck },
     ],
   },
 ]

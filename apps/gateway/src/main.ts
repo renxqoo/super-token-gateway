@@ -1,72 +1,129 @@
-import { maybeRunGatewayTool } from "./cli-tools.ts";
-import { loadConfigFromEnv } from "./config.ts";
-import { createGatewayRuntime } from "./app.ts";
+import { createDbPool } from "@gateway/db";
+import { createGatewayApp } from "./app.ts";
+import { loadGatewayConfig, type GatewayConfig } from "./config.ts";
 
-if (await maybeRunGatewayTool(process.argv.slice(2))) {
-  process.exit(0);
+export function buildWorkerSpawnArgs(
+  execPath = process.execPath,
+  argv: readonly string[] = process.argv,
+  mainPath = Bun.main,
+): string[] {
+  if (mainPath.startsWith("/$bunfs/") || mainPath.includes("~BUN")) {
+    return [execPath, ...argv.slice(2)];
+  }
+  return [execPath, ...argv.slice(1)];
 }
 
-const config = loadConfigFromEnv();
-const runtime = createGatewayRuntime({ config });
-await runtime.start();
+async function runSupervisor(config: GatewayConfig): Promise<void> {
+  const children: Bun.Subprocess<"inherit", "inherit", "inherit">[] = [];
+  let shuttingDown = false;
+  let failureExitCode = 0;
 
-const publicIdleTimeout = 120;
-const publicServer = Bun.serve({
-  hostname: config.host,
-  port: config.port,
-  idleTimeout: publicIdleTimeout,
-  ...(config.reusePort ? { reusePort: true } : {}),
-  fetch(req, server) {
-    const socket = { server, idleTimeoutSeconds: publicIdleTimeout };
-    if (config.ingressIp) {
-      return runtime.fetchPublic(req, server.requestIP(req)?.address, socket);
+  const signalAll = (signal: NodeJS.Signals): void => {
+    for (const child of children) {
+      try {
+        child.kill(signal);
+      } catch {}
     }
-    return runtime.fetchPublic(
-      req,
-      { getPeerAddress: () => server.requestIP(req)?.address },
-      socket,
-    );
-  },
-});
+  };
 
-const internalServer = Bun.serve({
-  hostname: config.internalHost,
-  port: config.internalPort,
-  idleTimeout: 60,
-  fetch(req) {
-    if (req.method === "GET" && new URL(req.url).pathname === "/metrics") {
-      return runtime.metricsResponse();
-    }
-    if (!runtime.lifecycle.accepting) {
-      return Response.json(
-        { error: { code: "overloaded", message: "Gateway is draining" } },
-        { status: 503 },
-      );
-    }
-    return runtime.lifecycle.track(Promise.resolve(runtime.internalApp.fetch(req)));
-  },
-});
+  for (let i = 0; i < config.gatewayWorkers; i++) {
+    const child = Bun.spawn(buildWorkerSpawnArgs(), {
+      env: {
+        ...process.env,
+        GATEWAY_WORKER_CHILD: "1",
+        GATEWAY_INSTANCE_ID: `${config.instanceId}-w${i + 1}`,
+      },
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    children.push(child);
+    void child.exited.then((code) => {
+      if (!shuttingDown && code !== 0) {
+        if (failureExitCode === 0) failureExitCode = code || 1;
+        shuttingDown = true;
+        signalAll("SIGTERM");
+      }
+    });
+  }
 
-console.log(
-  JSON.stringify({
-    service: "gateway",
-    mode: config.mode,
-    public_port: publicServer.port,
-    internal_port: internalServer.port,
-    epoch: runtime.snapshot.get().epoch,
-  }),
-);
+  console.log(
+    JSON.stringify({
+      service: "gateway-supervisor",
+      instance_id: config.instanceId,
+      workers: config.gatewayWorkers,
+      host: config.host,
+      port: config.port,
+    }),
+  );
 
-let shuttingDown = false;
-async function shutdown(): Promise<void> {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  runtime.lifecycle.accepting = false;
-  const listeners = [publicServer.stop(), internalServer.stop()];
-  await runtime.close(10_000);
-  await Promise.all(listeners);
-  process.exit(0);
+  const onSignal = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    signalAll(signal);
+  };
+
+  process.on("SIGINT", () => onSignal("SIGINT"));
+  process.on("SIGTERM", () => onSignal("SIGTERM"));
+
+  const codes = await Promise.all(children.map((child) => child.exited));
+  if (failureExitCode !== 0) {
+    process.exit(failureExitCode);
+  }
+  const nonZero = codes.find((code) => code !== 0);
+  process.exit(shuttingDown ? 0 : (nonZero ?? 0));
 }
 
-process.on("SIGINT", () => void shutdown());
-process.on("SIGTERM", () => void shutdown());
+async function runWorker(config: GatewayConfig, reusePort: boolean): Promise<void> {
+  const db = createDbPool(config.databaseUrl, "gateway", { max: config.dbMaxConnections });
+  const gateway = createGatewayApp({ db, config });
+
+  await gateway.start();
+
+  const server = Bun.serve({
+    hostname: config.host,
+    port: config.port,
+    fetch: (req, srv) => gateway.app.fetch(req, { peerIp: srv.requestIP(req)?.address }),
+    idleTimeout: 255,
+    ...(reusePort ? { reusePort: true } : {}),
+  });
+
+  console.log(
+    JSON.stringify({
+      service: "gateway",
+      instance_id: config.instanceId,
+      host: config.host,
+      port: server.port,
+      redis_enabled: Boolean(config.redisUrl),
+      reuse_port: reusePort,
+    }),
+  );
+
+  let shuttingDown = false;
+  async function shutdown(): Promise<void> {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await server.stop();
+    await gateway.close();
+    await db.close({ timeout: 5 });
+    process.exit(0);
+  }
+
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+}
+
+export async function startGateway(): Promise<void> {
+  const config = loadGatewayConfig();
+  const isWorkerChild = process.env.GATEWAY_WORKER_CHILD === "1";
+
+  if (config.gatewayWorkers > 1 && !isWorkerChild) {
+    await runSupervisor(config);
+  } else {
+    await runWorker(config, isWorkerChild);
+  }
+}
+
+if (import.meta.main) {
+  await startGateway();
+}

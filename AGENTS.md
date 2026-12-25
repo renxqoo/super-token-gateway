@@ -3,33 +3,29 @@
 ## 项目目录结构
 
 - `apps/` 存放应用入口。
-  - `apps/ops-cli` 提供基于 `@renxqoo/toolkit` 的 `stg` 发布与运维 CLI/TUI/MCP 工具，支持 AOT 默认发布与非 AOT 兜底双风味安装、配置、更新、回滚与资金核查。
-  - `apps/gateway` 提供公开推理和内网管理 API，经账本包直连 PostgreSQL，支持独立网关和内置 Worker 模式。
-  - `apps/worker` 负责选主、资金清扫、维护和业务事件投递。
-  - `apps/console-api` 提供客户与平台管理 API，负责组织权限、模型市场、账务查询、用量投影和告警，使用独立 PostgreSQL 数据库。
+  - `apps/gateway` 提供无状态公开推理数据面（`/v1/*`、`/v1beta/models/*`、`/livez`、`/readyz`、`/metrics`），直连单一 PostgreSQL 17 与 Redis 7/8。
+  - `apps/worker` 负责基于 PostgreSQL 咨询锁选主的后台任务（孤儿 hold 清扫、Redis↔PG 对账、增量 `usage_daily_rollups` 刷新、渠道与 Key 健康探活、软预算保护、价格同步与 3 个月 `usage_charges` 分区跑道维护）。
+  - `apps/console-api` 提供双端口商业控制面（开发者面 `:8092` `/api/v1/*` 与管理面 `:8093` `/admin/v1/*`），直连单一 PostgreSQL 17 与 Redis 7/8，覆盖 OAuth 2.0、组织权限、渠道号池、模型价格、支付/订阅/发票/兑换码/返佣与用量报表。
   - `apps/front-admin` 提供平台管理前端，通过 `/admin/v1` 调用 Console 管理 API，使用独立的 Vite、Vitest、ESLint 和 Prettier 配置。
-  - `apps/front-client` 提供开发者门户前端，通过 `/api/v1` 调用 Console 客户 API，覆盖模型市场、多协议 Playground、API Key、用量、账单与组织管理，使用独立的 Vite、Vitest、ESLint 和 Prettier 配置。
-  - `apps/mock-providers` 提供本地开发和测试用的上游替身。
-- `packages/` 存放共享库。
+  - `apps/front-client` 提供开发者门户前端，通过 `/api/v1` 调用 Console 客户 API，覆盖模型市场、多协议 Playground、API Key、用量、账单、充值/套餐、发票、兑换码与组织管理，使用独立的 Vite、Vitest、ESLint 和 Prettier 配置。
+  - `apps/mock-providers` 提供本地开发和兼容性测试用的多协议上游替身。
+- `packages/` 存放共享库（严格无环依赖 DAG）。
   - `packages/ai` 是最底层的模型能力库，负责模型词汇、协议转换与流解析、Provider 声明式适配和出站请求计划，不依赖其他 `@gateway/*` 包。
-  - `packages/kernel` 负责精确计量与金额计算。
-  - `packages/contracts` 定义输入校验和 HTTP 契约。
-  - `packages/plugin-engine` 负责插件运行时（WASM 沙箱与 Webhook）、内容策略管线、Tokenizer、内置 Provider 预设，以及把插件记录解析为 Provider 并实现 WASM Provider 钩子。
-  - `packages/runtime` 负责网络、路由、限流与生命周期管理。
-  - `packages/ledger` 负责 PostgreSQL 迁移、业务目录、账本和事件存储。
-- `native/` 存放 Rust 沙箱与 WASM 插件。
-  - `native/plugin-wasmtime` 提供 Wasmtime 插件沙箱。
-  - `native/builtin-pii-guard` 提供内置内容防护和脱敏插件。
-  - `native/example-provider-wasm` 提供上游协议适配的 WASM 插件示例。
-  - `native/tokenizer-wasm` 提供实现 Gateway `count_tokens` 接口的 WASM 插件。
-- `plugins/` 存放经内部 API 登记的插件配置。
-- `scripts/` 存放本地开发、迁移、构建、基准和验收脚本。
+  - `packages/kernel` 负责纯函数精确有理数计量与 `USD`/`POINTS` 金额计算。
+  - `packages/contracts` 定义统一 Zod 输入校验、错误码与公开推理 HTTP 契约。
+  - `packages/runtime` 负责 HTTP/1.1 连接池、网络 SSRF 防护、版本化 AES-256-GCM 密钥环、AWS SigV4 / GCP Vertex 鉴权、路由与生命周期管理。
+  - `packages/db` 负责单一 PostgreSQL 17 基线迁移（`0001_v6_baseline.sql`）、Drizzle Schema、连接池/超时装配、按月分区与校验式冷月归档卸载。
+  - `packages/billing` 负责客户账本、Redis Lua ZSET+HASH `QuotaGuard`（含内存回退）、自适应同步微批结算、单调 `balance_version` 校准、退款/拒付回冲与 `auditBillingConservation`（I1–I6）。
+  - `packages/payments` 负责统一 Payment SPI（Stripe、支付宝 RSA2、微信支付 v3、易支付主动核单）、发票与推广返佣编排。
+  - `packages/providers` 负责 28 个内置纯 TS Provider 预设、纯 TS PII 防护脱敏、可选审核 Webhook 客户端与社区价格目录同步解析。
+- `scripts/` 存放本地开发、迁移、归档、构建、代码行数门禁、基准（`bench-prod*.ts`）和验收脚本（`verify-quickstart.ts`、`verify-artifact.ts`、`verify-durability.ts`）。
 - `tests/` 存放跨模块测试和测试夹具。
-  - `tests/integration` 存放使用真实 PostgreSQL、Redis 或 HTTP 服务的集成测试。
-  - `tests/unit` 只放跨模块架构约束测试。
+  - `tests/compatibility` 存放主流客户端与 Agent（Claude Code、Codex、Cursor/Cline、Gemini/多模态/无损切换）兼容矩阵测试。
+  - `tests/integration` 存放使用真实 PostgreSQL 17、Redis 7/8 与 HTTP 服务的集成测试。
+  - `tests/unit` 存放跨模块架构约束测试与前后端 API 覆盖测试。
   - `tests/fixtures` 存放协议、供应商计费和会话回放等测试夹具。
-- `infra/` 存放部署、数据库、监控和系统配置。
-- `docs/` 存放架构决策、OpenAPI、迁移文档和审查记录。容量方案和性能对照见 `docs/performance/`。
+- `infra/` 存放三子域名 `Caddyfile` 与 systemd 部署单元；根 `Dockerfile` 与 `docker-compose.yml` 提供单预构建镜像的一键容器部署。
+- `docs/` 存放架构决策、OpenAPI、v6 架构方案和审查记录。性能与验收实测报告见 `docs/performance/v6-verification.md`。
 - `.github/workflows/` 存放 CI 验证流程。
 
 ## 重要的事
@@ -37,6 +33,31 @@
 - 组件化是核心要求：基础组件、布局组件和业务功能组件分层组织，优先复用仓库已有实现。
 - 业务计算、筛选、金额解析和状态转换保持独立、可测试；页面组件负责装配，基础组件保持通用。
 - 不为局部问题新增框架、重复实现或平行架构；涉及公共导出、目录结构和组件边界的调整，必须同步更新引用、架构检查、测试和相关文档。
+
+## `packages/ai` 边界规范
+
+`@gateway/ai` 是最底层、零内部依赖（禁止依赖任何 `@gateway/*`）的纯协议与声明式适配引擎，约束由 [architecture.test.ts](tests/unit/architecture.test.ts) 强制检查：
+
+- **必须写在 `packages/ai`**：
+  - `src/values/`：协议、操作、维度、能力枚举与 `ModelError`。
+  - `src/protocol/`：Chat / Responses / Messages / Gemini 双向编解码、SSE/流式重组、工具桥接、思维链映射、`strict`/`compat` 兼容策略、用量数量抽取、协议级文本遍历替换钩子与 Playground 客户端（`@gateway/ai/playground`）。所有协议事件名与协议体字段只允许出现在此处，严禁散落到 `apps/*`。
+  - `src/provider/`、`binding.ts`、`plan.ts`、`metering.ts`：通用 `DeclarativeProviderConfig` 执行引擎、URL/变换/错误规则、出站请求计划（`prepareUpstreamRequest`）与输入/输出计量信号（只算“量”，不算“钱”）。
+- **禁止写在 `packages/ai`（及正确位置）**：
+  - 具体厂商名、模型名、上游域名（如 `deepseek`/`minimax`/`gpt-*`/`claude-*`/`api.openai.com`）→ `packages/providers/src/presets/`。
+  - 价格、汇率、金额（atoms）、钱包与账本 → `packages/kernel`、`packages/billing`。
+  - 真实凭据签名、网络发包与 SSRF 防护 → `apps/gateway/src/inference/ai.ts`、`packages/runtime`。
+  - PII 脱敏规则、审核 Webhook、探活/余额/价格同步/异步轮询 → `packages/providers`。
+  - 路由默认策略、选路、熔断、鉴权、DB/Redis 与业务 DTO → `apps/gateway`、`apps/console-api`、`packages/db`、`packages/contracts`。
+- **导出与引用约束**：仅暴露 `.`、`./values`、`./playground` 三个入口，禁止 `export *`，每个导出必须有生产消费者；仅 `apps/gateway` 与 `packages/providers` 可引完整 `@gateway/ai`，`console-api`/双前端限 `@gateway/ai/{values,playground}`，`worker`/其他包限 `@gateway/ai/values`。
+
+## 架构守卫与分层约定
+
+除 `@gateway/ai` 边界外，以下跨服务约束由共享 Lint 插件（[lint-stg-plugin.mjs](scripts/lint-stg-plugin.mjs)，已接入根目录 `.oxlintrc.json` 与双前端 `eslint.config.js`）及 [architecture.test.ts](tests/unit/architecture.test.ts) 自动守卫，语义级原则须在设计与编码时遵守：
+
+- **持久化数据与展示层分离**：数据库与后端 API 只存储、返回纯实体数据与结构化枚举（如 `organizations.name` 仅存实体名，`kind` / `layer` / `code` 表示类型与语义），禁止在后端用 CJK 正则猜语言、拼接 `" 的个人空间"` / `"'s Workspace"` 后缀或合成英文展示标签（如 `"Organization Override (...)"`）；本地化文案与徽标一律归前端。
+- **安全策略默认 Fail-Closed**：所有 API 安全响应头统一经 `@gateway/runtime` 的 `applyApiSecurityHeaders` 输出，默认 `Cache-Control: no-store`（禁止使用过时的 HTTP/1.0 `Pragma: no-cache`）；仅明确可公开缓存的端点显式覆盖 `Cache-Control`，禁止维护“需保护的路径前缀白名单”。公开路由清单（如 `PUBLIC_ADMIN_ROUTES`）保持单一事实源，禁止在鉴权中间件与 OpenAPI 脚本中双份维护。
+- **DI 装配、领域逻辑与共享原语分层**：`deps.ts` 仅负责依赖实例化与生命周期装配，禁止混入业务 SQL 或领域编排（领域编排独立成模块，如 `org-provisioning.ts`）；被 2 个及以上服务共用的纯计算收敛到 `@gateway/kernel`（零 I/O），运行时基础设施收敛到 `@gateway/runtime`，禁止跨 `apps/*` 拷贝粘贴。
+- **结构化错误契约**：后端 `error.code` + `details` 是唯一机器可读契约，`error.message` 仅作开发排障英文描述；前端只按 `error.code` 与 `details` 映射本地化提示，禁止嗅探 `error.message` 子串做业务分支。
 
 ## 事实来源
 
@@ -51,8 +72,8 @@
 
 ## 本地服务启动
 
-- 本地管理后台通过 Console API 连接本机 Gateway，查询生效目录和账务时以 `stg_local` 为准。Console 的账号、会话和目录投影仍通过 `CONSOLE_DATABASE_URL` 使用独立业务库。Console 和 Gateway 在 `public` schema 中有同名表，分别执行各自的迁移。
-- 日常启动使用与 `stg_local` 已应用迁移兼容的 Gateway 版本。在仓库根目录执行 `bun run gateway --mode=all-in-one` 启动 Gateway 和内置 Worker，访问 `http://127.0.0.1:8080/readyz` 确认就绪。隔离测试数据库只用于对应的测试任务。
+- Gateway、Console API 与 Worker 共用单一 PostgreSQL 17 数据库（本地开发固定为 `127.0.0.1:55442/stg_local`（由 `bun run setup:local` 与 `bun run infra:up` 管理）或 `127.0.0.1:5432/stg_local`，由 `.env.local` 中的 `DATABASE_URL` 配置）和同一 Redis 实例（`REDIS_URL`），仅需执行一次 `bun run db:migrate` 应用 `0001_v6_baseline.sql`。
+- 日常本地启动：执行 `bun run setup:local` 生成 `.env.local`，执行 `bun run infra:up` 启动本地 PostgreSQL 17 与 Redis，执行 `bun run db:migrate` 初始化数据库，随后在仓库根目录执行 `bun run dev` 一键拉起 `mock-providers`、`gateway`（`:8080`）、`worker`（`:8082`）与 `console-api`（`:8092` / `:8093`），或按需分别运行 `bun run gateway`、`bun run worker`、`bun run console`，访问 `http://127.0.0.1:8080/readyz` 确认就绪。隔离测试数据库只用于对应的测试与压测任务。
 
 ## 变更范围与完成标准
 
@@ -70,7 +91,7 @@
 
 ## 测试编写规范
 
-- 跨模块架构约束测试放在 `tests/unit/`，使用真实 PostgreSQL、Redis 或 HTTP 服务的集成测试放在 `tests/integration/`。
+- 跨模块架构约束测试放在 `tests/unit/`，使用真实 PostgreSQL、Redis 或 HTTP 服务的集成测试放在 `tests/integration/`，客户端与 Agent 兼容矩阵测试放在 `tests/compatibility/`。
 - 共享测试辅助代码使用明确的公共测试目录。单测位置和私有夹具的导入边界由[架构检查](tests/unit/architecture.test.ts)验证。
 - 测试通过公开接口验证业务规则、可观察行为、边界条件和异常路径；期望值来自独立需求、人工算例或明确契约，不能复用被测逻辑计算。
 - 不写仅复述实现的无效测试，例如只断言常量等于其声明值、照抄静态对象或配置作为期望值，或断言测试自己构造的数据；常量和配置承载的真实业务约束、公共契约及跨数据一致性仍应验证。
@@ -105,7 +126,7 @@
 
 ## 验证
 
-代码变更提交前通过适用的项目门禁。Gateway 的完整门禁由 `bun run verify` 执行，具体步骤以根目录 [package.json](package.json) 和 [CI 工作流](.github/workflows/verify.yml) 为准。涉及前端时，运行对应工作区定义的检查。
+代码变更提交前通过适用的项目门禁。完整门禁由 `bun run verify` 执行，具体步骤以根目录 [package.json](package.json) 和 [CI 工作流](.github/workflows/verify.yml) 为准。涉及前端时，运行对应工作区定义的检查。
 
 - 修改过程中先运行与当前改动直接相关的关键用例；完整检查集中在可独立验收的功能或性能里程碑及最终交付前，不把每次小改动都视为里程碑。
 - 已通过的检查，仅在相关代码又有改动、出现新失败或有具体未验证风险时重跑或扩大范围。失败后先分析证据、缩小复现范围，不以大量重复运行代替定位，不无依据地反复跑全套检查或压测；明确验收契约要求的重复测量仍须执行。

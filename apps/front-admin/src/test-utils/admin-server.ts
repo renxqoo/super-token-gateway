@@ -1,13 +1,20 @@
-import { AxiosError, type AxiosAdapter, type AxiosResponse } from 'axios'
+import {
+  AxiosError,
+  type AxiosAdapter,
+  type AxiosRequestConfig,
+  type AxiosResponse,
+} from 'axios'
 import { createHttp } from '@/api/http'
 import { useAuthStore, type AdminSession } from '@/stores/auth-store'
 
-type AdminRequest = {
+export type AdminRequest = {
   method: string
   path: string
   params: Record<string, unknown>
   body: unknown
+  withCredentials: boolean
   authorization: string | null
+  signal?: AxiosRequestConfig['signal']
 }
 
 type Reply =
@@ -32,8 +39,10 @@ const adapter: AxiosAdapter = async (config) => {
     params: (config.params ?? {}) as Record<string, unknown>,
     body:
       typeof config.data === 'string' ? JSON.parse(config.data) : config.data,
+    withCredentials: Boolean(config.withCredentials),
     authorization: (config.headers.get('Authorization') ?? null) as
       string | null,
+    ...(config.signal ? { signal: config.signal } : {}),
   }
   requests.push(request)
   const handler = handlers.get(`${request.method} ${request.path}`) ?? notFound
@@ -62,21 +71,25 @@ const adapter: AxiosAdapter = async (config) => {
 export const http = createHttp({
   baseURL: '/admin/v1',
   adapter,
-  session: {
-    get: () => useAuthStore.getState().session,
-    set: (session) => useAuthStore.getState().setSession(session),
-    clear: () => useAuthStore.getState().clear(),
-  },
+  onUnauthorized: () => useAuthStore.getState().clear(),
 })
 
 export const testSession: AdminSession = {
-  accessToken: 'access-1',
-  refreshToken: 'refresh-1',
   user: {
     id: '00000000-0000-4000-8000-00000000000a',
     email: 'admin@example.test',
-    display_name: 'Ada Admin',
-    is_platform_admin: true,
+    email_verified: true,
+    name: 'Ada Admin',
+    avatar_url: null,
+    role: 'SUPER_ADMIN',
+    disabled: false,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  session: {
+    id: '40000000-0000-4000-8000-00000000000a',
+    audience: 'admin',
+    expires_at: '2027-01-01T00:00:00.000Z',
+    created_at: '2026-12-01T00:00:00.000Z',
   },
 }
 
@@ -89,9 +102,12 @@ export const adminServer = {
       ({ method, path }) => `${method} ${path}` === endpoint
     )
   },
+  allRequests() {
+    return [...requests]
+  },
   reset() {
     handlers.clear()
     requests.length = 0
-    useAuthStore.getState().clear()
+    useAuthStore.getState().reset()
   },
 }

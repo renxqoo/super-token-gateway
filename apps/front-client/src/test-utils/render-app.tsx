@@ -5,10 +5,13 @@ import {
   createRouter,
 } from '@tanstack/react-router'
 import { routeTree } from '@/routeTree.gen'
+import { DirectionProvider } from '@gateway/console-ui/context/direction-provider'
+import { ThemeProvider } from '@gateway/console-ui/context/theme-provider'
+import { toast } from 'sonner'
 import { render } from 'vitest-browser-react'
-import { ThemeProvider } from '@/context/theme-provider'
 
 export async function renderApp(initialPath = '/') {
+  toast.dismiss()
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },
@@ -24,8 +27,10 @@ export async function renderApp(initialPath = '/') {
   await router.load()
   const screen = await render(
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <RouterProvider router={router} />
+      <ThemeProvider storagePrefix='stg-client'>
+        <DirectionProvider>
+          <RouterProvider router={router} />
+        </DirectionProvider>
       </ThemeProvider>
     </QueryClientProvider>
   )

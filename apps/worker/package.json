@@ -6,10 +6,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@gateway/ai": "workspace:*",
+    "@gateway/billing": "workspace:*",
     "@gateway/contracts": "workspace:*",
-    "@gateway/ledger": "workspace:*",
-    "@gateway/plugin-engine": "workspace:*",
+    "@gateway/db": "workspace:*",
+    "@gateway/kernel": "workspace:*",
+    "@gateway/providers": "workspace:*",
     "@gateway/runtime": "workspace:*"
   }
 }

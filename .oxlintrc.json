@@ -1,10 +1,16 @@
 {
   "categories": { "correctness": "error" },
   "plugins": ["typescript", "unicorn", "oxc"],
+  "jsPlugins": ["./scripts/lint-stg-plugin.mjs"],
   "rules": {
     "typescript/no-explicit-any": "error",
     "eqeqeq": "error",
-    "max-lines": ["error", { "max": 800, "skipBlankLines": false, "skipComments": false }]
+    "max-lines": ["error", { "max": 800, "skipBlankLines": false, "skipComments": false }],
+    "stg/no-comments": "error",
+    "stg/no-direct-security-headers": "error",
+    "stg/no-cjk-locale-regex": "error",
+    "stg/no-backend-cjk-literal": "error",
+    "stg/no-duplicate-shared-helpers": "error"
   },
   "ignorePatterns": [
     ".local/**",
@@ -12,6 +18,7 @@
     "node_modules/**",
     "docs/design-2026-11-08/**",
     "apps/front-admin/**",
-    "apps/front-client/**"
+    "apps/front-client/**",
+    "packages/console-ui/**"
   ]
 }

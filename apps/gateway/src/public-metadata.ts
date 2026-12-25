@@ -1,603 +1,736 @@
-import { publicRequestLog } from "./inference-request-log.ts";
-import type { Hono, Context } from "hono";
-import type { SQL } from "bun";
+import { normalizeModelCapabilities } from "@gateway/ai/values";
+import { computeSpendWindowKey } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
-import {
-  isConversationalOperation,
-  modalitiesForOperations,
-  object,
-  type Operation,
-  ModelError,
-} from "@gateway/ai/values";
-import { formatAtomsToDecimal } from "@gateway/kernel";
-import {
-  createInferenceRequestLogReader,
-  explainBilling,
-  getApiKeySpend,
-  type ModelRecord,
-  type PriceVersionRecord,
-  type createLedgerQueries,
-} from "@gateway/ledger";
-import {
-  encodeTokenCount,
-  estimateRequestTokens,
-  formatProtocolError,
-  parseClientJson,
-  planDeclarativeRequest,
-  resolveOutputReservationBounds,
-  validateMeterableContext,
-} from "@gateway/ai";
-import { routableModelEndpoints } from "./model-endpoints.ts";
-import { authenticateRequest, currentSnapshot, peerOf } from "./inference/auth.ts";
-import { readRequestBytesBounded, utf8FatalDecoder } from "./inference/body.ts";
-import {
-  applyMiddleOutTransform,
-  bodyForModel,
-  parseOpenRouterModelSuffix,
-  stripRoutingExtensionFields,
-} from "./inference/routing-extensions.ts";
-import { routeBinding } from "./inference/provider-binding.ts";
-import { countPinnedTokenizerInput } from "./inference/tokenizer-binding.ts";
-import { countProviderInput } from "./inference/provider-token-count.ts";
-import { DEFAULT_OMITTED_MAX_OUTPUT_TOKENS } from "./config.ts";
-import type { ProxyDependencies } from "./inference/types.ts";
+import type { PricingSnapshotSummary } from "@gateway/db";
+import { formatAtomsToDecimal, type SettlementCurrency } from "@gateway/kernel";
+import type { Context, Hono } from "hono";
+import type { GatewayHonoEnv } from "./app.ts";
+import { isRestrictedMemberKey } from "./auth.ts";
+import type { GatewayDeps } from "./inference/types.ts";
+import { buildPublicPricingSummary } from "./public-pricing-summary.ts";
+import { authenticateAndGuardClient, formatErrorResponse } from "./proxy.ts";
+import { effectiveChannelWeight, getActiveRuntimeOverride } from "./routing.ts";
+import { getRouteMetadata, type CatalogModel, type GatewaySnapshot } from "./snapshot.ts";
 
-type PublicMetadataDeps = {
-  db: SQL;
-  queries: ReturnType<typeof createLedgerQueries>;
-  proxyDeps: ProxyDependencies;
-};
-
-const MODEL_CREATED_EPOCH = 1_704_067_200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function decimalPerUnit(
-  price: PriceVersionRecord,
-  dimension:
-    | "input_tokens"
-    | "output_tokens"
-    | "cached_input_tokens"
-    | "cache_write_tokens"
-    | "requests"
-    | "images",
-): string | null {
-  const rate = price.rates[dimension];
-  if (!rate) return null;
-  const denom = BigInt(rate.denominator);
-  if (denom <= 0n) return null;
-  const num = BigInt(rate.numerator);
-  if (num === 0n) return "0";
-  const scaled = (num * 1_000_000n) / denom;
-  if (scaled === 0n) {
-    const decimal = Number(num) / Number(denom) / 1e18;
-    return Number.isFinite(decimal) ? decimal.toFixed(18).replace(/\.?0+$/, "") : "0";
+type KeyMetricsRow = {
+  spent_atoms: string | null;
+  member_allocated_atoms: string | null;
+  member_spent_atoms: string | null;
+};
+
+const CREDITS_TOTALS_CACHE_TTL_MS = 5_000;
+const CREDITS_TOTALS_CACHE_MAX_ORGS = 2_048;
+
+type CreditsWalletRow = {
+  organization_id: string;
+  currency: SettlementCurrency;
+  cash_atoms: string;
+  balance_version?: string | null;
+  frozen_debt: boolean;
+  grant_remaining_atoms: string;
+  subscription_remaining_atoms: string;
+  total_credits_atoms?: string | null;
+  total_usage_atoms?: string | null;
+};
+
+type CreditsTotalsRow = {
+  total_credits_atoms: string;
+  total_usage_atoms: string;
+};
+
+type CachedCreditTotals = {
+  readonly balanceVersion: string;
+  readonly expiresAtMs: number;
+  readonly totalCreditsAtoms: string;
+  readonly totalUsageAtoms: string;
+};
+
+type GenerationRow = {
+  id: string;
+  request_id: string;
+  response_id: string | null;
+  model_public_id: string;
+  operation: string;
+  channel_name: string | null;
+  input_tokens: string;
+  output_tokens: string;
+  cache_read_tokens: string;
+  reasoning_tokens: string;
+  media_units: string;
+  customer_cost_atoms: string;
+  customer_currency: SettlementCurrency;
+  latency_ms: number;
+  ttft_ms: number | null;
+  pricing_snapshot: PricingSnapshotSummary | string | null;
+  created_at: string;
+};
+
+function parsePricingSnapshot(
+  raw: PricingSnapshotSummary | string | null,
+): PricingSnapshotSummary | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as PricingSnapshotSummary)
+        : null;
+    } catch {
+      return null;
+    }
   }
-  const intAtoms = num / denom;
-  if (intAtoms > 0n) return formatAtomsToDecimal(intAtoms.toString());
-  const decimal = Number(num) / Number(denom) / 1e18;
-  return Number.isFinite(decimal) ? decimal.toFixed(18).replace(/\.?0+$/, "") : "0";
+  return typeof raw === "object" && !Array.isArray(raw) ? raw : null;
 }
 
-function buildPublicModelObject(model: ModelRecord, price: PriceVersionRecord) {
-  const isConv = model.operations.some(isConversationalOperation);
-  const { input: inputModalities, output: outputModalities } = modalitiesForOperations(
-    model.operations,
-  );
-  const supportedParameters = isConv
-    ? [
-        "temperature",
-        "top_p",
-        "max_tokens",
-        "stop",
-        "stream",
-        "tools",
-        "tool_choice",
-        "response_format",
-        "reasoning_effort",
-        "provider",
-        "models",
-        "transforms",
-        "usage",
-      ]
-    : ["input"];
+function sanitizeCustomerPricingSnapshot(
+  raw: PricingSnapshotSummary | string | null,
+): Omit<PricingSnapshotSummary, "sc"> | null {
+  const parsed = parsePricingSnapshot(raw);
+  if (!parsed) return null;
+  const { sc: _supplierRateCardId, ...customerFields } = parsed;
+  return customerFields;
+}
+
+function buildPublicModelView(input: {
+  model: CatalogModel;
+  snapshot: GatewaySnapshot;
+  currency: SettlementCurrency;
+  ratedAtIso: string;
+  organizationId: string;
+  customerGroupId: string | null;
+}) {
+  const { model, snapshot, currency, ratedAtIso, organizationId, customerGroupId } = input;
   return {
-    id: model.name,
+    id: model.publicId,
     object: "model",
-    created: MODEL_CREATED_EPOCH,
-    owned_by: "gateway",
-    operations: model.operations,
-    context_length: model.context_length ?? null,
-    max_output_tokens: model.max_output_tokens,
-    pricing: {
-      currency: price.currency,
-      prompt: decimalPerUnit(price, "input_tokens"),
-      completion: decimalPerUnit(price, "output_tokens"),
-      cached_input: decimalPerUnit(price, "cached_input_tokens"),
-      cache_write: decimalPerUnit(price, "cache_write_tokens"),
-      request: decimalPerUnit(price, "requests"),
-      image: decimalPerUnit(price, "images"),
-    },
-    architecture: {
-      input_modalities: inputModalities,
-      output_modalities: outputModalities,
-    },
-    top_provider: {
-      max_completion_tokens: model.max_output_tokens,
-    },
-    supported_parameters: supportedParameters,
+    created: Math.floor(snapshot.loadedAtMs / 1000),
+    owned_by: model.providerFamily,
+    display_name: model.displayName,
+    context_window: model.contextWindow,
+    max_output_tokens: model.maxOutputTokens,
+    capabilities: normalizeModelCapabilities(model.capabilities),
+    allowed_operations: model.allowedOperations,
+    pricing: buildPublicPricingSummary({
+      plan: snapshot.pricingPlan,
+      currencyDecimals: snapshot.currencyDecimals,
+      modelPublicId: model.publicId,
+      operations: model.allowedOperations,
+      currency,
+      ratedAtIso,
+      organizationId,
+      customerGroupId,
+    }),
   };
 }
 
-async function authenticatePublicMetadata(
-  c: Context,
-  proxyDeps: ProxyDependencies,
-  operation?: Operation,
-) {
-  const snap = currentSnapshot(proxyDeps.snapshot);
-  const auth = authenticateRequest(
-    c,
-    snap,
-    proxyDeps.config,
-    operation,
-    peerOf(c),
-    proxyDeps.state,
-  );
-  const requestLog = publicRequestLog(c.req.raw);
-  if (requestLog) {
-    requestLog.identity = {
-      billingAccountId: auth.billingAccount.id,
-      apiKeyId: auth.key.id,
-      memberId: auth.key.enterprise_member_id ?? null,
-    };
-  }
-  const check = proxyDeps.checkConsoleAdmission(auth.billingAccount, auth.key);
-  if (check) await check;
-  return { snap, ...auth };
-}
+export function registerPublicMetadataRoutes(app: Hono<GatewayHonoEnv>, deps: GatewayDeps): void {
+  const { db, quotaGuard, snapshotStore, router, nowMs } = deps;
 
-function metadataErrorResponse(c: Context, operation: Operation, err: unknown) {
-  const requestLog = publicRequestLog(c.req.raw);
-  const requestId = requestLog?.id ?? crypto.randomUUID();
-  const status = err instanceof ModelError ? err.status : 500;
-  const code = err instanceof ModelError ? err.code : "internal_error";
-  const message = err instanceof ModelError ? err.message : "Internal gateway error";
-  if (requestLog) requestLog.error = { code, message };
-  return c.json(formatProtocolError(operation, status, code, message, requestId), status as 400, {
-    "x-request-id": requestId,
-  });
-}
-
-async function countRequestTokens(
-  c: Context,
-  proxyDeps: ProxyDependencies,
-  operation: "messages" | "responses" | "gemini",
-  overrideModel?: string,
-) {
-  try {
-    const { snap, key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps, operation);
-    const rawBytes = await readRequestBytesBounded(
-      c.req.raw,
-      proxyDeps.config.maxBodyBytes,
-      Math.min(proxyDeps.config.attemptTimeoutMs, 15_000),
-      proxyDeps.state.deadlines,
-      () => false,
-      () => {},
-    );
-    let rawText: string;
+  app.get("/v1/models", async (c) => {
+    const requestId = crypto.randomUUID();
     try {
-      rawText = utf8FatalDecoder.decode(rawBytes);
-    } catch {
-      throw new GatewayError(400, "invalid_request", "Request body must be valid UTF-8");
-    }
-    const parsed = object(parseClientJson(rawText));
-    const rawModel = overrideModel ?? (typeof parsed.model === "string" ? parsed.model.trim() : "");
-    if (!rawModel) {
-      throw new GatewayError(400, "invalid_request", "Missing model");
-    }
-    const parsedModel = parseOpenRouterModelSuffix(rawModel, snap);
-    const { modelName } = parsedModel;
-    if (key.models.length > 0 && !key.models.includes(modelName)) {
-      throw new GatewayError(403, "model_not_allowed", "API key cannot access this model");
-    }
-    const model = snap.models.get(modelName);
-    if (!model || !model.enabled || !model.operations.includes(operation)) {
-      throw new GatewayError(404, "model_not_found", "Model or operation is unavailable");
-    }
-    validateMeterableContext(parsed, operation);
-    const field =
-      operation === "gemini" ? "contents" : operation === "messages" ? "messages" : "input";
-    const content = parsed[field];
-    if (
-      !(Array.isArray(content) && content.length > 0) &&
-      !(operation === "responses" && typeof content === "string")
-    )
-      throw new ModelError(400, "invalid_request", `Missing or invalid ${field}`);
-    const candidates = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
-      key,
-      billingAccount,
-      operation,
-    });
-    const eligible = candidates.length === 1 ? candidates[0] : undefined;
-    let routeCount: number | undefined;
-    let countSource = "client-estimate";
-    if (
-      eligible &&
-      parsed.provider === undefined &&
-      parsed.models === undefined &&
-      parsed.route === undefined &&
-      !proxyDeps.pluginEngine.hasActiveHook(
-        "on_request",
-        eligible.route.plugin_pipeline,
-        snap.plugins,
-      )
-    ) {
-      const { route, channel } = eligible;
-      const binding = routeBinding(snap, channel, route);
-      if (
-        binding?.resolved.kind === "DECLARATIVE" &&
-        (binding.overrides.tokenCount || route.adapter_overrides?.tokenizer?.mode === "billing")
-      ) {
-        const clientBody = bodyForModel(
-          stripRoutingExtensionFields(applyMiddleOutTransform(operation, parsed)),
-          operation,
-          parsedModel,
-        );
-        const { outputBound } = resolveOutputReservationBounds(
-          clientBody,
-          operation,
-          model.max_output_tokens,
-          proxyDeps.config.defaultOmittedMaxOutputTokens ?? DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
-        );
-        try {
-          const request = planDeclarativeRequest({
-            binding,
-            operation,
-            clientBody,
-            isStream: clientBody.stream === true,
-            outputBound,
-            estimateInputTokens: true,
-            meteredValidation: {
-              allowPricedAttributes: true,
-              allowPricedHostedTools: true,
-              allowPricedServiceTier: true,
-            },
-            signer: { staticHeader: () => null, sign: async () => {} },
-          });
-          const signal = AbortSignal.any([
-            c.req.raw.signal,
-            proxyDeps.snapshot.pluginSignal(route, channel),
-          ]);
-          if (request?.tokenCount)
-            routeCount = await countProviderInput(proxyDeps, channel, request, signal);
-          if (routeCount !== undefined) {
-            countSource = "upstream-native";
-          } else {
-            routeCount = await countPinnedTokenizerInput(
-              proxyDeps,
-              snap,
-              route,
-              request,
-              billingAccount.id,
-              signal,
-            );
-            if (routeCount !== undefined) countSource = "route-tokenizer";
-          }
-        } catch (error) {
-          if (!(error instanceof ModelError) || c.req.raw.signal.aborted) throw error;
-        }
-      }
-    }
-    return c.json(
-      encodeTokenCount(operation, routeCount ?? estimateRequestTokens(operation, parsed)),
-      200,
-      { "x-gateway-token-count-source": countSource },
-    );
-  } catch (err) {
-    return metadataErrorResponse(c, operation, err);
-  }
-}
-
-export function handleGeminiCountTokens(
-  c: Context,
-  proxyDeps: ProxyDependencies,
-  modelName: string,
-) {
-  return countRequestTokens(c, proxyDeps, "gemini", modelName);
-}
-
-export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetadataDeps) {
-  const { db, queries, proxyDeps } = deps;
-  const logReader = createInferenceRequestLogReader(db);
-
-  publicApp.get("/v1/models", async (c) => {
-    try {
-      const { snap, key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
-      const data = [];
-      for (const model of snap.models.values()) {
-        const routes = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
-          key,
-          billingAccount,
-        });
-        if (routes.length === 0) continue;
-        data.push(buildPublicModelObject(model, routes[0]!.billingPrice));
-      }
-      return c.json({ object: "list", data });
-    } catch (err) {
-      return metadataErrorResponse(c, "chat", err);
-    }
-  });
-
-  publicApp.get("/v1/models/*", async (c) => {
-    try {
-      const { snap, key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
-      const pathname = new URL(c.req.raw.url).pathname;
-      const tail = pathname.slice("/v1/models/".length);
-      const isEndpoints = tail.endsWith("/endpoints");
-      const rawModelSegment = isEndpoints ? tail.slice(0, -"/endpoints".length) : tail;
-      const modelName = decodeURIComponent(rawModelSegment).replace(/\/+$/, "");
-      if (!modelName) {
-        throw new GatewayError(404, "model_not_found", "Model not found");
-      }
-      const model = snap.models.get(modelName);
-      if (!model) {
-        throw new GatewayError(404, "model_not_found", "Model not found");
-      }
-      const routes = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
-        key,
-        billingAccount,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
+        checkRevocationNow: true,
       });
-      if (routes.length === 0) {
-        throw new GatewayError(404, "model_not_found", "Model not available for this API key");
+      const snapshot = snapshotStore.get();
+      const ratedAtIso = new Date(nowMs()).toISOString();
+      const allowed = apiKey.allowedModels !== null ? new Set(apiKey.allowedModels) : null;
+      const data = [...snapshot.modelsByPublicId.values()]
+        .filter((model) => !allowed || allowed.has(model.publicId))
+        .map((model) =>
+          buildPublicModelView({
+            model,
+            snapshot,
+            currency: apiKey.orgSettlementCurrency,
+            ratedAtIso,
+            organizationId: apiKey.organizationId,
+            customerGroupId: apiKey.customerGroupId,
+          }),
+        );
+      return c.json({ object: "list", data });
+    } catch (error) {
+      return formatErrorResponse("chat", error, requestId);
+    }
+  });
+
+  app.get("/v1/models/:id{.+}", async (c) => {
+    const requestId = crypto.randomUUID();
+    try {
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
+        checkRevocationNow: true,
+      });
+      const pathname = new URL(c.req.url).pathname;
+      const rawTail = pathname.startsWith("/v1/models/")
+        ? pathname.slice("/v1/models/".length)
+        : c.req.param("id");
+      const isEndpoints = rawTail.endsWith("/endpoints");
+      const rawModelSegment = isEndpoints ? rawTail.slice(0, -"/endpoints".length) : rawTail;
+
+      let modelId: string;
+      try {
+        modelId = decodeURIComponent(rawModelSegment).replace(/\/+$/, "");
+      } catch (error) {
+        if (error instanceof URIError) {
+          return formatErrorResponse(
+            "chat",
+            new GatewayError(400, "invalid_request", "Malformed URL-encoded model identifier"),
+            requestId,
+          );
+        }
+        throw error;
       }
+
+      const snapshot = snapshotStore.get();
+      const model = snapshot.modelsByPublicId.get(modelId);
+      if (
+        !model ||
+        (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(model.publicId))
+      ) {
+        return formatErrorResponse(
+          "chat",
+          new GatewayError(404, "model_not_found", `Unknown model: ${modelId}`),
+          requestId,
+        );
+      }
+
+      const currentMs = nowMs();
+      const ratedAtIso = new Date(currentMs).toISOString();
       if (!isEndpoints) {
-        return c.json(buildPublicModelObject(model, routes[0]!.billingPrice));
+        return c.json(
+          buildPublicModelView({
+            model,
+            snapshot,
+            currency: apiKey.orgSettlementCurrency,
+            ratedAtIso,
+            organizationId: apiKey.organizationId,
+            customerGroupId: apiKey.customerGroupId,
+          }),
+        );
       }
-      const healthMap = new Map(proxyDeps.router.snapshot().map((item) => [item.channel_id, item]));
+
+      const routes = (snapshot.routesByModelId.get(model.id) ?? []).filter((route) => {
+        if (!route.enabled || !route.channel.enabled || route.weight <= 0) return false;
+        const override = getActiveRuntimeOverride(route.channel, currentMs);
+        if (
+          override &&
+          (override.forcedStatus === "DISABLED" || override.forcedStatus === "DRAINING")
+        ) {
+          return false;
+        }
+        return effectiveChannelWeight(route.channel, currentMs) > 0;
+      });
+
+      const endpoints = routes.map((route) => {
+        const meta = getRouteMetadata(route);
+        const metrics = router.getChannelMetrics(route.channelId);
+        const policy = route.channel.routingPolicy;
+        const supportedOperations =
+          route.operations.length > 0
+            ? [...route.operations]
+            : model.allowedOperations.length > 0
+              ? [...model.allowedOperations]
+              : [...model.capabilities];
+        return {
+          name: `${model.displayName} | ${route.channel.name}`,
+          provider_name: route.channel.name,
+          tag: meta.tags[0] ?? route.channel.providerPreset,
+          context_length: model.contextWindow,
+          max_completion_tokens: model.maxOutputTokens,
+          supported_operations: supportedOperations,
+          zdr: meta.zdr,
+          data_collection: meta.dataCollection ?? (meta.zdr ? "deny" : "allow"),
+          region: typeof policy.region === "string" ? policy.region : null,
+          latency_ms: metrics.samples > 0 ? Math.round(metrics.ewmaTtftMs * 100) / 100 : null,
+          throughput_tps:
+            metrics.samples > 0 && metrics.ewmaTps > 0
+              ? Math.round(metrics.ewmaTps * 100) / 100
+              : null,
+          pricing: buildPublicPricingSummary({
+            plan: snapshot.pricingPlan,
+            currencyDecimals: snapshot.currencyDecimals,
+            modelPublicId: model.publicId,
+            operations: route.operations.length > 0 ? route.operations : model.allowedOperations,
+            currency: apiKey.orgSettlementCurrency,
+            ratedAtIso,
+            organizationId: apiKey.organizationId,
+            customerGroupId: apiKey.customerGroupId,
+            channelId: route.channelId,
+          }),
+        };
+      });
+
       return c.json({
         data: {
-          id: model.name,
-          name: model.name,
-          operations: model.operations,
-          endpoints: routes.map(({ route, channel, billingPrice }) => {
-            const h = healthMap.get(channel.id);
-            return {
-              route_id: route.id,
-              channel_id: channel.id,
-              provider_name: channel.name,
-              adapter_name: snap.plugins.get(channel.adapter_version_id)?.name ?? null,
-              upstream_model: route.upstream_model,
-              operations: route.operations,
-              priority: route.priority,
-              weight: route.weight,
-              status: h?.state ?? "CLOSED",
-              ewma_latency_ms: h?.ewma_latency_ms ?? null,
-              ewma_tokens_per_sec: h?.ewma_tokens_per_sec ?? null,
-              latency_p50_ms: h?.latency_p50_ms ?? null,
-              latency_p95_ms: h?.latency_p95_ms ?? null,
-              tps_p50: h?.tps_p50 ?? null,
-              tps_p90: h?.tps_p90 ?? null,
-              zdr: channel.routing_policy?.zdr === true,
-              data_collection:
-                typeof channel.routing_policy?.data_collection === "string"
-                  ? channel.routing_policy.data_collection
-                  : channel.routing_policy?.zdr === true
-                    ? "deny"
-                    : "allow",
-              quantization:
-                typeof channel.routing_policy?.quantization === "string"
-                  ? channel.routing_policy.quantization
-                  : null,
-              pricing: {
-                currency: billingPrice.currency,
-                prompt: decimalPerUnit(billingPrice, "input_tokens"),
-                completion: decimalPerUnit(billingPrice, "output_tokens"),
-                cached_input: decimalPerUnit(billingPrice, "cached_input_tokens"),
-                request: decimalPerUnit(billingPrice, "requests"),
-              },
-            };
-          }),
+          id: model.publicId,
+          name: model.displayName,
+          endpoints,
         },
       });
-    } catch (err) {
-      return metadataErrorResponse(c, "chat", err);
+    } catch (error) {
+      return formatErrorResponse("chat", error, requestId);
     }
   });
 
-  const handleKeyInfo = async (c: Context) => {
+  const inflightKeyMetrics = new Map<string, Promise<KeyMetricsRow | undefined>>();
+  const inflightCreditsWallet = new Map<string, Promise<CreditsWalletRow | undefined>>();
+  const inflightCreditsTotals = new Map<string, Promise<CreditsTotalsRow>>();
+  const creditsTotalsCache = new Map<string, CachedCreditTotals>();
+
+  function putCreditsTotalsCache(orgId: string, entry: CachedCreditTotals): void {
+    if (creditsTotalsCache.has(orgId)) {
+      creditsTotalsCache.delete(orgId);
+    } else if (creditsTotalsCache.size >= CREDITS_TOTALS_CACHE_MAX_ORGS) {
+      const oldest = creditsTotalsCache.keys().next().value;
+      if (oldest !== undefined) creditsTotalsCache.delete(oldest);
+    }
+    creditsTotalsCache.set(orgId, entry);
+  }
+
+  function coalesceInFlight<T>(
+    inflight: Map<string, Promise<T>>,
+    key: string,
+    loader: () => Promise<T>,
+  ): Promise<T> {
+    const existing = inflight.get(key);
+    if (existing) return existing;
+    const promise = loader().finally(() => {
+      if (inflight.get(key) === promise) inflight.delete(key);
+    });
+    inflight.set(key, promise);
+    return promise;
+  }
+
+  const handleKeyInfo = async (c: Context<GatewayHonoEnv>) => {
+    const requestId = crypto.randomUUID();
     try {
-      const { key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
-      const spend = await getApiKeySpend(db, key.id);
-      const spentAtoms = spend?.spent_atoms ?? "0";
-      const reservedAtoms = spend?.reserved_atoms ?? "0";
-      const limitAtoms = key.spend_limit_atoms;
-      const remainingAtoms =
-        limitAtoms !== null
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
+        checkRevocationNow: true,
+      });
+      const currentMs = nowMs();
+      const windowKey = computeSpendWindowKey(apiKey.spendLimitWindow ?? "LIFETIME", currentMs);
+      const keyMetricsCacheKey = `${apiKey.id}:${windowKey}:${apiKey.memberUserId ?? ""}`;
+      const row = await coalesceInFlight(inflightKeyMetrics, keyMetricsCacheKey, async () => {
+        const [loaded] = await db<KeyMetricsRow[]>`
+          SELECT
+            (
+              SELECT b.spent_atoms::text
+              FROM public.api_key_spend_buckets b
+              WHERE b.api_key_id = ${apiKey.id}::uuid
+                AND b.window_key = ${windowKey}
+              LIMIT 1
+            ) AS spent_atoms,
+            (
+              SELECT a.allocated_atoms::text
+              FROM public.enterprise_member_allocations a
+              WHERE ${apiKey.memberUserId}::uuid IS NOT NULL
+                AND a.organization_id = ${apiKey.organizationId}::uuid
+                AND a.user_id = ${apiKey.memberUserId}::uuid
+                AND a.revoked_at IS NULL
+                AND (a.expires_at IS NULL OR a.expires_at > now())
+              LIMIT 1
+            ) AS member_allocated_atoms,
+            (
+              SELECT a.spent_atoms::text
+              FROM public.enterprise_member_allocations a
+              WHERE ${apiKey.memberUserId}::uuid IS NOT NULL
+                AND a.organization_id = ${apiKey.organizationId}::uuid
+                AND a.user_id = ${apiKey.memberUserId}::uuid
+                AND a.revoked_at IS NULL
+                AND (a.expires_at IS NULL OR a.expires_at > now())
+              LIMIT 1
+            ) AS member_spent_atoms
+        `;
+        return loaded;
+      });
+      const spentAtoms =
+        row?.spent_atoms !== null && row?.spent_atoms !== undefined ? BigInt(row.spent_atoms) : 0n;
+      let reservedAtoms = 0n;
+      if (apiKey.spendLimitAtoms !== null) {
+        const keyState = await quotaGuard.inspectKeySpend(apiKey.id, windowKey).catch(() => null);
+        if (keyState) reservedAtoms = keyState.reservedAtoms;
+      }
+      const limitRemainingAtoms =
+        apiKey.spendLimitAtoms !== null
           ? (() => {
-              const rem = BigInt(limitAtoms) - BigInt(spentAtoms) - BigInt(reservedAtoms);
+              const rem = apiKey.spendLimitAtoms - spentAtoms - reservedAtoms;
               return (rem > 0n ? rem : 0n).toString();
             })()
           : null;
+      let memberReservedAtoms = 0n;
+      if (apiKey.memberUserId) {
+        const memState = await quotaGuard
+          .inspectMemberAllocation(apiKey.organizationId, apiKey.memberUserId)
+          .catch(() => null);
+        if (memState) memberReservedAtoms = memState.reservedAtoms;
+      }
+      const memberRemainingAtoms =
+        row?.member_allocated_atoms !== null &&
+        row?.member_allocated_atoms !== undefined &&
+        row?.member_spent_atoms !== null &&
+        row?.member_spent_atoms !== undefined
+          ? (() => {
+              const rem =
+                BigInt(row.member_allocated_atoms) -
+                BigInt(row.member_spent_atoms) -
+                memberReservedAtoms;
+              return (rem > 0n ? rem : 0n).toString();
+            })()
+          : null;
+
       return c.json({
         data: {
-          id: key.id,
-          label: key.name,
-          key_prefix: key.prefix,
-          role: key.role,
-          enabled: key.enabled,
-          models: key.models,
-          operations: key.operations,
-          tags: key.tags ?? [],
-          expires_at: key.expires_at,
-          currency: billingAccount.currency,
-          spend_limit_atoms: limitAtoms,
-          spend_limit_decimal: limitAtoms !== null ? formatAtomsToDecimal(limitAtoms) : null,
-          spend_limit_window: key.spend_limit_window,
-          spent_atoms: spentAtoms,
-          spent_decimal: formatAtomsToDecimal(spentAtoms),
-          reserved_atoms: reservedAtoms,
-          reserved_decimal: formatAtomsToDecimal(reservedAtoms),
-          remaining_atoms: remainingAtoms,
-          remaining_decimal: remainingAtoms !== null ? formatAtomsToDecimal(remainingAtoms) : null,
-          rate_limit: {
-            rpm: key.rpm ?? billingAccount.rpm,
-            tpm: key.tpm ?? billingAccount.tpm,
-            concurrency: billingAccount.concurrency,
-          },
+          id: apiKey.id,
+          label: apiKey.name,
+          key_prefix: apiKey.keyPrefix,
+          organization_id: apiKey.organizationId,
+          currency: apiKey.orgSettlementCurrency,
+          allowed_models: apiKey.allowedModels,
+          tags: [...apiKey.tags],
+          rpm_limit: apiKey.rpmLimit,
+          tpm_limit: apiKey.tpmLimit !== null ? Number(apiKey.tpmLimit) : null,
+          max_concurrency: apiKey.maxConcurrency,
+          limit_atoms: apiKey.spendLimitAtoms !== null ? apiKey.spendLimitAtoms.toString() : null,
+          usage_atoms: spentAtoms.toString(),
+          limit_remaining_atoms: limitRemainingAtoms,
+          limit_window: apiKey.spendLimitWindow,
+          expires_at:
+            apiKey.expiresAtMs !== null ? new Date(apiKey.expiresAtMs).toISOString() : null,
+          member_user_id: apiKey.memberUserId,
+          member_remaining_atoms: memberRemainingAtoms,
         },
       });
-    } catch (err) {
-      return metadataErrorResponse(c, "chat", err);
+    } catch (error) {
+      return formatErrorResponse("chat", error, requestId);
     }
   };
 
-  publicApp.get("/v1/key", handleKeyInfo);
-  publicApp.get("/v1/auth/key", handleKeyInfo);
+  app.get("/v1/key", handleKeyInfo);
+  app.get("/v1/auth/key", handleKeyInfo);
 
-  publicApp.get("/v1/credits", async (c) => {
+  app.get("/v1/credits", async (c) => {
+    const requestId = crypto.randomUUID();
     try {
-      const { key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
-      if (key.enterprise_member_id) {
-        const balance = await proxyDeps.ledger.getEnterpriseBalance(
-          billingAccount.id,
-          key.enterprise_member_id,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
+        checkRevocationNow: true,
+      });
+      if (isRestrictedMemberKey(apiKey)) {
+        throw new GatewayError(
+          403,
+          "forbidden",
+          "Organization credits are restricted to organization owners and administrators",
         );
-        return c.json({
-          data: {
-            currency: billingAccount.currency,
-            total_credits_atoms: balance.member_available_atoms,
-            total_credits_decimal: formatAtomsToDecimal(balance.member_available_atoms),
-            reserved_atoms: balance.member_reserved_atoms,
-            reserved_decimal: formatAtomsToDecimal(balance.member_reserved_atoms),
-            spent_atoms: balance.member_spent_atoms,
-            spent_decimal: formatAtomsToDecimal(balance.member_spent_atoms),
-          },
-        });
       }
-      const wallet = await proxyDeps.ledger.getWallet(billingAccount.id, billingAccount.currency);
-      const availableAtoms = wallet?.available_atoms ?? "0";
-      const reservedAtoms = wallet?.reserved_atoms ?? "0";
-      const spentAtoms = wallet?.spent_atoms ?? "0";
-      const creditLimitAtoms = wallet?.credit_limit_atoms ?? "0";
-      const creditReservedAtoms = wallet?.credit_reserved_atoms ?? "0";
-      const debtAtoms = wallet?.debt_atoms ?? "0";
-      const frozen = Boolean(
-        wallet?.freeze_reason || wallet?.manual_frozen || wallet?.evidence_disputed,
+      const walletRow = await coalesceInFlight(
+        inflightCreditsWallet,
+        apiKey.organizationId,
+        async () => {
+          const [loaded] = await db<CreditsWalletRow[]>`
+            SELECT
+              w.organization_id,
+              w.currency,
+              w.cash_atoms::text,
+              w.balance_version::text,
+              w.frozen_debt,
+              coalesce(g.grant_remaining_atoms, 0)::text AS grant_remaining_atoms,
+              coalesce(s.subscription_remaining_atoms, 0)::text AS subscription_remaining_atoms
+            FROM public.wallets w
+            LEFT JOIN LATERAL (
+              SELECT coalesce(sum(wg.remaining_atoms), 0)::bigint AS grant_remaining_atoms
+              FROM public.wallet_grants wg
+              WHERE wg.organization_id = w.organization_id
+                AND wg.remaining_atoms > 0
+                AND (wg.expires_at IS NULL OR wg.expires_at > now())
+            ) g ON true
+            LEFT JOIN LATERAL (
+              SELECT coalesce(sum(sub.remaining_atoms), 0)::bigint AS subscription_remaining_atoms
+              FROM public.subscriptions sub
+              WHERE sub.organization_id = w.organization_id
+                AND sub.status = 'ACTIVE'
+                AND sub.remaining_atoms > 0
+                AND sub.period_end > now()
+            ) s ON true
+            WHERE w.organization_id = ${apiKey.organizationId}::uuid
+          `;
+          return loaded;
+        },
       );
-      const availableCreditBig =
-        !frozen && BigInt(availableAtoms) > 0n && BigInt(debtAtoms) === 0n
-          ? BigInt(creditLimitAtoms) - BigInt(creditReservedAtoms)
-          : 0n;
-      const availableCreditAtoms = (availableCreditBig > 0n ? availableCreditBig : 0n).toString();
+      if (!walletRow) {
+        throw new GatewayError(404, "wallet_not_found", "Organization wallet not found");
+      }
+
+      let totalCreditsStr: string;
+      let totalUsageStr: string;
+      const balanceVersion = walletRow.balance_version ?? null;
+      if (balanceVersion === null) {
+        totalCreditsStr = walletRow.total_credits_atoms ?? "0";
+        totalUsageStr = walletRow.total_usage_atoms ?? "0";
+      } else {
+        const currentMs = nowMs();
+        const cached = creditsTotalsCache.get(apiKey.organizationId);
+        if (cached && cached.balanceVersion === balanceVersion && cached.expiresAtMs > currentMs) {
+          totalCreditsStr = cached.totalCreditsAtoms;
+          totalUsageStr = cached.totalUsageAtoms;
+        } else {
+          const totalsKey = `${apiKey.organizationId}:${balanceVersion}`;
+          const loadedTotals = await coalesceInFlight(
+            inflightCreditsTotals,
+            totalsKey,
+            async () => {
+              const [totals] = await db<CreditsTotalsRow[]>`
+                SELECT
+                  coalesce(
+                    sum(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms)
+                      FILTER (WHERE wt.kind NOT IN ('USAGE_BATCH', 'CHARGE_REFUND')),
+                    0
+                  )::bigint::text AS total_credits_atoms,
+                  coalesce(
+                    sum(-(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms))
+                      FILTER (WHERE wt.kind IN ('USAGE_BATCH', 'CHARGE_REFUND')),
+                    0
+                  )::bigint::text AS total_usage_atoms
+                FROM public.wallet_transactions wt
+                WHERE wt.organization_id = ${apiKey.organizationId}::uuid
+              `;
+              return {
+                total_credits_atoms:
+                  totals?.total_credits_atoms ?? walletRow.total_credits_atoms ?? "0",
+                total_usage_atoms: totals?.total_usage_atoms ?? walletRow.total_usage_atoms ?? "0",
+              };
+            },
+          );
+          totalCreditsStr = loadedTotals.total_credits_atoms;
+          totalUsageStr = loadedTotals.total_usage_atoms;
+          putCreditsTotalsCache(apiKey.organizationId, {
+            balanceVersion,
+            expiresAtMs: nowMs() + CREDITS_TOTALS_CACHE_TTL_MS,
+            totalCreditsAtoms: totalCreditsStr,
+            totalUsageAtoms: totalUsageStr,
+          });
+        }
+      }
+
+      const cashAtoms = BigInt(walletRow.cash_atoms);
+      const grantRemainingAtoms = BigInt(walletRow.grant_remaining_atoms);
+      const subscriptionRemainingAtoms = BigInt(walletRow.subscription_remaining_atoms);
+      const frozenDebt = walletRow.frozen_debt || cashAtoms < 0n;
+      const availableAtoms = frozenDebt
+        ? 0n
+        : cashAtoms + grantRemainingAtoms + subscriptionRemainingAtoms;
+      const totalCreditsRaw = BigInt(totalCreditsStr);
+      const totalUsageRaw = BigInt(totalUsageStr);
+
       return c.json({
         data: {
-          currency: billingAccount.currency,
-          total_credits_atoms: availableAtoms,
-          total_credits_decimal: formatAtomsToDecimal(availableAtoms),
-          reserved_atoms: reservedAtoms,
-          reserved_decimal: formatAtomsToDecimal(reservedAtoms),
-          spent_atoms: spentAtoms,
-          spent_decimal: formatAtomsToDecimal(spentAtoms),
-          credit_limit_atoms: creditLimitAtoms,
-          credit_limit_decimal: formatAtomsToDecimal(creditLimitAtoms),
-          available_credit_atoms: availableCreditAtoms,
-          available_credit_decimal: formatAtomsToDecimal(availableCreditAtoms),
-          debt_atoms: debtAtoms,
-          debt_decimal: formatAtomsToDecimal(debtAtoms),
-          frozen,
+          organization_id: walletRow.organization_id,
+          currency: walletRow.currency,
+          total_credits_atoms: (totalCreditsRaw > 0n ? totalCreditsRaw : 0n).toString(),
+          total_usage_atoms: (totalUsageRaw > 0n ? totalUsageRaw : 0n).toString(),
+          available_atoms: availableAtoms.toString(),
+          cash_atoms: cashAtoms.toString(),
+          grant_remaining_atoms: grantRemainingAtoms.toString(),
+          subscription_remaining_atoms: subscriptionRemainingAtoms.toString(),
+          frozen_debt: frozenDebt,
         },
       });
-    } catch (err) {
-      return metadataErrorResponse(c, "chat", err);
+    } catch (error) {
+      return formatErrorResponse("chat", error, requestId);
     }
   });
 
-  const handleGenerationLookup = async (c: Context, rawId: string | undefined) => {
+  const handleGeneration = async (c: Context<GatewayHonoEnv>, rawId: string | undefined) => {
+    const requestId = crypto.randomUUID();
     try {
-      const { key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
-      const inputId = rawId?.trim() ?? "";
-      const deliveredId = rawId && rawId.length <= 200 ? rawId : inputId;
-      if (!deliveredId || deliveredId.length > 200) {
-        throw new GatewayError(400, "invalid_request", "Missing generation id");
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
+        checkRevocationNow: true,
+      });
+      const lookupId = rawId?.trim() ?? "";
+      if (!lookupId || lookupId.length > 256) {
+        throw new GatewayError(400, "invalid_request", "Missing or invalid generation id");
       }
-      const strippedGen =
-        inputId.startsWith("gen_") && UUID_RE.test(inputId.slice(4)) ? inputId.slice(4) : null;
-      const fallbackId = strippedGen ?? inputId;
-      const lookup = (id: string) =>
-        logReader.findByResponseOrRequestId(id, billingAccount.id).catch(() => null);
-      const logEntry =
-        (await lookup(deliveredId)) ??
-        (fallbackId && fallbackId !== deliveredId ? await lookup(fallbackId) : null);
-      const resolvedUuid =
-        logEntry?.billing_request_id ??
-        logEntry?.request_id ??
-        strippedGen ??
-        (UUID_RE.test(inputId) ? inputId : null);
-      if (!resolvedUuid) {
+      const strippedGenUuid =
+        lookupId.startsWith("gen_") && UUID_RE.test(lookupId.slice(4)) ? lookupId.slice(4) : null;
+      const lookupUuid = UUID_RE.test(lookupId) ? lookupId : strippedGenUuid;
+
+      const restrictedMemberUserId = isRestrictedMemberKey(apiKey) ? apiKey.memberUserId : null;
+      const rows = lookupUuid
+        ? restrictedMemberUserId !== null
+          ? await db<GenerationRow[]>`
+              SELECT
+                uc.id,
+                uc.request_id,
+                uc.response_id,
+                COALESCE(m.public_id, uc.model_id::text) AS model_public_id,
+                uc.operation,
+                ch.name AS channel_name,
+                uc.input_tokens::text,
+                uc.output_tokens::text,
+                uc.cache_read_tokens::text,
+                uc.reasoning_tokens::text,
+                uc.media_units::text,
+                uc.customer_cost_atoms::text,
+                uc.customer_currency,
+                uc.latency_ms,
+                uc.ttft_ms,
+                COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
+                to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+              FROM public.usage_charges uc
+              LEFT JOIN public.models m ON m.id = uc.model_id
+              LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+              LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
+              WHERE uc.organization_id = ${apiKey.organizationId}::uuid
+                AND uc.member_user_id = ${restrictedMemberUserId}::uuid
+                AND (
+                  uc.request_id = ${lookupUuid}::uuid
+                  OR uc.id = ${lookupUuid}::uuid
+                  OR uc.response_id = ${lookupId}
+                )
+              ORDER BY uc.created_at DESC
+              LIMIT 1
+            `
+          : await db<GenerationRow[]>`
+              SELECT
+                uc.id,
+                uc.request_id,
+                uc.response_id,
+                COALESCE(m.public_id, uc.model_id::text) AS model_public_id,
+                uc.operation,
+                ch.name AS channel_name,
+                uc.input_tokens::text,
+                uc.output_tokens::text,
+                uc.cache_read_tokens::text,
+                uc.reasoning_tokens::text,
+                uc.media_units::text,
+                uc.customer_cost_atoms::text,
+                uc.customer_currency,
+                uc.latency_ms,
+                uc.ttft_ms,
+                COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
+                to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+              FROM public.usage_charges uc
+              LEFT JOIN public.models m ON m.id = uc.model_id
+              LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+              LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
+              WHERE uc.organization_id = ${apiKey.organizationId}::uuid
+                AND (
+                  uc.request_id = ${lookupUuid}::uuid
+                  OR uc.id = ${lookupUuid}::uuid
+                  OR uc.response_id = ${lookupId}
+                )
+              ORDER BY uc.created_at DESC
+              LIMIT 1
+            `
+        : restrictedMemberUserId !== null
+          ? await db<GenerationRow[]>`
+              SELECT
+                uc.id,
+                uc.request_id,
+                uc.response_id,
+                COALESCE(m.public_id, uc.model_id::text) AS model_public_id,
+                uc.operation,
+                ch.name AS channel_name,
+                uc.input_tokens::text,
+                uc.output_tokens::text,
+                uc.cache_read_tokens::text,
+                uc.reasoning_tokens::text,
+                uc.media_units::text,
+                uc.customer_cost_atoms::text,
+                uc.customer_currency,
+                uc.latency_ms,
+                uc.ttft_ms,
+                COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
+                to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+              FROM public.usage_charges uc
+              LEFT JOIN public.models m ON m.id = uc.model_id
+              LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+              LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
+              WHERE uc.organization_id = ${apiKey.organizationId}::uuid
+                AND uc.member_user_id = ${restrictedMemberUserId}::uuid
+                AND uc.response_id = ${lookupId}
+              ORDER BY uc.created_at DESC
+              LIMIT 1
+            `
+          : await db<GenerationRow[]>`
+              SELECT
+                uc.id,
+                uc.request_id,
+                uc.response_id,
+                COALESCE(m.public_id, uc.model_id::text) AS model_public_id,
+                uc.operation,
+                ch.name AS channel_name,
+                uc.input_tokens::text,
+                uc.output_tokens::text,
+                uc.cache_read_tokens::text,
+                uc.reasoning_tokens::text,
+                uc.media_units::text,
+                uc.customer_cost_atoms::text,
+                uc.customer_currency,
+                uc.latency_ms,
+                uc.ttft_ms,
+                COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
+                to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+              FROM public.usage_charges uc
+              LEFT JOIN public.models m ON m.id = uc.model_id
+              LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+              LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
+              WHERE uc.organization_id = ${apiKey.organizationId}::uuid
+                AND uc.response_id = ${lookupId}
+              ORDER BY uc.created_at DESC
+              LIMIT 1
+            `;
+
+      const row = rows[0];
+      if (!row) {
         throw new GatewayError(404, "not_found", "Generation not found");
       }
-      const details = await queries.getRequestBilling(resolvedUuid);
-      const hold = details.hold;
-      const charge = details.charge;
-      const ownerAccountId = charge?.billingAccountId ?? hold?.billingAccountId;
-      if (!ownerAccountId || ownerAccountId !== billingAccount.id) {
-        throw new GatewayError(404, "not_found", "Generation not found");
-      }
-      const ownerMemberId = hold ? hold.enterpriseMemberId : logEntry?.enterprise_member_id;
-      if (key.enterprise_member_id && ownerMemberId !== key.enterprise_member_id) {
-        throw new GatewayError(404, "not_found", "Generation not found");
-      }
-      const usage = (charge?.usage ?? {}) as Record<string, string | undefined>;
-      const prompt =
-        hold?.supplierHolds.at(-1)?.usage_authorization?.cache_evidence === "required" &&
-        usage.input_tokens !== undefined &&
-        usage.cached_input_tokens !== undefined
-          ? String(BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens))
-          : usage.input_tokens;
-      const pending = !charge && (hold?.state === "UNKNOWN" || !!hold?.deliveryWrite);
-      function count(value: string | undefined) {
-        if (value === undefined) return pending ? null : 0;
-        return Number.isSafeInteger(Number(value)) ? Number(value) : null;
-      }
-      const explanation = hold ? explainBilling(hold, charge) : null;
-      const totalCostAtoms = charge?.customerAtoms ?? explanation?.charged_atoms ?? null;
-      const totalCostDecimal =
-        totalCostAtoms === null ? null : formatAtomsToDecimal(totalCostAtoms);
-      const currency = charge?.currency ?? billingAccount.currency;
-      const createdAt = charge?.createdAt ?? hold?.createdAt ?? null;
+      const snapshot = snapshotStore.get();
       return c.json({
         data: {
-          id: resolvedUuid,
-          response_id: logEntry?.response_id ?? null,
-          model: charge?.model ?? hold?.model ?? null,
-          provider_name: logEntry?.channel ?? null,
-          operation: charge?.operation ?? hold?.operation ?? null,
-          status: charge?.outcome ?? hold?.state ?? "UNKNOWN",
-          latency_ms: typeof logEntry?.status !== "number" ? null : logEntry.duration_ms,
-          tokens_prompt: count(hold?.deliveryWrite?.prompt_tokens ?? prompt),
-          tokens_completion: count(usage.output_tokens ?? hold?.deliveryWrite?.output_tokens),
-          tokens_cached: count(usage.cached_input_tokens),
-          tokens_reasoning: count(usage.reasoning_tokens ?? hold?.deliveryWrite?.reasoning_tokens),
-          billing_explanation: explanation,
-          total_cost: totalCostDecimal === null ? null : Number(totalCostDecimal),
-          total_cost_atoms: totalCostAtoms,
-          total_cost_decimal: totalCostDecimal,
-          currency,
-          app_referer: logEntry?.app_referer ?? null,
-          app_title: logEntry?.app_title ?? null,
-          tags: logEntry?.tags ?? [],
-          created_at: createdAt,
+          id: row.id,
+          request_id: row.request_id,
+          response_id: row.response_id,
+          model: row.model_public_id,
+          operation: row.operation,
+          provider_name: row.channel_name,
+          tokens_prompt: Number(row.input_tokens),
+          tokens_completion: Number(row.output_tokens),
+          cached_tokens: Number(row.cache_read_tokens),
+          reasoning_tokens: Number(row.reasoning_tokens),
+          media_units: Number(row.media_units),
+          total_cost_atoms: row.customer_cost_atoms,
+          total_cost: formatAtomsToDecimal(row.customer_cost_atoms, {
+            currency: row.customer_currency,
+            decimalsMap: snapshot.currencyDecimals,
+            trimTrailingZeros: true,
+          }),
+          currency: row.customer_currency,
+          latency_ms: row.latency_ms,
+          ttft_ms: row.ttft_ms,
+          pricing_snapshot: sanitizeCustomerPricingSnapshot(row.pricing_snapshot),
+          created_at: row.created_at,
         },
       });
-    } catch (err) {
-      return metadataErrorResponse(c, "chat", err);
+    } catch (error) {
+      return formatErrorResponse("chat", error, requestId);
     }
   };
 
-  publicApp.get("/v1/generation", (c) => handleGenerationLookup(c, c.req.query("id")));
-  publicApp.get("/v1/generations/:id", (c) => handleGenerationLookup(c, c.req.param("id")));
-
-  publicApp.post("/v1/messages/count_tokens", (c) => countRequestTokens(c, proxyDeps, "messages"));
-  publicApp.post("/v1/responses/input_tokens", (c) =>
-    countRequestTokens(c, proxyDeps, "responses"),
-  );
+  app.get("/v1/generation", (c) => handleGeneration(c, c.req.query("id")));
+  app.get("/v1/generations/:id", (c) => handleGeneration(c, c.req.param("id")));
 }

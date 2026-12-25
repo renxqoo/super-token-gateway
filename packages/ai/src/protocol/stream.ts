@@ -24,6 +24,8 @@ const streamDecoders: Record<Protocol, (context: StreamDecoderContext) => Stream
   gemini: createGeminiStreamDecoder,
 };
 
+const noopPushDelta = () => {};
+
 export type { StreamDelta } from "./stream-encode.ts";
 
 function hasNativePayload(source: Protocol, type: string, body: Record<string, unknown>): boolean {
@@ -74,6 +76,8 @@ export class StreamTranslator {
     return this.terminal && !this.streamFailed;
   }
   holdTerminal = false;
+  private passthroughCreated: number | undefined;
+  private passthroughSequence = 0;
   private readonly nativeChatUsageTail: ReturnType<typeof createNativeChatUsageTail> | undefined;
   constructor(
     readonly source: Protocol,
@@ -88,8 +92,7 @@ export class StreamTranslator {
       responsesToolBindings?: ResponsesToolBindings | undefined;
       thinkingDisplay?: ThinkingDisplay | undefined;
       includeChatUsage?: boolean;
-      meterFrames?: boolean;
-      strictTrailers?: boolean;
+      estimatedInputTokens?: number | undefined;
     } = {},
   ) {
     const maxAggregate = options.maxAggregate ?? 1_048_576;
@@ -105,6 +108,7 @@ export class StreamTranslator {
           options.eagerInputTools,
           options.includeChatUsage === true,
           options.responsesToolBindings,
+          options.estimatedInputTokens,
         )
       : undefined;
     this.decoder = streamDecoders[source]({
@@ -122,11 +126,8 @@ export class StreamTranslator {
         model,
         kind === "openai",
         options.cachePartition,
+        () => (this.passthroughCreated ??= Math.floor(Date.now() / 1000)),
       );
-  }
-
-  private get metersFrames(): boolean {
-    return this.options.meterFrames !== false;
   }
 
   get terminalChatUsageError(): ModelError | undefined {
@@ -138,9 +139,7 @@ export class StreamTranslator {
   }
 
   private meter(...args: Parameters<StreamUsage["consume"]>) {
-    return this.metersFrames
-      ? this.metering.observeTerminalChatUsage(() => this.metering.consume(...args))
-      : undefined;
+    return this.metering.observeTerminalChatUsage(() => this.metering.consume(...args));
   }
 
   private failProviderStream(): never {
@@ -215,8 +214,7 @@ export class StreamTranslator {
       if (
         isNamedStreamFailure(rawType) ||
         !isConversationTrailer(this.source, body, this.kind) ||
-        (finishMarker !== undefined &&
-          (this.options.strictTrailers || finishMarker !== this.finishMarker))
+        (finishMarker !== undefined && finishMarker !== this.finishMarker)
       )
         this.failTrailingFrame();
       const metering = this.meter(body, {
@@ -228,8 +226,11 @@ export class StreamTranslator {
         aliasedCacheWrites,
         aliasedUsage,
       });
+      const encodedTrailer = this.converter
+        ? undefined
+        : encodeSameProtocolEvent(this.source, this.model, false, event, body);
       return {
-        chunks: this.converter ? [] : [encodeSSE(body)],
+        chunks: encodedTrailer ? [encodedTrailer] : [],
         terminal: true,
         ...metering,
       };
@@ -255,19 +256,28 @@ export class StreamTranslator {
     }
     if (
       completedBefore &&
-      (!finishes || this.options.strictTrailers) &&
-      !isConversationTrailer(this.source, body, this.kind, rawType, !this.options.strictTrailers)
+      !finishes &&
+      !isConversationTrailer(this.source, body, this.kind, rawType, true)
     )
       this.failTrailingFrame();
     const chatWasCompleted = this.metering.chatChoiceFinished;
     const previousOutputChunks = this.observedOutput.chunks;
     const omitReasoning = this.options.thinkingDisplay === "omitted";
     let deltas: StreamDelta[] | undefined;
-    const decoded = this.decoder.decode(event, body, rawType, trackSourceContent, (delta) => {
-      if (delta.type === "reasoning" && omitReasoning) return;
-      if (delta.type !== "tool" && delta.text.length === 0) return;
-      (deltas ??= []).push(delta);
-    });
+    const collectDeltas = Boolean(this.converter || trackSourceContent);
+    const decoded = this.decoder.decode(
+      event,
+      body,
+      rawType,
+      trackSourceContent,
+      collectDeltas
+        ? (delta) => {
+            if (delta.type === "reasoning" && omitReasoning) return;
+            if (delta.type !== "tool" && delta.text.length === 0) return;
+            (deltas ??= []).push(delta);
+          }
+        : noopPushDelta,
+    );
     this.hasNamedTool ||= decoded.hasNamedTool === true;
     const nonTextOutput = decoded.nonTextOutput;
     const hasNewOutput =
@@ -305,6 +315,16 @@ export class StreamTranslator {
         decoded.closedBlock,
       );
     } else {
+      if (this.source === "chat") {
+        if (
+          this.passthroughCreated === undefined &&
+          typeof body.created === "number" &&
+          Number.isFinite(body.created)
+        ) {
+          this.passthroughCreated = body.created;
+        }
+        this.passthroughCreated ??= Math.floor(Date.now() / 1000);
+      }
       if (this.nativeChatUsageTail?.observe(event, body, metering?.finalOutputUsageFrame === true))
         return { chunks, terminal: decoded.terminal, ...metering };
       const encoded = encodeSameProtocolEvent(
@@ -316,6 +336,23 @@ export class StreamTranslator {
         this.kind === "openai" && (metering?.inlineChatUsageFrame || decoded.terminal)
           ? this.metering.usage
           : undefined,
+        {
+          chatCreated: this.passthroughCreated,
+          assignSequenceNumber:
+            this.source === "responses"
+              ? (current) => {
+                  if (
+                    typeof current === "number" &&
+                    Number.isSafeInteger(current) &&
+                    current >= this.passthroughSequence
+                  ) {
+                    this.passthroughSequence = current + 1;
+                    return undefined;
+                  }
+                  return this.passthroughSequence++;
+                }
+              : undefined,
+        },
       );
       if (encoded) chunks.push(encoded);
     }
@@ -350,7 +387,7 @@ export class StreamTranslator {
   }
 
   assertComplete(): void {
-    if (this.metersFrames) this.metering.assertFinalUsage();
+    this.metering.assertFinalUsage();
     if (!this.terminal || this.failed)
       throw new ModelError(502, "stream_truncated", "Cannot finalize incomplete stream");
   }

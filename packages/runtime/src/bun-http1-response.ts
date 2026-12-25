@@ -11,14 +11,44 @@ import {
   FAST_BUFFER_MAX,
 } from "./bun-http1-codec.ts";
 import { GatewayError } from "@gateway/contracts";
-import { markUpstream } from "./transport-timing.ts";
-import {
-  createGunzip,
-  createInflate,
-  createBrotliDecompress,
-  createZstdDecompress,
-} from "node:zlib";
 import { PassThrough, Readable, pipeline } from "node:stream";
+import {
+  canDecompressEncodings,
+  createDecompressionChain,
+  parseContentEncodings,
+} from "./http-response-decode.ts";
+import { markUpstream } from "./transport-timing.ts";
+
+const STREAM_HIGH_WATER_BYTES = 256 * 1024;
+
+type PausableSocket = Bun.Socket<PooledConn> & {
+  pause?: () => void;
+  resume?: () => void;
+};
+
+function pauseSocket(conn: PooledConn): void {
+  if (conn.readPaused || conn.closed) return;
+  const sock = conn.socket as PausableSocket | null;
+  if (!sock || typeof sock.pause !== "function") return;
+  conn.readPaused = true;
+  try {
+    sock.pause();
+  } catch {
+    conn.readPaused = false;
+  }
+}
+
+function resumeSocket(conn: PooledConn): void {
+  if (!conn.readPaused || conn.closed) return;
+  conn.readPaused = false;
+  const sock = conn.socket as PausableSocket | null;
+  if (!sock || typeof sock.resume !== "function") return;
+  try {
+    sock.resume();
+  } catch {
+    void 0;
+  }
+}
 
 function tryDecodeCompleteChunked(
   buf: Buffer,
@@ -98,10 +128,13 @@ export function createHttp1ResponseHandler({
         cancelActiveExchange(conn, ex);
         return;
       }
-      ex.zlibInput.write(chunk);
+      if (!ex.zlibInput.write(chunk)) pauseSocket(conn);
     } else if (ex.streamController) {
       try {
         ex.streamController.enqueue(chunk);
+        if (ex.streamController.desiredSize !== null && ex.streamController.desiredSize <= 0) {
+          pauseSocket(conn);
+        }
       } catch {
         cancelActiveExchange(conn, ex);
       }
@@ -440,12 +473,13 @@ export function createHttp1ResponseHandler({
       return;
     }
 
-    const encodings = parsed.contentEncoding
-      ? parsed.contentEncoding
-          .split(",")
-          .map((value) => value.trim().toLowerCase())
-          .filter((value) => value && value !== "identity")
-      : [];
+    let encodings: string[];
+    try {
+      encodings = parseContentEncodings(parsed.contentEncoding);
+    } catch (err) {
+      failExchange(conn, ex, err);
+      return;
+    }
 
     const isSse = /^text\/event-stream(?:\s*;|$)/i.test(parsed.contentType);
     if (encodings.length === 0 && isSse && ex.fastMode && ex.resolveFast) {
@@ -490,15 +524,7 @@ export function createHttp1ResponseHandler({
       return;
     }
 
-    const decompressors = {
-      gzip: createGunzip,
-      "x-gzip": createGunzip,
-      deflate: createInflate,
-      br: createBrotliDecompress,
-      zstd: createZstdDecompress,
-    };
-
-    if (encodings.length > 0 && encodings.every((value) => Object.hasOwn(decompressors, value))) {
+    if (canDecompressEncodings(encodings)) {
       let outputHeaders: Headers;
       try {
         outputHeaders =
@@ -520,9 +546,7 @@ export function createHttp1ResponseHandler({
         return;
       }
       const input = new PassThrough();
-      const streams = encodings
-        .reverse()
-        .map((value) => decompressors[value as keyof typeof decompressors]());
+      const streams = createDecompressionChain(encodings);
       const tail = streams.at(-1)!;
       const webBody = Readable.toWeb(tail, {
         strategy: { highWaterMark: 16384, size: (chunk: Uint8Array) => chunk.byteLength },
@@ -540,6 +564,9 @@ export function createHttp1ResponseHandler({
           cancelActiveExchange(conn, ex);
         }
       });
+      input.on("drain", () => {
+        if (!ex.finished && ex.zlibInput === input) resumeSocket(conn);
+      });
       input.once("close", () => {
         if (!ex.finished && ex.zlibInput === input) {
           cancelActiveExchange(conn, ex);
@@ -553,14 +580,23 @@ export function createHttp1ResponseHandler({
     }
 
     if (!isChunked && contentLen < 0) ex.connectionClose = true;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        ex.streamController = controller;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          ex.streamController = controller;
+        },
+        pull() {
+          if (!ex.finished && conn.exchange === ex) resumeSocket(conn);
+        },
+        cancel() {
+          cancelActiveExchange(conn, ex);
+        },
       },
-      cancel() {
-        cancelActiveExchange(conn, ex);
+      {
+        highWaterMark: STREAM_HIGH_WATER_BYTES,
+        size: (chunk) => chunk?.byteLength ?? 0,
       },
-    });
+    );
     const res = createResponse(conn, ex, stream, parsed.status, parsed.headers);
     if (!res) return;
     ex.settledHeader = true;

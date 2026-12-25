@@ -2,233 +2,152 @@ rule_files:
   - alerts.yml
 evaluation_interval: 15s
 tests:
-  - name: Adaptive routing incompatibility alerts per model and cluster across replicas
+  - name: StgWorkerPartitionRunwayLow fires below 2 months and clears once runway recovers
     interval: 15s
     input_series:
-      - series: 'gateway_adaptive_routing_decisions_total{job="stg-gateway",stg_cluster="ledger",instance="a",model="active-chat",mode="active",decision="incompatible"}'
-        values: "1+1x8"
-      - series: 'gateway_adaptive_routing_decisions_total{job="stg-gateway",stg_cluster="ledger",instance="b",model="active-chat",mode="active",decision="incompatible"}'
-        values: "1+2x8"
-      - series: 'gateway_adaptive_routing_decisions_total{job="stg-gateway",stg_cluster="ledger",instance="a",model="warmup-chat",mode="observe",decision="insufficient"}'
-        values: "1+1x8"
+      - series: 'stg_worker_partition_runway_months{job="stg-worker",stg_cluster="gateway-prod",instance="127.0.0.1:8082"}'
+        values: "1+0x23 3+0x8"
     alert_rule_test:
-      - eval_time: 30s
-        alertname: STGAdaptiveRoutingIncompatible
+      - eval_time: 3m
+        alertname: StgWorkerPartitionRunwayLow
         exp_alerts: []
-      - eval_time: 2m
-        alertname: STGAdaptiveRoutingIncompatible
-        exp_alerts:
-          - exp_labels: { stg_cluster: ledger, model: active-chat, mode: active, severity: warning }
-            exp_annotations:
-              {
-                summary: Gateway suspended adaptive ranking for an incompatible model configuration,
-              }
-  - name: Gateway outage follows cluster readiness, including missing samples
-    interval: 15s
-    input_series:
-      - series: 'gateway_ready{job="stg-gateway",stg_cluster="degraded",instance="a"}'
-        values: "0+0x8"
-      - series: 'gateway_ready{job="stg-gateway",stg_cluster="degraded",instance="b"}'
-        values: "1+0x8"
-      - series: 'gateway_ready{job="stg-gateway",stg_cluster="outage",instance="a"}'
-        values: "0+0x8"
-      - series: 'up{job="stg-gateway",stg_cluster="missing",instance="a"}'
-        values: "0+0x8"
-    alert_rule_test:
-      - eval_time: 1m
-        alertname: STGGatewayUnavailable
-        exp_alerts:
-          - exp_labels: { stg_cluster: outage, severity: critical }
-            exp_annotations: { summary: No ready Gateway for the ledger cluster }
-          - exp_labels: { stg_cluster: missing, severity: critical }
-            exp_annotations: { summary: No ready Gateway for the ledger cluster }
-  - name: Leader count detects missing leaders and split brain
-    interval: 15s
-    input_series:
-      - series: 'stg_worker_leader{job="stg-worker",stg_cluster="healthy",instance="a"}'
-        values: "1+0x8"
-      - series: 'stg_worker_leader{job="stg-worker",stg_cluster="healthy",instance="b"}'
-        values: "0+0x8"
-      - series: 'stg_worker_leader{job="stg-worker",stg_cluster="split",instance="a"}'
-        values: "1+0x8"
-      - series: 'stg_worker_leader{job="stg-worker",stg_cluster="split",instance="b"}'
-        values: "1+0x8"
-      - series: 'up{job="stg-worker",stg_cluster="missing",instance="a"}'
-        values: "0+0x8"
-    alert_rule_test:
-      - eval_time: 1m
-        alertname: STGWorkerLeaderCount
-        exp_alerts:
-          - exp_labels: { stg_cluster: missing, severity: critical }
-            exp_annotations: { summary: Ledger cluster should have exactly one Worker leader }
-          - exp_labels: { stg_cluster: split, severity: critical }
-            exp_annotations: { summary: Ledger cluster should have exactly one Worker leader }
-  - name: Old holds aggregate by instance and standby does not duplicate alarms
-    interval: 15s
-    input_series:
-      - series: 'stg_worker_leader{job="stg-worker",stg_cluster="ledger",instance="a"}'
-        values: "1+0x12"
-      - series: 'stg_worker_leader{job="stg-worker",stg_cluster="ledger",instance="b"}'
-        values: "0+0x12"
-      - series: 'stg_worker_expired_hold_timestamp_seconds{job="stg-worker",stg_cluster="ledger",instance="a"}'
-        values: "1+0x12"
-      - series: 'stg_worker_expired_supplier_lease_timestamp_seconds{job="stg-worker",stg_cluster="ledger",instance="a"}'
-        values: "2+0x12"
-      - series: 'stg_worker_expired_hold_timestamp_seconds{job="stg-worker",stg_cluster="ledger",instance="b"}'
-        values: "1+0x12"
-    alert_rule_test:
-      - eval_time: 2m
-        alertname: STGExpiredFundsPending
-        exp_alerts:
-          - exp_labels: { job: stg-worker, instance: a, stg_cluster: ledger, severity: critical }
-            exp_annotations: { summary: Expired ledger hold or lease still awaits recovery }
-  - name: Disabled and empty outboxes do not alarm
-    interval: 15s
-    input_series:
-      - series: 'stg_worker_leader{instance="active"}'
-        values: "1+0x16"
-      - series: 'stg_worker_leader{instance="disabled"}'
-        values: "1+0x16"
-      - series: 'stg_worker_leader{instance="empty"}'
-        values: "1+0x16"
-      - series: 'stg_worker_outbox_enabled{instance="active"}'
-        values: "1+0x16"
-      - series: 'stg_worker_outbox_enabled{instance="disabled"}'
-        values: "0+0x16"
-      - series: 'stg_worker_outbox_enabled{instance="empty"}'
-        values: "1+0x16"
-      - series: 'stg_worker_outbox_head_timestamp_seconds{instance="active"}'
-        values: "1+0x16"
-      - series: 'stg_worker_outbox_head_timestamp_seconds{instance="disabled"}'
-        values: "1+0x16"
-      - series: 'stg_worker_outbox_head_timestamp_seconds{instance="empty"}'
-        values: "0+0x16"
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: STGOutboxBacklog
-        exp_alerts:
-          - exp_labels: { instance: active, severity: warning }
-            exp_annotations: { summary: Business webhook outbox consumer has an overdue event }
-  - name: Anomaly notifications require a fresh enabled Console and deduplicate replicas
-    interval: 15s
-    input_series:
-      - series: 'stg_console_usage_monitor_open_findings{job="stg-console",instance="a",stg_cluster="notify",rule="MAX_OUTPUT"}'
-        values: "1+0x16"
-      - series: 'stg_console_usage_monitor_open_findings{job="stg-console",instance="b",stg_cluster="notify",rule="MAX_OUTPUT"}'
-        values: "2+0x16"
-      - series: 'stg_console_usage_monitor_open_findings{job="stg-console",instance="a",stg_cluster="observation",rule="MAX_OUTPUT"}'
-        values: "1+0x16"
-      - series: 'stg_console_usage_monitor_open_findings{job="stg-console",instance="a",stg_cluster="stale",rule="MAX_OUTPUT"}'
-        values: "1+0x16"
-      - series: 'stg_console_usage_monitor_notifications_enabled{job="stg-console",instance="a",stg_cluster="notify"}'
-        values: "1+0x16"
-      - series: 'stg_console_usage_monitor_notifications_enabled{job="stg-console",instance="b",stg_cluster="notify"}'
-        values: "1+0x16"
-      - series: 'stg_console_usage_monitor_notifications_enabled{job="stg-console",instance="a",stg_cluster="observation"}'
-        values: "0+0x16"
-      - series: 'stg_console_usage_monitor_notifications_enabled{job="stg-console",instance="a",stg_cluster="stale"}'
-        values: "1+0x16"
-      - series: 'stg_console_usage_monitor_last_tick_timestamp_seconds{job="stg-console",instance="a",stg_cluster="notify"}'
-        values: "1+15x16"
-      - series: 'stg_console_usage_monitor_last_tick_timestamp_seconds{job="stg-console",instance="b",stg_cluster="notify"}'
-        values: "1+15x16"
-      - series: 'stg_console_usage_monitor_last_tick_timestamp_seconds{job="stg-console",instance="a",stg_cluster="observation"}'
-        values: "1+15x16"
-      - series: 'stg_console_usage_monitor_last_tick_timestamp_seconds{job="stg-console",instance="a",stg_cluster="stale"}'
-        values: "1+0x16"
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: STGUpstreamUsageAnomaly
-        exp_alerts:
-          - exp_labels: { stg_cluster: notify, rule: MAX_OUTPUT, severity: warning }
-            exp_annotations: { summary: Settled upstream usage requires platform review }
-  - name: Usage monitoring reports stalled processing and skipped coverage
-    interval: 15s
-    input_series:
-      - series: 'stg_console_usage_monitor_enabled{job="stg-console",instance="a",stg_cluster="idle"}'
-        values: "1+0x28"
-      - series: 'stg_console_usage_monitor_enabled{job="stg-console",instance="a",stg_cluster="backlog"}'
-        values: "1+0x28"
-      - series: 'stg_console_usage_monitor_last_tick_timestamp_seconds{job="stg-console",instance="a",stg_cluster="idle"}'
-        values: "0+0x28"
-      - series: 'stg_console_usage_monitor_last_tick_timestamp_seconds{job="stg-console",instance="a",stg_cluster="backlog"}'
-        values: "1+15x28"
-      - series: 'stg_console_usage_monitor_oldest_due_timestamp_seconds{job="stg-console",instance="a",stg_cluster="backlog"}'
-        values: "1+0x28"
-      - series: 'stg_console_usage_monitor_coverage_gaps{job="stg-console",instance="a",stg_cluster="gap"}'
-        values: "0+0x28"
-      - series: 'stg_console_usage_monitor_last_skip_timestamp_seconds{job="stg-console",instance="a",stg_cluster="gap"}'
-        values: "1+0x28"
-    alert_rule_test:
-      - eval_time: 7m
-        alertname: STGUsageMonitorCoverageGap
-        exp_alerts:
-          - exp_labels: { stg_cluster: gap, severity: warning }
-            exp_annotations: { summary: Upstream usage monitoring has incomplete window coverage }
-      - eval_time: 7m
-        alertname: STGUsageMonitorStale
-        exp_alerts:
-          - exp_labels: { job: stg-console, instance: a, stg_cluster: idle, severity: warning }
-            exp_annotations:
-              { summary: Upstream usage monitoring has stalled evaluation or backlog }
-          - exp_labels: { job: stg-console, instance: a, stg_cluster: backlog, severity: warning }
-            exp_annotations:
-              { summary: Upstream usage monitoring has stalled evaluation or backlog }
-
-  - name: failed Console scrape pages even without monitor metrics and clears on recovery
-    interval: 15s
-    input_series:
-      - series: 'up{job="stg-console",instance="console-a",stg_cluster="test"}'
-        values: "1 0+0x7 1+0x4"
-      - series: 'up{job="stg-console",instance="console-b",stg_cluster="test"}'
-        values: "1+0x12"
-    alert_rule_test:
-      - eval_time: 1m30s
-        alertname: STGInstanceScrapeFailed
+      - eval_time: 5m30s
+        alertname: StgWorkerPartitionRunwayLow
         exp_alerts:
           - exp_labels:
-              job: stg-console
-              instance: console-a
-              stg_cluster: test
+              job: stg-worker
+              stg_cluster: gateway-prod
+              instance: "127.0.0.1:8082"
+              severity: critical
+            exp_annotations:
+              summary: usage_charges future partition runway fell below 2 months
+      - eval_time: 7m
+        alertname: StgWorkerPartitionRunwayLow
+        exp_alerts: []
+  - name: StgWorkerNoLeader fires when no replica holds leadership and clears on election
+    interval: 15s
+    input_series:
+      - series: 'stg_worker_is_leader{job="stg-worker",stg_cluster="gateway-prod",instance="a"}'
+        values: "0+0x7 1+0x4"
+      - series: 'stg_worker_is_leader{job="stg-worker",stg_cluster="gateway-prod",instance="b"}'
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StgWorkerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: No active Worker leader holds the PostgreSQL advisory lock
+      - eval_time: 2m30s
+        alertname: StgWorkerNoLeader
+        exp_alerts: []
+  - name: StgWorkerSplitBrain fires if two replicas report leader simultaneously
+    interval: 15s
+    input_series:
+      - series: 'stg_worker_is_leader{job="stg-worker",stg_cluster="gateway-prod",instance="a"}'
+        values: "1+0x8"
+      - series: 'stg_worker_is_leader{job="stg-worker",stg_cluster="gateway-prod",instance="b"}'
+        values: "1+0x8"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StgWorkerSplitBrain
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: More than one Worker instance reports leadership
+  - name: StgGatewayDown and StgConsoleDown fire when all cluster replicas are unreachable
+    interval: 15s
+    input_series:
+      - series: 'up{job="stg-gateway",stg_cluster="degraded",instance="a"}'
+        values: "0+0x12"
+      - series: 'up{job="stg-gateway",stg_cluster="degraded",instance="b"}'
+        values: "1+0x12"
+      - series: 'up{job="stg-gateway",stg_cluster="outage",instance="a"}'
+        values: "0+0x12"
+      - series: 'up{job="stg-console",stg_cluster="outage",instance="a"}'
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StgGatewayDown
+        exp_alerts:
+          - exp_labels:
+              stg_cluster: outage
+              severity: critical
+            exp_annotations:
+              summary: No reachable Gateway instance in cluster
+      - eval_time: 1m30s
+        alertname: StgConsoleDown
+        exp_alerts:
+          - exp_labels:
+              stg_cluster: outage
+              severity: critical
+            exp_annotations:
+              summary: No reachable Console API instance in cluster
+      - eval_time: 1m30s
+        alertname: StgInstanceScrapeFailed
+        exp_alerts:
+          - exp_labels:
+              job: stg-gateway
+              stg_cluster: degraded
+              instance: a
               severity: warning
             exp_annotations:
               summary: Gateway, Worker or Console metrics endpoint is unreachable
-      - eval_time: 2m30s
-        alertname: STGInstanceScrapeFailed
-        exp_alerts: []
-  - name: Points refund alerts follow actual backlog age and clear when the queue drains
+          - exp_labels:
+              job: stg-gateway
+              stg_cluster: outage
+              instance: a
+              severity: warning
+            exp_annotations:
+              summary: Gateway, Worker or Console metrics endpoint is unreachable
+          - exp_labels:
+              job: stg-console
+              stg_cluster: outage
+              instance: a
+              severity: warning
+            exp_annotations:
+              summary: Gateway, Worker or Console metrics endpoint is unreachable
+  - name: StgGatewayHigh5xxRate alerts when 5xx ratio exceeds 2 percent over 100+ requests
     interval: 15s
     input_series:
-      - series: 'stg_console_points_refund_oldest_timestamp_seconds{job="stg-console",stg_cluster="ledger",instance="a",state="READY"}'
-        values: "60+0x79 0+0x200"
-      - series: 'stg_console_points_refund_oldest_timestamp_seconds{job="stg-console",stg_cluster="ledger",instance="b",state="READY"}'
-        values: "0+0x280"
-      - series: 'stg_console_points_refunds_overdue{job="stg-console",stg_cluster="ledger",instance="a",state="DEBITING"}'
-        values: "0+0x247 1+0x19 0+0x13"
-      - series: 'stg_console_points_refunds_overdue{job="stg-console",stg_cluster="ledger",instance="b",state="DEBITING"}'
-        values: "0+0x280"
+      - series: 'stg_gateway_requests_total{job="stg-gateway",stg_cluster="gateway-prod",instance="a",operation="chat",status="200"}'
+        values: "0+90x40"
+      - series: 'stg_gateway_requests_total{job="stg-gateway",stg_cluster="gateway-prod",instance="a",operation="chat",status="502"}'
+        values: "0+10x40"
+      - series: 'stg_gateway_requests_total{job="stg-gateway",stg_cluster="low-volume",instance="a",operation="chat",status="500"}'
+        values: "0+1x40"
     alert_rule_test:
-      - eval_time: 15m
-        alertname: STGPointsRefundBacklog
-        exp_alerts: []
-      - eval_time: 18m
-        alertname: STGPointsRefundBacklog
+      - eval_time: 6m
+        alertname: StgGatewayHigh5xxRate
         exp_alerts:
-          - exp_labels: { stg_cluster: ledger, state: READY, severity: warning }
+          - exp_labels:
+              stg_cluster: gateway-prod
+              severity: warning
             exp_annotations:
-              summary: A points refund has been pending more than 15 minutes (READY)
-      - eval_time: 21m
-        alertname: STGPointsRefundBacklog
-        exp_alerts: []
-      - eval_time: 1h
-        alertname: STGPointsRefundOverdue
-        exp_alerts: []
-      - eval_time: 1h4m
-        alertname: STGPointsRefundOverdue
+              summary: Gateway 5xx error ratio exceeds 2 percent
+  - name: StgGatewaySettlementErrors and StgWorkerSoftBudgetDisabled fire immediately on counter increase
+    interval: 15s
+    input_series:
+      - series: 'stg_gateway_settlement_errors_total{job="stg-gateway",stg_cluster="gateway-prod",instance="a"}'
+        values: "0 1+0x8"
+      - series: 'stg_worker_soft_budget_disables_total{job="stg-worker",stg_cluster="gateway-prod",instance="a"}'
+        values: "0 1+0x8"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StgGatewaySettlementErrors
         exp_alerts:
-          - exp_labels: { stg_cluster: ledger, state: DEBITING, severity: critical }
+          - exp_labels:
+              stg_cluster: gateway-prod
+              severity: critical
             exp_annotations:
-              summary: A points refund has been pending more than one hour (DEBITING)
-      - eval_time: 1h9m
-        alertname: STGPointsRefundOverdue
-        exp_alerts: []
+              summary: Gateway micro-batch settlement encountered commit errors
+      - eval_time: 1m
+        alertname: StgWorkerSoftBudgetDisabled
+        exp_alerts:
+          - exp_labels:
+              stg_cluster: gateway-prod
+              severity: warning
+            exp_annotations:
+              summary: Worker auto-disabled one or more channels after soft budget exceeded

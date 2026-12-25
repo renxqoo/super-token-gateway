@@ -1,5 +1,6 @@
 import { dimensions, operations, type Dimension } from "@gateway/ai/values";
 import { SERVICE_POINTS } from "../money.ts";
+import { compileFormulaSpec } from "./formula-ast.ts";
 import {
   isDecimalString,
   isNonNegIntString,
@@ -240,6 +241,20 @@ export function validateRateCard(card: RateCard, options?: { requireCeilings?: b
   if (card.cliff) validateCliff(card.cliff);
   if (card.progressive) validateProgressive(card.progressive);
   if (card.matrix) validateMatrix(card.matrix);
+  if (card.formula) {
+    const hasStructured =
+      Object.keys(card.rates).length > 0 ||
+      card.reasoning_rate !== undefined ||
+      card.cliff !== undefined ||
+      (card.progressive !== undefined && Object.keys(card.progressive).length > 0) ||
+      (card.matrix !== undefined && card.matrix.length > 0);
+    if (hasStructured) {
+      throw new TypeError(
+        "Formula rate cards cannot also specify structured rates/cliff/progressive/matrix",
+      );
+    }
+    compileFormulaSpec(card.formula, card.side);
+  }
   validateChargeBounds(card.min_charge_atoms, card.max_charge_atoms);
 
   for (const [dim, val] of Object.entries(card.ceilings)) {
@@ -350,10 +365,10 @@ function validateTimeWindow(window: TimeWindow): void {
     window.start_minute < 0 ||
     window.start_minute >= 1440 ||
     window.end_minute < 0 ||
-    window.end_minute >= 1440 ||
+    window.end_minute > 1440 ||
     window.start_minute === window.end_minute
   ) {
-    throw new TypeError("TimeWindow requires valid non-empty minute boundaries in [0, 1439]");
+    throw new TypeError("TimeWindow requires valid non-empty minute boundaries in [0, 1440]");
   }
   if (window.days_of_week !== undefined) {
     if (!Array.isArray(window.days_of_week) || window.days_of_week.length === 0) {
@@ -427,6 +442,22 @@ export function validatePriceModifier(
     if (modifier.match.side !== undefined && modifier.match.side !== modifier.rate_card.side) {
       throw new TypeError("EXACT_RATE_CARD modifier match.side must match rate_card.side");
     }
+    if (
+      modifier.rate_card.model !== undefined &&
+      modifier.rate_card.model !== "*" &&
+      modifier.match.model !== modifier.rate_card.model
+    ) {
+      throw new TypeError("EXACT_RATE_CARD modifier match.model must match rate_card.model");
+    }
+    if (
+      modifier.rate_card.operation !== undefined &&
+      modifier.rate_card.operation !== "*" &&
+      modifier.match.operation !== modifier.rate_card.operation
+    ) {
+      throw new TypeError(
+        "EXACT_RATE_CARD modifier match.operation must match rate_card.operation",
+      );
+    }
     validateRateCard(modifier.rate_card, options);
   }
 }
@@ -456,5 +487,8 @@ export function validatePricingSnapshot(snapshot: PricingSnapshot): void {
   if (snapshot.fx_rate) {
     const fx = parseRational(snapshot.fx_rate);
     if (fx.numerator <= 0n) throw new TypeError("Snapshot fx_rate must be positive");
+  }
+  if (snapshot.atom_fx_rate) {
+    parseDerivedPositiveRational(snapshot.atom_fx_rate);
   }
 }

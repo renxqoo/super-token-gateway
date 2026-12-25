@@ -7,6 +7,6 @@
     "check": "bun check --no-script"
   },
   "dependencies": {
-    "hono": "4.13.17"
+    "hono": "5.0.4"
   }
 }

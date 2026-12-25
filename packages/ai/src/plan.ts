@@ -1,24 +1,13 @@
-import { joinBase } from "./provider/endpoint-url.ts";
-import { isConversationalOperation } from "./values/vocabulary.ts";
 import { ModelError } from "./values/errors.ts";
 import type { Operation, Protocol } from "./values/vocabulary.ts";
 import { supportsProviderTaskQuery } from "./provider/config.ts";
 import { getProviderStreamFraming } from "./provider/stream-framing.ts";
-import { prepareProviderPayload, prepareWasmProviderPayload } from "./provider/request.ts";
+import { prepareProviderPayload } from "./provider/request.ts";
 import { validateProviderPayload } from "./provider/request-validation.ts";
-import { sanitizeProviderHeaders } from "./provider/guards.ts";
+import { filterAnthropicBetaHeader, sanitizeProviderHeaders } from "./provider/guards.ts";
 import { selectEndpointPath } from "./provider/declarative.ts";
 import { planProviderTokenCount } from "./provider/token-count.ts";
-import {
-  ProviderCapacityError,
-  ProviderPluginFaultError,
-  requireWasmHooks,
-  type ResolvedProvider,
-  type WasmCallContext,
-  type WasmProvider,
-  type WasmProviderHooks,
-  type WasmProviderRequestOutput,
-} from "./provider/resolved.ts";
+import type { ResolvedProvider } from "./provider/resolved.ts";
 import { stringifyExact } from "./protocol/json.ts";
 import { measureRequestInputTokens } from "./protocol/characters.ts";
 import { validateRequestPolicy } from "./protocol/policy.ts";
@@ -50,6 +39,7 @@ export type PrepareUpstreamOptions = {
   signer: RequestSigner;
   operation: Operation;
   clientBody: Record<string, unknown>;
+  clientHeaders?: Headers | Readonly<Record<string, string>> | undefined;
   outputBound?: number;
   multipartEntries?: readonly [string, string | File][];
   isStream: boolean;
@@ -57,7 +47,7 @@ export type PrepareUpstreamOptions = {
   alreadyValidated?: boolean;
   meteredValidation?: MeteredValidationOptions;
   estimateInputTokens?: boolean;
-  wasmHooks?: WasmProviderHooks;
+  includeTokenCount?: boolean;
   tenantId?: string;
   traceparent?: string;
   unboundProviderRelease?: boolean;
@@ -153,63 +143,6 @@ function validateProviderDraft(
   }
 }
 
-async function invokeWasmRequest(
-  binding: ProviderBinding<WasmProvider>,
-  operation: Operation,
-  isStream: boolean,
-  payload: Record<string, unknown>,
-  hooks: WasmProviderHooks | undefined,
-  context: WasmCallContext,
-): Promise<WasmProviderRequestOutput> {
-  return requireWasmHooks(hooks).adaptRequest(
-    {
-      operation,
-      upstream_model: binding.upstreamModel,
-      stream: isStream,
-      client_protocol: isConversationalOperation(operation) ? operation : null,
-      body: payload,
-      headers: sanitizeProviderHeaders(binding.overrides.extra_headers),
-    },
-    context,
-  );
-}
-
-function applyWasmRequest(
-  binding: ProviderBinding<WasmProvider>,
-  adapted: WasmProviderRequestOutput,
-  headers: Headers,
-  operation: Operation,
-  isStream: boolean,
-  upstreamProtocol: Protocol | null,
-  outputBound: number | undefined,
-): { url: URL; body: Record<string, unknown> } {
-  const { overrides } = binding;
-  const url = joinBase(
-    binding.baseUrl,
-    selectEndpointPath(overrides.path_override, isStream) ?? adapted.path,
-  );
-  for (const [k, v] of Object.entries(adapted.query ?? {})) {
-    url.searchParams.set(k, v);
-  }
-  for (const [k, v] of Object.entries(overrides.query_params)) {
-    url.searchParams.set(k, v);
-  }
-  for (const [k, v] of Object.entries(adapted.headers ?? {})) {
-    headers.set(k, v);
-  }
-  return {
-    url,
-    body: prepareWasmProviderPayload(
-      binding.resolved,
-      overrides,
-      adapted.body,
-      operation,
-      upstreamProtocol,
-      outputBound,
-    ),
-  };
-}
-
 function prepareJsonPayload(
   options: Omit<PrepareUpstreamOptions, "signal">,
   plan: ProviderBinding,
@@ -282,7 +215,7 @@ function imageInputBound(
   endpoint: URL | undefined,
   payload: Record<string, unknown>,
 ): number | undefined {
-  if (!protocol || !endpoint || binding.resolved.kind !== "DECLARATIVE") return;
+  if (!protocol || !endpoint) return;
   const rule = binding.overrides.modelProfile?.input_image_tokens?.[protocol];
   if (!rule || (rule.endpoints && !rule.endpoints.includes(endpoint.origin + endpoint.pathname)))
     return;
@@ -317,12 +250,49 @@ function measurePlannedInput(
       operation: options.operation,
       upstreamProtocol,
       usageDialect: resolved.config.usage_dialect,
-      allowReservation: resolved.kind === "DECLARATIVE" && options.estimateInputTokens === true,
+      allowReservation: options.estimateInputTokens === true,
       controls: overrides.textInputControls,
       imageTokenLimit: imageInputBound(options, upstreamProtocol, endpoint, payload),
       original: original && !Object.hasOwn(payload, inputField) ? original : undefined,
       countBody,
     });
+}
+
+function readClientHeader(
+  headers: Headers | Readonly<Record<string, string>> | undefined,
+  name: string,
+): string | null {
+  if (!headers) return null;
+  if (headers instanceof Headers) return headers.get(name);
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return null;
+}
+
+function applyClientBetaHeader(
+  headers: Record<string, string>,
+  clientHeaders: Headers | Readonly<Record<string, string>> | undefined,
+  effectiveProtocol: Operation,
+): boolean {
+  if (effectiveProtocol !== "messages" || !clientHeaders) return false;
+  const rawBeta = readClientHeader(clientHeaders, "anthropic-beta");
+  if (!rawBeta) return false;
+  let existingKey: string | undefined;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "anthropic-beta") {
+      existingKey = key;
+      break;
+    }
+  }
+  const existingValue = existingKey ? headers[existingKey] : undefined;
+  const merged = filterAnthropicBetaHeader(rawBeta, existingValue);
+  if (!merged) return false;
+  headers[existingKey ?? "anthropic-beta"] = merged;
+  return true;
 }
 
 export function planDeclarativeRequest(
@@ -331,7 +301,6 @@ export function planDeclarativeRequest(
   const { binding: plan, signer, operation, clientBody, multipartEntries, isStream } = options;
   if (multipartEntries && isMultipartOperation(operation)) return null;
   const { resolved, overrides: mergedOverrides, extraHeaderEntries, staticEndpoints } = plan;
-  if (resolved.kind !== "DECLARATIVE") return null;
   const auth = resolved.config.auth;
 
   if (plan.requestPolicy) validateRequestPolicy(clientBody, plan.requestPolicy);
@@ -348,7 +317,10 @@ export function planDeclarativeRequest(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const measureInput = measurePlannedInput(options, upstreamProtocol, url);
+  const measureInput =
+    options.estimateInputTokens === true
+      ? measurePlannedInput(options, upstreamProtocol, url)
+      : undefined;
   const {
     payload,
     droppedFields,
@@ -369,10 +341,12 @@ export function planDeclarativeRequest(
     headers[pair[0]] = pair[1];
   }
   if (ruleHeaders) Object.assign(headers, ruleHeaders);
+  const hasClientBeta = applyClientBetaHeader(
+    headers,
+    options.clientHeaders,
+    upstreamProtocol ?? operation,
+  );
   headers["content-type"] = "application/json";
-  const tokenCount = mergedOverrides.tokenCount
-    ? planProviderTokenCount(plan, operation, upstreamProtocol, url, headers, payload)
-    : undefined;
   let secretValid = true;
   if (auth.scheme === "bearer" || auth.scheme === "header") {
     const authHeader = signer.staticHeader(auth);
@@ -381,15 +355,23 @@ export function planDeclarativeRequest(
       headers[authHeader.name] = authHeader.value;
     }
   }
+  const tokenCount =
+    options.includeTokenCount !== false && mergedOverrides.tokenCount
+      ? planProviderTokenCount(plan, operation, upstreamProtocol, url, headers, payload)
+      : undefined;
 
   const body = stringifyExact(payload);
   options.onPreparedJson?.(payload);
-  const inputMeasurement = measureInput(payload, body, tokenCount?.body);
+  const inputMeasurement = measureInput?.(payload, body, tokenCount?.body);
   const request: PreparedUpstreamRequest = {
     url,
     headers,
     headersValidated:
-      extraHeaderEntries.length === 0 && !ruleHeaders && auth.scheme !== "header" && secretValid,
+      extraHeaderEntries.length === 0 &&
+      !ruleHeaders &&
+      !hasClientBeta &&
+      auth.scheme !== "header" &&
+      secretValid,
     body,
     outputLimit: observedOutputLimit(payload, upstreamProtocol ?? options.operation),
     ...(inputMeasurement && { inputMeasurement }),
@@ -420,10 +402,27 @@ export function planDeclarativeRequest(
       const signedHeaders = new Headers(headers);
       const bytes = encoder.encode(body);
       await signer.sign(auth, { url: signedUrl, headers: signedHeaders, body: bytes }, signal);
+      let signedTokenCount = tokenCount;
+      if (tokenCount) {
+        const tcUrl = new URL(tokenCount.url.href);
+        const tcHeaders = new Headers(tokenCount.headers);
+        const tcBytes = encoder.encode(tokenCount.body);
+        await signer.sign(auth, { url: tcUrl, headers: tcHeaders, body: tcBytes }, signal);
+        signedTokenCount = {
+          ...tokenCount,
+          url: tcUrl,
+          headers: {
+            ...Object.fromEntries(tcHeaders.entries()),
+            accept: tcHeaders.get("accept") ?? tokenCount.headers.accept,
+            "content-type": tcHeaders.get("content-type") ?? tokenCount.headers["content-type"],
+          },
+        };
+      }
       return {
         ...request,
         url: signedUrl,
         headers: signedHeaders,
+        ...(signedTokenCount && { tokenCount: signedTokenCount }),
         headersValidated: false,
         body: bytes,
       };
@@ -442,7 +441,6 @@ export async function prepareUpstreamRequest(
     clientBody,
     multipartEntries,
     isStream,
-    wasmHooks,
     traceparent,
     signal,
   } = options;
@@ -452,7 +450,6 @@ export async function prepareUpstreamRequest(
   if (plan.requestPolicy) validateRequestPolicy(clientBody, plan.requestPolicy);
 
   const { resolved, overrides: mergedOverrides } = plan;
-  const upstreamProtocol = plannedProtocol(plan, operation, isStream);
   const usageDialect = resolved.config.usage_dialect;
   const streamFraming = isStream ? plan.streamFraming : getProviderStreamFraming();
 
@@ -477,83 +474,10 @@ export async function prepareUpstreamRequest(
       usageDialect,
       streamFraming,
       resolvedProvider: resolved,
-      ...(wasmHooks && { wasmHooks }),
       mergedOverrides,
       droppedFields: [],
     };
   }
 
-  headers.set("content-type", "application/json");
-  const measureInput = measurePlannedInput(options, upstreamProtocol);
-  const {
-    payload,
-    droppedFields,
-    aliases,
-    eagerInputTools,
-    responsesToolBindings,
-    thinkingDisplay,
-    preservation,
-  } = prepareJsonPayload(options, plan, upstreamProtocol);
-
-  if (resolved.kind !== "WASM")
-    throw new ModelError(502, "provider_adapter_failed", "Missing declarative request plan");
-  const wasmPlan = plan as ProviderBinding<WasmProvider>;
-  let wasmOut: WasmProviderRequestOutput;
-  try {
-    wasmOut = await invokeWasmRequest(wasmPlan, operation, isStream, payload, wasmHooks, {
-      ...(options.tenantId ? { tenantId: options.tenantId } : {}),
-      signal,
-    });
-  } catch (err) {
-    if (err instanceof ProviderCapacityError) {
-      throw new ModelError(503, "provider_capacity_unavailable", err.message);
-    }
-    if (err instanceof ProviderPluginFaultError) {
-      throw new ModelError(502, "provider_plugin_fault", err.message);
-    }
-    if (err instanceof ModelError) throw err;
-    throw new ModelError(
-      502,
-      "provider_adapter_failed",
-      err instanceof Error ? err.message : "WASM provider adapt_request failed",
-    );
-  }
-  const { url, body: finalBody } = applyWasmRequest(
-    wasmPlan,
-    wasmOut,
-    headers,
-    operation,
-    isStream,
-    upstreamProtocol,
-    options.outputBound,
-  );
-  if (upstreamProtocol !== null || resolved.config.base_dialect !== "passthrough") {
-    validatePreparedPayload(finalBody, plan, upstreamProtocol, options, preservation);
-  }
-  const body = stringifyExact(finalBody);
-  const bodyBytes = encoder.encode(body);
-  const inputMeasurement = measureInput(finalBody, body);
-
-  assertProviderDestination(plan.baseUrl, url);
-  await signer.sign(resolved.config.auth, { url, headers, body: bodyBytes }, signal);
-  options.onPreparedJson?.(finalBody);
-
-  return {
-    url,
-    headers,
-    body: bodyBytes,
-    outputLimit: observedOutputLimit(finalBody, upstreamProtocol ?? operation),
-    ...(inputMeasurement && { inputMeasurement }),
-    upstreamProtocol,
-    usageDialect,
-    streamFraming,
-    resolvedProvider: resolved,
-    ...(wasmHooks && { wasmHooks }),
-    mergedOverrides,
-    droppedFields,
-    ...(aliases && { parameterAliases: aliases }),
-    ...(eagerInputTools && { eagerInputTools }),
-    ...(responsesToolBindings && { responsesToolBindings }),
-    ...(thinkingDisplay && { thinkingDisplay }),
-  };
+  throw new ModelError(502, "provider_adapter_failed", "Missing declarative request plan");
 }

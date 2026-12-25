@@ -37,8 +37,6 @@ export const providerRetryKinds = [
 export type ProviderRetryKind = (typeof providerRetryKinds)[number];
 export const providerHealthScopes = ["route", "channel", "account"] as const;
 export type ProviderHealthScope = (typeof providerHealthScopes)[number];
-export const wasmProviderHooks = ["adapt_request", "adapt_response", "adapt_stream_event"] as const;
-export type WasmProviderHook = (typeof wasmProviderHooks)[number];
 export const pricingAttributeKeys = [
   "size",
   "quality",
@@ -50,6 +48,10 @@ export const pricingAttributeKeys = [
   "has_audio",
   "response_format",
   "voice",
+  "reasoning_effort",
+  "thinking_mode",
+  "speed",
+  "inference_geo",
 ] as const;
 export type PricingAttributeKey = (typeof pricingAttributeKeys)[number];
 export type UsageCachePartition = {
@@ -146,6 +148,18 @@ export function capabilitiesForOperations(
   return modelCapabilities.filter((capability) => declared.has(capability));
 }
 
+const operationSet = new Set<string>(operations);
+const capabilitySet = new Set<string>(modelCapabilities);
+
+export function normalizeModelCapabilities(raw: readonly string[] | null): string[] {
+  if (!raw || raw.length === 0) return capabilitiesForOperations(["chat"]);
+  const directCaps = raw.filter((item) => capabilitySet.has(item));
+  const ops = raw.filter((item): item is Operation => operationSet.has(item));
+  const derived = ops.length > 0 ? capabilitiesForOperations(ops) : [];
+  const combined = new Set([...directCaps, ...derived]);
+  return combined.size > 0 ? [...combined] : [...raw];
+}
+
 export const dimensions = [
   "input_tokens",
   "output_tokens",
@@ -236,3 +250,18 @@ export function modalitiesForOperations(modelOperations: readonly Operation[]): 
   }
   return { input, output };
 }
+
+export type ParameterPolicy = {
+  allowed_parameters?: string[] | undefined;
+  blocked_parameters?: string[] | undefined;
+  parameter_ranges?:
+    Record<string, { minimum?: number | undefined; maximum?: number | undefined }> | undefined;
+  parameter_values?: Record<string, string[]> | undefined;
+};
+
+type RequestParameterPolicy = Omit<ParameterPolicy, "parameter_values">;
+
+export type RequestPolicy = RequestParameterPolicy & {
+  conversion_mode?: "strict" | "compat" | undefined;
+  upstream?: Partial<Record<Protocol, ParameterPolicy>> | undefined;
+};

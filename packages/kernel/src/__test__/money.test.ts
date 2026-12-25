@@ -1,13 +1,30 @@
 import { expect, test } from "bun:test";
 import {
-  AMOUNT_DECIMALS,
+  CURRENCY_DECIMALS,
   DomainError,
+  MAX_LUA_SAFE_ATOMS,
   calculateCompiledCostAtoms,
   compilePricing,
+  compileRatingPlan,
+  convertPointsToUsdAtoms,
+  convertUsdPricingToPoints,
+  convertUsdToPointsAtoms,
+  currencyDecimals,
+  evaluateMargin,
+  evaluateSnapshotAtoms,
   formatAtomsToDecimal,
+  isLuaSafeAtoms,
+  isSettlementCurrency,
   parseDecimalToAtoms,
+  perMillionRateToAtomRational,
+  perUnitRateToAtomRational,
+  pricingFromPerMillionRates,
   quoteReservation,
+  resolvePricingSnapshot,
+  usdToPointsAtomFxRate,
   type Pricing,
+  type RateCard,
+  type SettlementCurrency,
 } from "../index.ts";
 import type { Usage } from "@gateway/ai/values";
 
@@ -162,36 +179,264 @@ test("integral tariff terms and fractional duration share one final rounding", (
   ).toBe("3");
 });
 
-test("18-decimal fixed-point parsing and formatting preserve exact financial precision without float loss", () => {
-  expect(AMOUNT_DECIMALS).toBe(18);
+test("explicit USD (9), CNY (9), POINTS (6), and custom currency fixed-point parsing and formatting preserve exact precision without implicit defaults", () => {
+  expect(CURRENCY_DECIMALS).toEqual({ USD: 9, CNY: 9, POINTS: 6 });
+  expect(currencyDecimals("USD")).toBe(9);
+  expect(currencyDecimals("CNY")).toBe(9);
+  expect(currencyDecimals("POINTS")).toBe(6);
+  expect(currencyDecimals("EUR", { EUR: 9 })).toBe(9);
+  expect(isSettlementCurrency("USD")).toBe(true);
+  expect(isSettlementCurrency("CNY")).toBe(true);
+  expect(isSettlementCurrency("POINTS")).toBe(true);
+  expect(isSettlementCurrency("EUR")).toBe(true);
+  expect(isSettlementCurrency("usd")).toBe(false);
+  expect(isSettlementCurrency("US")).toBe(false);
+  expect(isSettlementCurrency("TOOLONGCCY")).toBe(false);
+  expect(() => currencyDecimals("EUR" as SettlementCurrency)).toThrow(TypeError);
 
-  expect(parseDecimalToAtoms("1")).toBe("1000000000000000000");
-  expect(parseDecimalToAtoms("12.345")).toBe("12345000000000000000");
-  expect(parseDecimalToAtoms("0.000000000000000001")).toBe("1");
-  expect(parseDecimalToAtoms("99999999999999999999.999999999999999999")).toBe("9".repeat(38));
-  expect(parseDecimalToAtoms("-0.000000000000000001", { allowNegative: true })).toBe("-1");
-  expect(parseDecimalToAtoms("0", { allowZero: true })).toBe("0");
+  expect(parseDecimalToAtoms("1", { currency: "USD" })).toBe("1000000000");
+  expect(parseDecimalToAtoms("12.345", { currency: "USD" })).toBe("12345000000");
+  expect(parseDecimalToAtoms("0.000000001", { currency: "USD" })).toBe("1");
+  expect(parseDecimalToAtoms("-0.000000001", { currency: "USD", allowNegative: true })).toBe("-1");
+  expect(parseDecimalToAtoms("0", { currency: "USD", allowZero: true })).toBe("0");
+  expect(() => parseDecimalToAtoms("0.0000000001", { currency: "USD" })).toThrow(RangeError);
 
-  expect(() => parseDecimalToAtoms("0")).toThrow();
-  expect(() => parseDecimalToAtoms("-1")).toThrow();
-  expect(() => parseDecimalToAtoms("-0", { allowNegative: true, allowZero: true })).toThrow();
-  expect(() => parseDecimalToAtoms("0.0000000000000000001")).toThrow();
-  expect(() => parseDecimalToAtoms("1e5")).toThrow();
-  expect(() => parseDecimalToAtoms(" 1.0")).toThrow();
-  expect(() => parseDecimalToAtoms("100000000000000000000")).toThrow();
+  expect(parseDecimalToAtoms("1", { currency: "POINTS" })).toBe("1000000");
+  expect(parseDecimalToAtoms("12.345", { currency: "POINTS" })).toBe("12345000");
+  expect(parseDecimalToAtoms("0.000001", { currency: "POINTS" })).toBe("1");
+  expect(parseDecimalToAtoms("-0.000001", { currency: "POINTS", allowNegative: true })).toBe("-1");
+  expect(parseDecimalToAtoms("0", { currency: "POINTS", allowZero: true })).toBe("0");
+  expect(() => parseDecimalToAtoms("0.0000001", { currency: "POINTS" })).toThrow(RangeError);
 
-  expect(formatAtomsToDecimal("12345000000000000000")).toBe("12.345000000000000000");
-  expect(formatAtomsToDecimal("1")).toBe("0.000000000000000001");
-  expect(formatAtomsToDecimal("-1")).toBe("-0.000000000000000001");
-  expect(formatAtomsToDecimal("0")).toBe("0.000000000000000000");
-  expect(formatAtomsToDecimal("9".repeat(38))).toBe("99999999999999999999.999999999999999999");
+  expect(parseDecimalToAtoms("99999999999999999999.999999999999999999", { decimals: 18 })).toBe(
+    "9".repeat(38),
+  );
+  expect(() => parseDecimalToAtoms("0", { currency: "USD" })).toThrow(RangeError);
+  expect(() => parseDecimalToAtoms("-1", { currency: "USD" })).toThrow(RangeError);
+  expect(() =>
+    parseDecimalToAtoms("-0", { currency: "USD", allowNegative: true, allowZero: true }),
+  ).toThrow(TypeError);
+  expect(() => parseDecimalToAtoms("1e5", { currency: "USD" })).toThrow(TypeError);
+  expect(() => parseDecimalToAtoms(" 1.0", { currency: "USD" })).toThrow(TypeError);
+  expect(() => parseDecimalToAtoms("100000000000000000000", { decimals: 18 })).toThrow(RangeError);
+  expect(() => parseDecimalToAtoms("1", {} as unknown as { currency: SettlementCurrency })).toThrow(
+    TypeError,
+  );
+  expect(() =>
+    parseDecimalToAtoms("1", {
+      currency: "USD",
+      decimals: 9,
+    } as unknown as { currency: SettlementCurrency }),
+  ).toThrow(TypeError);
+
+  expect(formatAtomsToDecimal("12345000000", { currency: "USD" })).toBe("12.345000000");
+  expect(formatAtomsToDecimal("1", { currency: "USD" })).toBe("0.000000001");
+  expect(formatAtomsToDecimal("-1", { currency: "USD" })).toBe("-0.000000001");
+  expect(formatAtomsToDecimal("0", { currency: "USD" })).toBe("0.000000000");
   expect(
-    formatAtomsToDecimal("12345000000000000000", { trimTrailingZeros: true, minDecimals: 2 }),
+    formatAtomsToDecimal("12345000000", {
+      currency: "USD",
+      trimTrailingZeros: true,
+      minDecimals: 2,
+    }),
   ).toBe("12.345");
   expect(
-    formatAtomsToDecimal("12000000000000000000", { trimTrailingZeros: true, minDecimals: 2 }),
+    formatAtomsToDecimal("12000000000", {
+      currency: "USD",
+      trimTrailingZeros: true,
+      minDecimals: 2,
+    }),
   ).toBe("12.00");
-  expect(formatAtomsToDecimal("12345678900000000000", { fixedDecimals: 4 })).toBe("12.3456");
+  expect(formatAtomsToDecimal("12345678900", { currency: "USD", fixedDecimals: 4 })).toBe(
+    "12.3456",
+  );
+
+  expect(formatAtomsToDecimal(12_345_000n, { currency: "POINTS" })).toBe("12.345000");
+  expect(formatAtomsToDecimal(1n, { currency: "POINTS" })).toBe("0.000001");
+  expect(formatAtomsToDecimal(12_345_000n, { currency: "POINTS", trimTrailingZeros: true })).toBe(
+    "12.345",
+  );
+  expect(formatAtomsToDecimal("9".repeat(38), { decimals: 18 })).toBe(
+    "99999999999999999999.999999999999999999",
+  );
+});
+
+test("MAX_LUA_SAFE_ATOMS defines the exact 52-bit IEEE-754 safe integer bound for Redis Lua", () => {
+  expect(MAX_LUA_SAFE_ATOMS).toBe(4_503_599_627_370_495n);
+  expect(MAX_LUA_SAFE_ATOMS).toBe((1n << 52n) - 1n);
+  expect(BigInt(Number(MAX_LUA_SAFE_ATOMS))).toBe(MAX_LUA_SAFE_ATOMS);
+  expect(Number.isSafeInteger(Number(MAX_LUA_SAFE_ATOMS))).toBe(true);
+  expect(isLuaSafeAtoms(0n)).toBe(true);
+  expect(isLuaSafeAtoms(MAX_LUA_SAFE_ATOMS)).toBe(true);
+  expect(isLuaSafeAtoms(-MAX_LUA_SAFE_ATOMS)).toBe(true);
+  expect(isLuaSafeAtoms(MAX_LUA_SAFE_ATOMS + 1n)).toBe(false);
+  expect(isLuaSafeAtoms(-MAX_LUA_SAFE_ATOMS - 1n)).toBe(false);
+});
+
+test("convertUsdToPointsAtoms and convertPointsToUsdAtoms perform exact integer scaling with ceil and floor rounding", () => {
+  expect(convertUsdToPointsAtoms(0n, 1000n, "ceil")).toBe(0n);
+  expect(convertUsdToPointsAtoms(0n, 1000n, "floor")).toBe(0n);
+  expect(convertUsdToPointsAtoms(1_000_000_000n, 1000n)).toBe(1_000_000_000n);
+  expect(convertUsdToPointsAtoms(1_000_000_000n, 500n)).toBe(500_000_000n);
+  expect(convertUsdToPointsAtoms(1_000_000_000n, 1n)).toBe(1_000_000n);
+  expect(convertUsdToPointsAtoms(2_500_000_000n, 100n)).toBe(250_000_000n);
+
+  expect(convertUsdToPointsAtoms(1n, 100n, "ceil")).toBe(1n);
+  expect(convertUsdToPointsAtoms(1n, 100n, "floor")).toBe(0n);
+  expect(convertUsdToPointsAtoms(1n, 100n)).toBe(1n);
+  expect(convertUsdToPointsAtoms(10n, 100n, "ceil")).toBe(1n);
+  expect(convertUsdToPointsAtoms(10n, 100n, "floor")).toBe(1n);
+  expect(convertUsdToPointsAtoms(11n, 100n, "ceil")).toBe(2n);
+  expect(convertUsdToPointsAtoms(11n, 100n, "floor")).toBe(1n);
+
+  const largeUsdAtoms = MAX_LUA_SAFE_ATOMS;
+  expect(convertUsdToPointsAtoms(largeUsdAtoms, 500n, "floor")).toBe(
+    (largeUsdAtoms * 500n) / 1000n,
+  );
+  expect(convertUsdToPointsAtoms(largeUsdAtoms, 500n, "ceil")).toBe(
+    (largeUsdAtoms * 500n + 999n) / 1000n,
+  );
+
+  expect(convertPointsToUsdAtoms(0n, 500n)).toBe(0n);
+  expect(convertPointsToUsdAtoms(500_000_000n, 500n)).toBe(1_000_000_000n);
+  expect(convertPointsToUsdAtoms(1_000_000_000n, 1000n)).toBe(1_000_000_000n);
+  expect(convertPointsToUsdAtoms(1n, 300n, "floor")).toBe(3n);
+  expect(convertPointsToUsdAtoms(1n, 300n, "ceil")).toBe(4n);
+
+  expect(() => convertUsdToPointsAtoms(-1n, 1000n)).toThrow(RangeError);
+  expect(() => convertUsdToPointsAtoms(100n, 0n)).toThrow(RangeError);
+  expect(() => convertUsdToPointsAtoms(100n, -5n)).toThrow(RangeError);
+  expect(() => convertPointsToUsdAtoms(-1n, 1000n)).toThrow(RangeError);
+  expect(() => convertPointsToUsdAtoms(100n, 0n)).toThrow(RangeError);
+});
+
+test("sub-nanodollar per-1M-token rational pricing stays exact in USD (9) and POINTS (6) with single settlement ceil", () => {
+  expect(perMillionRateToAtomRational("3", "USD")).toEqual({ numerator: "3000", denominator: "1" });
+  expect(perMillionRateToAtomRational("0.001", "USD")).toEqual({
+    numerator: "1",
+    denominator: "1",
+  });
+  expect(perMillionRateToAtomRational("0.0005", "USD")).toEqual({
+    numerator: "1",
+    denominator: "2",
+  });
+  expect(perMillionRateToAtomRational("0.0001", "USD")).toEqual({
+    numerator: "1",
+    denominator: "10",
+  });
+  expect(perMillionRateToAtomRational("0.000001", "USD")).toEqual({
+    numerator: "1",
+    denominator: "1000",
+  });
+  expect(perMillionRateToAtomRational("1/3000", "USD")).toEqual({
+    numerator: "1",
+    denominator: "3",
+  });
+  expect(perMillionRateToAtomRational("0.5", "POINTS")).toEqual({
+    numerator: "1",
+    denominator: "2",
+  });
+  expect(perMillionRateToAtomRational("0.0005", "POINTS")).toEqual({
+    numerator: "1",
+    denominator: "2000",
+  });
+  expect(perUnitRateToAtomRational("0.04", "USD")).toEqual({
+    numerator: "40000000",
+    denominator: "1",
+  });
+  expect(perUnitRateToAtomRational("40", "POINTS")).toEqual({
+    numerator: "40000000",
+    denominator: "1",
+  });
+
+  const subNanoUsdPricing = pricingFromPerMillionRates("USD", {
+    input_tokens: "0.0005",
+    output_tokens: "0.0008",
+    cached_input_tokens: "0.00005",
+  });
+  const compiledUsd = compilePricing(subNanoUsdPricing);
+  expect(
+    calculateCompiledCostAtoms(
+      { input_tokens: "1000000", output_tokens: "0", cached_input_tokens: "0" },
+      compiledUsd,
+    ),
+  ).toBe(500_000n);
+  expect(formatAtomsToDecimal(500_000n, { currency: "USD" })).toBe("0.000500000");
+  expect(
+    calculateCompiledCostAtoms({ input_tokens: "1", cached_input_tokens: "1" }, compiledUsd),
+  ).toBe(1n);
+  expect(calculateCompiledCostAtoms({ input_tokens: "1", output_tokens: "1" }, compiledUsd)).toBe(
+    2n,
+  );
+  expect(
+    calculateCompiledCostAtoms(
+      { input_tokens: "1000", output_tokens: "500", cached_input_tokens: "2000" },
+      compiledUsd,
+    ),
+  ).toBe(1000n);
+
+  const pointsPricing = convertUsdPricingToPoints(subNanoUsdPricing, 100n);
+  expect(pointsPricing.currency).toBe("POINTS");
+  expect(pointsPricing.rates.input_tokens).toEqual({ numerator: "1", denominator: "20" });
+  const compiledPoints = compilePricing(pointsPricing);
+  expect(
+    calculateCompiledCostAtoms({ input_tokens: "1000000", output_tokens: "0" }, compiledPoints),
+  ).toBe(50_000n);
+  expect(formatAtomsToDecimal(50_000n, { currency: "POINTS" })).toBe("0.050000");
+  expect(calculateCompiledCostAtoms({ input_tokens: "1" }, compiledPoints)).toBe(1n);
+
+  const fx = usdToPointsAtomFxRate(500n);
+  expect(fx).toEqual({ numerator: "1", denominator: "2" });
+  const nominalFx = { numerator: "500", denominator: "1" };
+  const usdCard: RateCard = {
+    id: "ultra-cheap-usd",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "nano",
+    operation: "chat",
+    rates: subNanoUsdPricing.rates,
+    ceilings: { input_tokens: "1000000", output_tokens: "1000000", cached_input_tokens: "1000000" },
+  };
+  const plan = compileRatingPlan({
+    rateCards: [usdCard],
+    fxRates: [
+      {
+        id: "fx-usd-points-500",
+        base_currency: "USD",
+        quote_currency: "POINTS",
+        rate: nominalFx,
+        effective_from: "2026-01-01T00:00:00Z",
+      },
+    ],
+  });
+  const snapshot = resolvePricingSnapshot(plan, {
+    side: "CUSTOMER",
+    model: "nano",
+    operation: "chat",
+    currency: "POINTS",
+    rated_at: "2026-12-08T00:00:00Z",
+  });
+  expect(snapshot.fx_rate).toEqual(nominalFx);
+  expect(snapshot.atom_fx_rate).toEqual(fx);
+  expect(
+    evaluateSnapshotAtoms(snapshot, {
+      input_tokens: "1000000",
+      output_tokens: "0",
+      cached_input_tokens: "0",
+    }),
+  ).toBe(250_000n);
+
+  const margin = evaluateMargin({
+    customerCurrency: "POINTS",
+    customerAtoms: 600_000_000n,
+    supplierCurrency: "USD",
+    supplierAtoms: 1_000_000_000n,
+    supplierToCustomerFx: nominalFx,
+  });
+  expect(margin.comparable).toBe(true);
+  expect(margin.normalized_supplier_atoms).toBe(500_000_000n);
+  expect(margin.gross_margin_atoms).toBe(100_000_000n);
 });
 
 test("calculateCompiledCostAtoms stays exact across fast-path, BigInt, multi-dimension, zero-rate, and NUMERIC(38,0) boundaries", () => {

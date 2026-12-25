@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { decodeResponse, encodeResponse } from "../response.ts";
 import type { Protocol } from "../../values/vocabulary.ts";
-import { extractUsage, SSEParser, StreamTranslator } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
+import { extractUsage } from "../../index.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
 function feedEvent(translator: StreamTranslator, body: Record<string, unknown>, event?: string) {

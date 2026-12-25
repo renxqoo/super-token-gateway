@@ -4,26 +4,26 @@ import type {
   AuthSchemeConfig,
   BinaryResponseOperation,
   Operation,
+  ParameterPolicy,
   PricingAttributeKey,
   Protocol,
   ProviderHealthScope,
   ProviderRetryKind,
+  RequestPolicy,
   StreamFraming,
   UsageAliasTarget,
   UsageCachePartition,
   UsageDialect,
-  WasmProviderHook,
   WireDialect,
 } from "../values/vocabulary.ts";
 
-export type { AuthSchemeConfig, StreamFraming, UsageAliasTarget, WireDialect };
-
-export type ParameterPolicy = {
-  allowed_parameters?: string[] | undefined;
-  blocked_parameters?: string[] | undefined;
-  parameter_ranges?:
-    Record<string, { minimum?: number | undefined; maximum?: number | undefined }> | undefined;
-  parameter_values?: Record<string, string[]> | undefined;
+export type {
+  AuthSchemeConfig,
+  ParameterPolicy,
+  RequestPolicy,
+  StreamFraming,
+  UsageAliasTarget,
+  WireDialect,
 };
 
 export type ReasoningProfile =
@@ -71,13 +71,6 @@ export type ConditionalParameterPolicy = {
   path: string;
   values: string[];
   policy: ParameterPolicy;
-};
-
-type RequestParameterPolicy = Omit<ParameterPolicy, "parameter_values">;
-
-export type RequestPolicy = RequestParameterPolicy & {
-  conversion_mode?: "strict" | "compat" | undefined;
-  upstream?: Partial<Record<Protocol, ParameterPolicy>> | undefined;
 };
 
 export type BodyTransformArrayItem = {
@@ -306,24 +299,7 @@ export type DeclarativeProviderConfig = {
   async_task_config?: AsyncTaskProviderConfig;
 };
 
-export type WasmProviderConfig = {
-  base_dialect: WireDialect;
-  usage_dialect: UsageDialect;
-  stream_framing?: StreamFraming;
-  auth: AuthSchemeConfig;
-  extra_headers?: Record<string, string>;
-  error_diagnostics?: ProviderErrorDiagnostics;
-  hooks: WasmProviderHook[];
-  request_input?: "client";
-  model_profiles?: Record<string, ProviderModelProfile>;
-  async_task_config?: AsyncTaskProviderConfig;
-  grants?: "extract_usage"[];
-  fuel_budget?: number;
-  max_memory_bytes?: number;
-  failure_policy?: "FAIL_CLOSED";
-};
-
-export type ProviderPluginConfig = DeclarativeProviderConfig | WasmProviderConfig;
+export type ProviderPluginConfig = DeclarativeProviderConfig;
 
 export type ProviderAdapterOverrides = {
   extra_headers?: Record<string, string>;

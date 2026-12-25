@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as nodeCrypto from "node:crypto";
 import { generateKeyPairSync, verify } from "node:crypto";
 import {
   VertexTokens,
@@ -219,4 +220,227 @@ test("AWS signing binds the GET method of an empty-body task status query", () =
   expect(headers.get("authorization")).toContain(
     "Signature=e86f126a1fe92c17b3a1353954be4d6ffdacc8b8cdcc5e7f6fab9516bffe3ca0",
   );
+});
+
+test("symptom: VertexTokens.get re-parses RSA private key and credential JSON on cache hit and token refresh", async () => {
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const secret = JSON.stringify({
+    type: "service_account",
+    client_email: "hotpath@example.invalid",
+    private_key: pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+  });
+  let now = Date.UTC(2026, 5, 1, 0, 0, 0);
+  let exchangeCount = 0;
+  const tokens = new VertexTokens(
+    async () => {
+      exchangeCount += 1;
+      return Response.json({
+        access_token: `tok-${exchangeCount}`,
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    },
+    () => now,
+  );
+
+  const createKeySpy = spyOn(nodeCrypto, "createPrivateKey");
+  const jsonParseSpy = spyOn(JSON, "parse");
+  try {
+    const first = await tokens.get(secret, new AbortController().signal);
+    expect(first).toBe("tok-1");
+    expect(exchangeCount).toBe(1);
+    expect(createKeySpy).toHaveBeenCalledTimes(1);
+    const parseCountAfterCold = jsonParseSpy.mock.calls.length;
+
+    for (let i = 0; i < 5; i++) {
+      now += 1_000;
+      const hit = await tokens.get(secret, new AbortController().signal);
+      expect(hit).toBe("tok-1");
+    }
+    expect(exchangeCount).toBe(1);
+    expect(createKeySpy).toHaveBeenCalledTimes(1);
+    expect(jsonParseSpy.mock.calls.length).toBe(parseCountAfterCold);
+
+    now += 3_540_000;
+    const refreshed = await tokens.get(secret, new AbortController().signal);
+    expect(refreshed).toBe("tok-2");
+    expect(exchangeCount).toBe(2);
+    expect(createKeySpy).toHaveBeenCalledTimes(1);
+  } finally {
+    createKeySpy.mockRestore();
+    jsonParseSpy.mockRestore();
+  }
+});
+
+test("symptom: VertexTokens.get re-parses short-lived access_token JSON on every call or returns expired cached token", async () => {
+  const baseMs = Date.UTC(2026, 5, 1, 0, 0, 0);
+  let now = baseMs;
+  const secret = JSON.stringify({
+    access_token: "short-lived-tok",
+    expires_at: new Date(baseMs + 60_000).toISOString(),
+  });
+  const tokens = new VertexTokens(undefined, () => now);
+  const jsonParseSpy = spyOn(JSON, "parse");
+  try {
+    expect(await tokens.get(secret, new AbortController().signal)).toBe("short-lived-tok");
+    expect(jsonParseSpy).toHaveBeenCalledTimes(1);
+
+    now = baseMs + 30_000;
+    expect(await tokens.get(secret, new AbortController().signal)).toBe("short-lived-tok");
+    expect(await tokens.get(secret, new AbortController().signal)).toBe("short-lived-tok");
+    expect(jsonParseSpy).toHaveBeenCalledTimes(1);
+
+    now = baseMs + 59_000;
+    await expect(tokens.get(secret, new AbortController().signal)).rejects.toMatchObject({
+      status: 422,
+      code: "invalid_cloud_credentials",
+    });
+  } finally {
+    jsonParseSpy.mockRestore();
+  }
+});
+
+test("symptom: VertexTokens.get spawns token fetch for pre-aborted signal or triggers unhandled rejection on aborted fetch failure", async () => {
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const secret = JSON.stringify({
+    type: "service_account",
+    client_email: "abort-check@example.invalid",
+    private_key: pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+  });
+  let fetchCalls = 0;
+  let rejectPending!: (err: Error) => void;
+  const tokens = new VertexTokens(async () => {
+    fetchCalls += 1;
+    return new Promise<Response>((_resolve, reject) => {
+      rejectPending = reject;
+    });
+  });
+
+  const preAborted = new AbortController();
+  preAborted.abort(new Error("caller already aborted"));
+  await expect(tokens.get(secret, preAborted.signal)).rejects.toThrow("caller already aborted");
+  expect(fetchCalls).toBe(0);
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const inFlight = new AbortController();
+    const pending = tokens.get(secret, inFlight.signal);
+    expect(fetchCalls).toBe(1);
+    inFlight.abort(new Error("caller aborted mid-flight"));
+    await expect(pending).rejects.toThrow("caller aborted mid-flight");
+    rejectPending(new Error("upstream token endpoint exploded"));
+    await Bun.sleep(20);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("symptom: VertexTokens.get throws raw SyntaxError instead of 503 cloud_auth_failed on non-JSON token response", async () => {
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const secret = JSON.stringify({
+    type: "service_account",
+    client_email: "bad-json@example.invalid",
+    private_key: pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+  });
+  const tokens = new VertexTokens(
+    async () =>
+      new Response("<html>502 Bad Gateway</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+  );
+
+  await expect(tokens.get(secret, new AbortController().signal)).rejects.toMatchObject({
+    status: 503,
+    code: "cloud_auth_failed",
+    message: "Cloud authentication failed",
+  });
+});
+
+test("symptom: hmacCredentials keyId and vertexCredentials accessToken accept invalid HTTP header characters", () => {
+  expect(() =>
+    validateAuthCredentials(
+      {
+        scheme: "hmac_sha256",
+        timestamp_header: "x-ts",
+        signature_header: "x-sig",
+        key_id_header: "x-key-id",
+      },
+      JSON.stringify({ secretKey: "super-secret", keyId: "ok-key-1" }),
+    ),
+  ).not.toThrow();
+  expect(() =>
+    validateAuthCredentials(
+      {
+        scheme: "hmac_sha256",
+        timestamp_header: "x-ts",
+        signature_header: "x-sig",
+        key_id_header: "x-key-id",
+      },
+      JSON.stringify({ secretKey: "super-secret", keyId: "bad-key\r\nX-Injected: yes" }),
+    ),
+  ).toThrow();
+  expect(() =>
+    validateAuthCredentials(
+      {
+        scheme: "hmac_sha256",
+        timestamp_header: "x-ts",
+        signature_header: "x-sig",
+        key_id_header: "x-key-id",
+      },
+      JSON.stringify({ secretKey: "super-secret", keyId: "bad-key\u010d\u010aInjected: 1" }),
+    ),
+  ).toThrow();
+
+  const futureIso = new Date(Date.now() + 300_000).toISOString();
+  expect(() =>
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
+      JSON.stringify({ access_token: "ya29.valid-token", expires_at: futureIso }),
+    ),
+  ).not.toThrow();
+  expect(() =>
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
+      JSON.stringify({ access_token: "ya29.bad\r\nX-Injected: 1", expires_at: futureIso }),
+    ),
+  ).toThrow();
+  expect(() =>
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
+      JSON.stringify({ access_token: "ya29.bad\u010d\u010aX-Injected: 1", expires_at: futureIso }),
+    ),
+  ).toThrow();
+});
+
+test("symptom: awsCredentials rejects valid multi-digit AWS region suffixes", () => {
+  for (const region of ["us-east-1", "us-east-10", "ap-southeast-12", "eu-central-20"]) {
+    expect(() =>
+      validateAuthCredentials(
+        { scheme: "aws_sigv4", service: "bedrock" },
+        JSON.stringify({
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          region,
+        }),
+      ),
+    ).not.toThrow();
+  }
+  for (const badRegion of ["us-east-", "us-east-1a", "1-east-1", "us_east_1"]) {
+    expect(() =>
+      validateAuthCredentials(
+        { scheme: "aws_sigv4", service: "bedrock" },
+        JSON.stringify({
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          region: badRegion,
+        }),
+      ),
+    ).toThrow();
+  }
 });

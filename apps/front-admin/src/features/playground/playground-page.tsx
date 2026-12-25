@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { parityApi } from '@/api'
+import { useQuery } from '@tanstack/react-query'
+import { catalogApi, opsApi } from '@/api'
 import {
   buildPlaygroundCurl,
   playgroundLabels,
@@ -12,38 +12,39 @@ import {
   type PlaygroundOperation,
 } from '@gateway/ai/values'
 import {
+  splitModelSuffix,
+  useRevokeObjectUrl,
+  type OptionalRoutingSuffix,
+  type RoutingSuffix,
+} from '@gateway/console-ui/lib/playground-utils'
+import { cn } from '@gateway/console-ui/lib/utils'
+import {
   publicApiKeyHeaders,
   publicInferenceDisplayPath,
   publicInferencePath,
 } from '@gateway/contracts/public-inference'
-import { Copy, Eye, EyeOff, Play, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { describeError } from '@/lib/api-error'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
-import { CopyableText } from '@/components/display/copyable-text'
-import { JsonView } from '@/components/display/json-view'
-import { SearchSelect } from '@/components/form/search-select'
+import { resolveGatewayCurlOrigin } from '@/lib/quickstart'
 import { PageLayout } from '@/components/page/page-layout'
-import { SectionCard } from '@/components/page/section-card'
-import { useModels } from '@/features/shared/entity-options'
+import { PlaygroundRequestPanel } from './playground-request-panel'
+import {
+  PlaygroundResponsePanel,
+  type PlaygroundResponseMeta,
+} from './playground-response-panel'
 
 export function AdminPlaygroundPage() {
-  const models = useModels()
+  const modelsQuery = useQuery({
+    queryKey: ['admin-models'],
+    queryFn: () => catalogApi.listModels(),
+  })
+  const modelOptions = modelsQuery.data?.items ?? []
+
   const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
-  const [model, setModel] = useState('')
+  const [selectedCatalogModel, setSelectedCatalogModel] = useState('')
+  const [routingSuffix, setRoutingSuffix] = useState<OptionalRoutingSuffix>('')
+  const [customModelMode, setCustomModelMode] = useState(false)
+  const [customModelInput, setCustomModelInput] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [systemPrompt, setSystemPrompt] = useState(
@@ -61,28 +62,62 @@ export function AdminPlaygroundPage() {
   const [imageUrls, setImageUrls] = useState<string[]>([])
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [rawResponse, setRawResponse] = useState<unknown>(null)
-  const [meta, setMeta] = useState<{
-    status?: number
-    latencyMs?: string
-    requestId?: string
-    routedModel?: string
-    cost?: string
-  }>({})
+  const [rawExpanded, setRawExpanded] = useState(true)
+  const [meta, setMeta] = useState<PlaygroundResponseMeta>({})
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+
   useEffect(() => () => abortRef.current?.abort(), [])
-  useEffect(() => {
-    if (audioUrl) return () => URL.revokeObjectURL(audioUrl)
-  }, [audioUrl])
+  useRevokeObjectUrl(audioUrl)
+
+  const hasCatalogModels = modelOptions.length > 0
+  const useCustomInput = customModelMode || !hasCatalogModels
+  const resolvedCatalogBase =
+    selectedCatalogModel &&
+    modelOptions.some((o) => o.public_id === selectedCatalogModel)
+      ? selectedCatalogModel
+      : (modelOptions[0]?.public_id ?? '')
+  const effectiveModel = useCustomInput
+    ? customModelInput.trim()
+    : resolvedCatalogBase
+      ? `${resolvedCatalogBase}${routingSuffix}`
+      : ''
 
   const canStream = isConversationalOperation(protocol)
 
-  function copyCurl() {
-    const chosenModel = model.trim() || models.options[0]?.value || 'your-model'
+  function handleToggleCustomMode(checked: boolean) {
+    if (checked) {
+      setCustomModelInput(effectiveModel)
+      setCustomModelMode(true)
+      return
+    }
+    const { base, suffix } = splitModelSuffix(customModelInput)
+    if (base && modelOptions.some((o) => o.public_id === base)) {
+      setSelectedCatalogModel(base)
+    }
+    setRoutingSuffix(suffix)
+    setCustomModelMode(false)
+  }
+
+  function handleSuffixClick(suffix: RoutingSuffix) {
+    if (useCustomInput) {
+      const { base, suffix: current } = splitModelSuffix(customModelInput)
+      const targetBase = base || resolvedCatalogBase
+      if (!targetBase) return
+      setCustomModelInput(
+        current === suffix ? targetBase : `${targetBase}${suffix}`
+      )
+      return
+    }
+    setRoutingSuffix((prev) => (prev === suffix ? '' : suffix))
+  }
+
+  async function copyCurl() {
+    const chosenModel = effectiveModel || 'your-model'
     const streaming = canStream && stream
     const parsedTemperature = Number(temperature)
     const curl = buildPlaygroundCurl({
-      url: `${window.location.origin}${publicInferencePath(protocol, chosenModel, streaming)}`,
+      url: `${resolveGatewayCurlOrigin()}${publicInferencePath(protocol, chosenModel, streaming)}`,
       authHeaders: publicApiKeyHeaders(
         protocol,
         apiKey.trim() ? 'YOUR_API_KEY' : 'sk_...'
@@ -96,19 +131,32 @@ export function AdminPlaygroundPage() {
       stream: streaming,
       ...(protocol === 'speech' ? { outputFile: 'speech.mp3' } : {}),
     })
-    void navigator.clipboard.writeText(curl)
-    toast.success('cURL 命令已复制（已自动脱敏密钥）')
+    try {
+      await navigator.clipboard.writeText(curl)
+      toast.success('cURL 命令已复制（已自动脱敏密钥）')
+    } catch {
+      toast.error('复制 cURL 失败，请检查浏览器剪贴板权限')
+    }
   }
 
   async function run() {
     if (abortRef.current) return
-    const chosenModel = model.trim() || models.options[0]?.value || ''
+    const chosenModel = effectiveModel
     if (!chosenModel) {
       setError('请选择或填写模型名称')
       return
     }
-    if (!apiKey.trim()) {
+    if (chosenModel.length > 150) {
+      setError('模型名称不能超过 150 个字符')
+      return
+    }
+    const trimmedKey = apiKey.trim()
+    if (!trimmedKey) {
       setError('请填写用于测试的推理 API Key（如 sk_...）')
+      return
+    }
+    if (trimmedKey.length > 256) {
+      setError('推理 API Key 不能超过 256 个字符')
       return
     }
     setAudioUrl(null)
@@ -134,7 +182,7 @@ export function AdminPlaygroundPage() {
         temperature,
         stream,
         signal,
-        send: parityApi.runPlayground,
+        send: opsApi.runPlayground,
         captureFrames: true,
         onResponse: (received) =>
           setMeta({ ...received, latencyMs: `${received.latencyMs} ms` }),
@@ -160,271 +208,97 @@ export function AdminPlaygroundPage() {
     }
   }
 
+  const activeSuffix = useCustomInput
+    ? splitModelSuffix(customModelInput).suffix
+    : routingSuffix
+
   return (
     <PageLayout
-      title='协议调试台'
-      description='选择接口和模型，验证当前路由的实际响应。'
+      title='多协议调试台'
+      description='实时验证统一协议端点、路由后缀策略、SSE 流式首字延迟与单次计费明细。'
     >
-      <div className='grid items-start gap-6 xl:grid-cols-2'>
-        <SectionCard title='请求配置'>
-          <div className='grid gap-4'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pg-protocol'>入口协议</Label>
-              <Select
-                value={protocol}
-                onValueChange={(value) =>
-                  setProtocol(value as PlaygroundOperation)
-                }
+      <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1.5'>
+        <div
+          role='group'
+          aria-label='入口协议切换'
+          className='no-scrollbar flex flex-1 items-center gap-1 overflow-x-auto'
+        >
+          {playgroundOperations.map((operation) => {
+            const active = protocol === operation
+            return (
+              <button
+                key={operation}
+                type='button'
+                aria-pressed={active}
+                onClick={() => setProtocol(operation)}
+                className={cn(
+                  'rounded-lg px-3 py-1.5 text-[12.5px] whitespace-nowrap transition-colors',
+                  active
+                    ? 'bg-[var(--brand-primary)] font-semibold text-[var(--text-on-brand)] shadow-xs'
+                    : 'font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                )}
               >
-                <SelectTrigger id='pg-protocol'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {playgroundOperations.map((operation) => (
-                    <SelectItem key={operation} value={operation}>
-                      {`${playgroundLabels[operation]} (${publicInferenceDisplayPath(operation)})`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pg-model'>
-                模型名称（支持 :floor / :nitro / :thinking）
-              </Label>
-              <div className='grid gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]'>
-                <Input
-                  id='pg-model'
-                  value={model}
-                  placeholder='选择模型或填写模型 ID'
-                  onChange={(event) => setModel(event.target.value)}
-                />
-                <SearchSelect
-                  aria-label='从模型目录快速选择'
-                  value={
-                    models.options.some((o) => o.value === model) ? model : ''
-                  }
-                  onValueChange={(next) => {
-                    if (next) setModel(next)
-                  }}
-                  options={models.options}
-                  loading={models.loading}
-                  emptyLabel='从目录选择模型'
-                />
-              </div>
-              <div className='flex flex-wrap gap-1.5'>
-                {[':floor', ':nitro', ':thinking'].map((suffix) => (
-                  <Button
-                    key={suffix}
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    className='h-6 px-2 font-mono text-[11px]'
-                    onClick={() => {
-                      const base = (
-                        model.trim() ||
-                        models.options[0]?.value ||
-                        ''
-                      ).replace(/:(floor|nitro|thinking)$/, '')
-                      if (base) setModel(`${base}${suffix}`)
-                    }}
-                  >
-                    {suffix}
-                  </Button>
-                ))}
-              </div>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pg-apikey'>推理 API Key</Label>
-              <div className='flex gap-2'>
-                <Input
-                  id='pg-apikey'
-                  type={showKey ? 'text' : 'password'}
-                  value={apiKey}
-                  placeholder='sk_...'
-                  onChange={(event) => setApiKey(event.target.value)}
-                />
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='icon'
-                  aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
-                  onClick={() => setShowKey((prev) => !prev)}
-                >
-                  {showKey ? (
-                    <EyeOff className='size-4' />
-                  ) : (
-                    <Eye className='size-4' />
-                  )}
-                </Button>
-              </div>
-            </div>
-            {canStream && (
-              <>
-                <div className='grid grid-cols-2 gap-3'>
-                  <div className='grid gap-1.5'>
-                    <Label htmlFor='pg-max-tokens'>最大输出 Token</Label>
-                    <Input
-                      id='pg-max-tokens'
-                      value={maxTokens}
-                      onChange={(event) => setMaxTokens(event.target.value)}
-                    />
-                  </div>
-                  <div className='grid gap-1.5'>
-                    <Label htmlFor='pg-temp'>Temperature</Label>
-                    <Input
-                      id='pg-temp'
-                      value={temperature}
-                      onChange={(event) => setTemperature(event.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-                  <Label htmlFor='pg-stream'>启用流式输出（SSE）</Label>
-                  <Switch
-                    id='pg-stream'
-                    checked={stream}
-                    onCheckedChange={setStream}
-                  />
-                </div>
-              </>
-            )}
-            {(canStream || protocol === 'rerank') && (
-              <div className='grid gap-1.5'>
-                <Label htmlFor='pg-system'>
-                  {protocol === 'rerank'
-                    ? '候选文档（每行一条）'
-                    : '系统提示词'}
-                </Label>
-                <Textarea
-                  id='pg-system'
-                  rows={2}
-                  value={systemPrompt}
-                  onChange={(event) => setSystemPrompt(event.target.value)}
-                />
-              </div>
-            )}
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pg-user'>
-                {canStream ? '用户输入' : '提示词 / 输入内容'}
-              </Label>
-              <Textarea
-                id='pg-user'
-                rows={4}
-                value={userPrompt}
-                onChange={(event) => setUserPrompt(event.target.value)}
-              />
-            </div>
-            <div className='flex flex-wrap gap-2'>
-              <Button disabled={running} onClick={() => void run()}>
-                <Play /> {running ? '请求中…' : '发送请求'}
-              </Button>
-              <Button type='button' variant='outline' onClick={copyCurl}>
-                <Copy /> 复制 cURL
-              </Button>
-              {running && (
-                <Button
-                  variant='outline'
-                  onClick={() => abortRef.current?.abort()}
-                >
-                  <Square /> 停止
-                </Button>
-              )}
-            </div>
-          </div>
-        </SectionCard>
-
-        <SectionCard title='响应结果'>
-          <div className='space-y-4'>
-            <div className='flex flex-wrap gap-2'>
-              {meta.status !== undefined && (
-                <Badge
-                  variant={meta.status < 400 ? 'secondary' : 'destructive'}
-                >
-                  HTTP {meta.status}
-                </Badge>
-              )}
-              {meta.latencyMs && (
-                <Badge variant='outline'>耗时 {meta.latencyMs}</Badge>
-              )}
-              {meta.routedModel && (
-                <Badge variant='outline'>路由模型 {meta.routedModel}</Badge>
-              )}
-              {meta.cost && <Badge variant='outline'>费用 {meta.cost}</Badge>}
-              {meta.requestId && (
-                <>
-                  <CopyableText value={meta.requestId} className='max-w-none' />
-                  <Button asChild size='sm' variant='link'>
-                    <Link
-                      to='/ops/requests'
-                      search={{ request_id: meta.requestId } as never}
-                    >
-                      本次请求日志
-                    </Link>
-                  </Button>
-                  <Button asChild size='sm' variant='link'>
-                    <Link
-                      to='/requests/$requestId'
-                      params={{ requestId: meta.requestId }}
-                    >
-                      本次请求账务
-                    </Link>
-                  </Button>
-                </>
-              )}
-            </div>
-            {error && (
-              <Alert variant='destructive'>
-                <AlertTitle>请求失败</AlertTitle>
-                <AlertDescription className='break-all'>
-                  {error}
-                </AlertDescription>
-              </Alert>
-            )}
-            {reasoning && (
-              <details className='rounded-md border bg-muted/40 p-3'>
-                <summary className='cursor-pointer text-xs font-medium text-muted-foreground'>
-                  思考过程（Reasoning / Thinking）
-                </summary>
-                <pre className='mt-2 text-xs whitespace-pre-wrap'>
-                  {reasoning}
-                </pre>
-              </details>
-            )}
-            {imageUrls.length > 0 && (
-              <div className='grid gap-3 sm:grid-cols-2'>
-                {imageUrls.map((url, idx) => (
-                  <img
-                    key={idx}
-                    src={url}
-                    alt={`生成图像 ${idx + 1}`}
-                    className='w-full rounded-md border object-cover'
-                  />
-                ))}
-              </div>
-            )}
-            {audioUrl && (
-              <audio controls src={audioUrl} className='w-full'>
-                您的浏览器不支持音频播放。
-              </audio>
-            )}
-            <div className='min-h-40 rounded-md border bg-muted/20 p-4 text-sm whitespace-pre-wrap'>
-              {output ||
-                (running
-                  ? '等待响应输出…'
-                  : '点击“发送请求”查看多协议网关响应。')}
-            </div>
-            {rawResponse !== null && (
-              <details>
-                <summary className='cursor-pointer text-sm'>
-                  查看原始协议负载
-                </summary>
-                <JsonView value={rawResponse} className='mt-2' />
-              </details>
-            )}
-          </div>
-        </SectionCard>
+                {playgroundLabels[operation]}
+              </button>
+            )
+          })}
+        </div>
+        <div className='font-mono-tabular flex h-8 shrink-0 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)]'>
+          <span className='size-2 rounded-full bg-[var(--status-success)]' />
+          <span>POST {publicInferenceDisplayPath(protocol)}</span>
+        </div>
       </div>
+
+      <section className='grid grid-cols-12 items-stretch gap-5'>
+        <PlaygroundRequestPanel
+          protocol={protocol}
+          canStream={canStream}
+          modelOptions={modelOptions}
+          hasCatalogModels={hasCatalogModels}
+          useCustomInput={useCustomInput}
+          customModelMode={customModelMode}
+          customModelInput={customModelInput}
+          resolvedCatalogBase={resolvedCatalogBase}
+          routingSuffix={routingSuffix}
+          activeSuffix={activeSuffix}
+          effectiveModel={effectiveModel}
+          apiKey={apiKey}
+          showKey={showKey}
+          maxTokens={maxTokens}
+          temperature={temperature}
+          stream={stream}
+          systemPrompt={systemPrompt}
+          userPrompt={userPrompt}
+          running={running}
+          onToggleCustomMode={handleToggleCustomMode}
+          onSuffixClick={handleSuffixClick}
+          onCustomModelInputChange={setCustomModelInput}
+          onSelectCatalogModel={setSelectedCatalogModel}
+          onApiKeyChange={setApiKey}
+          onToggleShowKey={() => setShowKey((prev) => !prev)}
+          onMaxTokensChange={setMaxTokens}
+          onTemperatureChange={setTemperature}
+          onStreamChange={setStream}
+          onSystemPromptChange={setSystemPrompt}
+          onUserPromptChange={setUserPrompt}
+          onRun={() => void run()}
+          onCopyCurl={() => void copyCurl()}
+          onStop={() => abortRef.current?.abort()}
+        />
+
+        <PlaygroundResponsePanel
+          meta={meta}
+          error={error}
+          reasoning={reasoning}
+          imageUrls={imageUrls}
+          audioUrl={audioUrl}
+          output={output}
+          running={running}
+          rawResponse={rawResponse}
+          rawExpanded={rawExpanded}
+          onToggleRawExpanded={() => setRawExpanded((prev) => !prev)}
+        />
+      </section>
     </PageLayout>
   )
 }

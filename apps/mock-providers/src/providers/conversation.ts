@@ -6,13 +6,25 @@ import {
   resolveAgentWorkflowStep,
   type FailSequenceStep,
 } from "./agent-failover.ts";
-import type { CompatibleVariant } from "./compatible.ts";
-import { obj, sse } from "./http.ts";
 import { weatherCall, weatherTurn } from "./agent-turn.ts";
+import type { CompatibleVariant } from "./compatible.ts";
+import {
+  buildAnthropicUsage,
+  buildStreamDialectEvents,
+  buildUnaryDialectValue,
+  isExtendedThinkingRequested,
+} from "./dialects.ts";
+import { extractAuthSecret, obj, sse } from "./http.ts";
 
 const weatherInput = { city: weatherCall.city };
 const weatherFunction = { name: weatherCall.name, arguments: JSON.stringify(weatherInput) };
 const weatherArgumentDeltas = ['{"city":', `${JSON.stringify(weatherCall.city)}}`];
+
+export type ParallelToolFixture = {
+  readonly id: string;
+  readonly name: string;
+  readonly deltas: readonly string[];
+};
 
 export interface Scenario {
   status?: number;
@@ -23,7 +35,17 @@ export interface Scenario {
   failSequence?: FailSequenceStep[];
   simulateKvCache?: boolean;
   promptTokensOverride?: number;
+  inputTokensOverride?: number;
+  cacheReadTokens?: number;
   outputTokens?: number;
+  reasoningTokensOverride?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  extendedThinking?: boolean;
+  thinkingText?: string;
+  thinkingSignature?: string;
+  redactedThinkingData?: string;
+  parallelTools?: readonly ParallelToolFixture[];
   agentWorkflow?: boolean;
   agentMaxSteps?: number;
   providerTag?: string;
@@ -35,6 +57,7 @@ export interface Scenario {
   chunkDelayMs?: number;
   chunkBytes?: number;
   streamDurationMs?: number;
+  streamAbortAfterChunks?: number;
   jsonChunkDelayMs?: number;
   jsonChunkBytes?: number;
   truncate?: boolean;
@@ -62,7 +85,17 @@ export interface Scenario {
   promptBlocked?: boolean;
   imageData?: unknown;
 }
-export type MockStats = { requests: number; active: number; cancellations: number; bytes: number };
+
+export type MockStats = {
+  requests: number;
+  active: number;
+  cancellations: number;
+  bytes: number;
+  countTokensRequests: number;
+  requestsByKey: Record<string, number>;
+  lastRequestBody: Record<string, unknown> | null;
+  lastRequestHeaders: Record<string, string> | null;
+};
 
 export interface FixtureResource {
   id: string;
@@ -81,6 +114,7 @@ export function createConversationFixture(
   resources: Map<string, FixtureResource>,
   stats: MockStats,
   kvCache: Map<string, number> = new Map(),
+  keyScenarios: ReadonlyMap<string, Scenario> = new Map(),
 ) {
   return async (
     request: Request,
@@ -89,12 +123,22 @@ export function createConversationFixture(
     variant?: CompatibleVariant,
   ): Promise<Response> => {
     const body = obj(await request.json());
+    stats.lastRequestBody = body;
+    stats.lastRequestHeaders = Object.fromEntries(request.headers.entries());
     const model = modelFromPath ?? String(body.model ?? "default");
-    const scenario = scenarios.get(model) ?? {};
-    const attempt = (attempts.get(model) ?? 0) + 1;
-    attempts.set(model, attempt);
+    const secret = extractAuthSecret(request.headers);
+    if (secret) {
+      stats.requestsByKey[secret] = (stats.requestsByKey[secret] ?? 0) + 1;
+    }
+    const keyScenario = secret ? keyScenarios.get(secret) : undefined;
+    const modelScenario = scenarios.get(model);
+    const scenario: Scenario = { ...modelScenario, ...keyScenario };
+    const attemptKey = keyScenario && secret ? `key:${secret}` : model;
+    const attempt = (attempts.get(attemptKey) ?? 0) + 1;
+    attempts.set(attemptKey, attempt);
     stats.requests++;
     if (scenario.headerDelayMs) await Bun.sleep(scenario.headerDelayMs);
+
     const seqStep =
       scenario.failSequence && scenario.failSequence.length > 0
         ? scenario.failSequence[Math.min(attempt - 1, scenario.failSequence.length - 1)]
@@ -114,6 +158,7 @@ export function createConversationFixture(
                   errorMessage: scenario.errorMessage,
                 }
               : undefined;
+
     if (activeFault?.pingOnlyStallMs) {
       const stallId = `${dialect}_${crypto.randomUUID().replaceAll("-", "")}`;
       return createPingOnlyStallResponse(
@@ -124,39 +169,50 @@ export function createConversationFixture(
       );
     }
     if (activeFault?.status) {
-      const retryAfter = String(activeFault.retryAfterSeconds ?? 1);
+      const headers: Record<string, string> = {};
+      if (activeFault.retryAfterSeconds !== undefined) {
+        headers["retry-after"] = String(activeFault.retryAfterSeconds);
+      } else if (activeFault.status === 429) {
+        headers["retry-after"] = "1";
+      }
+      if (scenario.providerTag) headers["x-mock-provider"] = scenario.providerTag;
+      const errorMsg =
+        activeFault.errorMessage ??
+        "mock-secret-error-must-not-persist" + "x".repeat(scenario.errorBodyBytes ?? 0);
       return Response.json(
-        {
-          error: {
-            ...(activeFault.errorCode ? { code: activeFault.errorCode } : {}),
-            message:
-              activeFault.errorMessage ??
-              "mock-secret-error-must-not-persist" + "x".repeat(scenario.errorBodyBytes ?? 0),
-            type: activeFault.errorCode ?? "mock_failure",
-          },
-          ...(scenario.errorUsage
-            ? {
-                usage: {
-                  prompt_tokens: 10,
-                  prompt_tokens_details: { cached_tokens: 3 },
-                  completion_tokens: 5,
-                },
-              }
-            : {}),
-        },
-        {
-          status: activeFault.status,
-          headers: {
-            "retry-after": retryAfter,
-            ...(scenario.providerTag ? { "x-mock-provider": scenario.providerTag } : {}),
-          },
-        },
+        dialect === "anthropic"
+          ? {
+              type: "error",
+              error: {
+                type: activeFault.errorCode ?? "invalid_request_error",
+                message: errorMsg,
+              },
+            }
+          : {
+              error: {
+                ...(activeFault.errorCode ? { code: activeFault.errorCode } : {}),
+                message: errorMsg,
+                type: activeFault.errorCode ?? "mock_failure",
+              },
+              ...(scenario.errorUsage
+                ? {
+                    usage: {
+                      prompt_tokens: 10,
+                      prompt_tokens_details: { cached_tokens: 3 },
+                      completion_tokens: 5,
+                    },
+                  }
+                : {}),
+            },
+        { status: activeFault.status, headers },
       );
     }
-    if (scenario.malformed)
+    if (scenario.malformed) {
       return new Response("{ malformed mock payload", {
         headers: { "content-type": "application/json" },
       });
+    }
+
     const agentDecision = scenario.agentWorkflow
       ? resolveAgentWorkflowStep(dialect, body, scenario.providerTag, scenario.agentMaxSteps)
       : undefined;
@@ -177,11 +233,13 @@ export function createConversationFixture(
     const turn = scenario.weatherAgent
       ? weatherTurn(dialect, body, toolCallId, scenario.weatherImageUrl)
       : undefined;
-    if (turn === "invalid")
+    if (turn === "invalid") {
       return Response.json(
         { error: { message: "Weather tool transcript is invalid" } },
         { status: 400 },
       );
+    }
+
     const output =
       agentDecision?.kind === "final"
         ? agentDecision.text
@@ -190,10 +248,15 @@ export function createConversationFixture(
           : (scenario.output ?? "Hello, 世界 🌍");
     const id = `${dialect}_${crypto.randomUUID().replaceAll("-", "")}`;
     const tool = agentDecision?.kind === "tool_call" || turn === "call" || scenario.tools === true;
+    const hasExplicitUsageOverride =
+      scenario.inputTokensOverride !== undefined ||
+      scenario.cacheReadTokens !== undefined ||
+      scenario.reasoningTokensOverride !== undefined;
     const simulatedKv =
-      scenario.simulateKvCache ||
-      scenario.promptTokensOverride !== undefined ||
-      scenario.outputTokens !== undefined
+      !hasExplicitUsageOverride &&
+      (scenario.simulateKvCache ||
+        scenario.promptTokensOverride !== undefined ||
+        scenario.outputTokens !== undefined)
         ? computeSimulatedKvUsage({
             model,
             dialect,
@@ -203,159 +266,57 @@ export function createConversationFixture(
             outputTokens: scenario.outputTokens,
           })
         : undefined;
-    const usage = simulatedKv
-      ? buildSimulatedDialectUsage(dialect, variant, simulatedKv)
-      : dialect === "anthropic"
-        ? {
-            input_tokens: 7,
-            output_tokens: 5,
-            cache_read_input_tokens: 3,
-            cache_creation_input_tokens: 2,
-          }
-        : dialect === "gemini"
-          ? {
-              promptTokenCount: 10,
-              candidatesTokenCount: 3,
-              cachedContentTokenCount: 3,
-              thoughtsTokenCount: 2,
-              totalTokenCount: 15,
-            }
-          : variant === "deepseek"
+
+    const explicitPrompt = scenario.promptTokensOverride ?? scenario.inputTokensOverride ?? 10;
+    const explicitOut = scenario.outputTokens ?? 5;
+    const explicitCacheRead = scenario.cacheReadTokens ?? 3;
+    const explicitReasoning = scenario.reasoningTokensOverride ?? 2;
+
+    const usage: Record<string, unknown> =
+      dialect === "anthropic"
+        ? buildAnthropicUsage({
+            body,
+            simulatedKv,
+            inputTokensOverride: scenario.inputTokensOverride,
+            cacheReadTokensOverride: scenario.cacheReadTokens,
+            outputTokensOverride: scenario.outputTokens,
+            cacheWrite5mTokens: scenario.cacheWrite5mTokens,
+            cacheWrite1hTokens: scenario.cacheWrite1hTokens,
+          })
+        : simulatedKv
+          ? buildSimulatedDialectUsage(dialect, variant, simulatedKv)
+          : dialect === "gemini"
             ? {
-                prompt_tokens: 10,
-                completion_tokens: 5,
-                total_tokens: 15,
-                prompt_cache_hit_tokens: 3,
-                prompt_cache_miss_tokens: 7,
+                promptTokenCount: explicitPrompt,
+                candidatesTokenCount: explicitOut,
+                cachedContentTokenCount: explicitCacheRead,
+                thoughtsTokenCount: explicitReasoning,
+                totalTokenCount: explicitPrompt + explicitOut + explicitReasoning,
               }
-            : {
-                prompt_tokens: 10,
-                completion_tokens: 5,
-                total_tokens: 15,
-                prompt_tokens_details: { cached_tokens: 3 },
-                completion_tokens_details: { reasoning_tokens: 2 },
-              };
-    const rawUsage = scenario.omitUsage
-      ? {}
-      : dialect === "gemini"
-        ? { usageMetadata: usage }
-        : { usage };
-    let value: Record<string, unknown>;
-    if (dialect === "anthropic")
-      value = {
-        id,
-        type: "message",
-        role: "assistant",
-        model,
-        content: tool
-          ? [
-              {
-                type: "tool_use",
-                id: toolCallId,
-                name: activeToolFunction.name,
-                input: activeToolInput,
-              },
-            ]
-          : [{ type: "text", text: output }],
-        stop_reason: tool ? "tool_use" : "end_turn",
-        ...rawUsage,
-      };
-    else if (dialect === "gemini")
-      value = {
-        candidates: [
-          {
-            index: 0,
-            content: {
-              role: "model",
-              parts: tool
-                ? [
-                    {
-                      functionCall: {
-                        id: toolCallId,
-                        name: activeToolFunction.name,
-                        args: activeToolInput,
-                      },
-                    },
-                  ]
-                : [{ text: output }],
-            },
-            finishReason: scenario.finishReason ?? "STOP",
-          },
-        ],
-        ...rawUsage,
-      };
-    else if (dialect === "responses")
-      value = {
-        id,
-        object: "response",
-        created_at: Math.floor(Date.now() / 1000),
-        model,
-        status: "completed",
-        output: tool
-          ? [
-              {
-                id: "fc_1",
-                type: "function_call",
-                status: "completed",
-                call_id: toolCallId,
-                name: activeToolFunction.name,
-                arguments: activeToolFunction.arguments,
-              },
-            ]
-          : [
-              {
-                id: "msg_1",
-                type: "message",
-                role: "assistant",
-                status: "completed",
-                content: [
-                  {
-                    type: "output_text",
-                    text: body.stream === true ? output.repeat(scenario.repeat ?? 1) : output,
-                    annotations: [],
-                  },
-                ],
-              },
-            ],
-        ...(scenario.omitUsage
-          ? {}
-          : {
-              usage: simulatedKv
-                ? buildSimulatedDialectUsage("responses", undefined, simulatedKv)
-                : {
-                    input_tokens: 10,
-                    output_tokens: 5,
-                    total_tokens: 15,
-                    input_tokens_details: { cached_tokens: 3 },
-                    output_tokens_details: { reasoning_tokens: 2 },
-                  },
-            }),
-      };
-    else
-      value = {
-        id,
-        object: "chat.completion",
-        model,
-        choices: [
-          {
-            index: 0,
-            message: {
-              role: "assistant",
-              content: tool ? null : output,
-              ...(tool
+            : dialect === "responses"
+              ? {
+                  input_tokens: explicitPrompt,
+                  output_tokens: explicitOut,
+                  total_tokens: explicitPrompt + explicitOut,
+                  input_tokens_details: { cached_tokens: explicitCacheRead },
+                  output_tokens_details: { reasoning_tokens: explicitReasoning },
+                }
+              : variant === "deepseek"
                 ? {
-                    tool_calls: [
-                      { id: toolCallId, type: "function", function: activeToolFunction },
-                    ],
+                    prompt_tokens: explicitPrompt,
+                    completion_tokens: explicitOut,
+                    total_tokens: explicitPrompt + explicitOut,
+                    prompt_cache_hit_tokens: explicitCacheRead,
+                    prompt_cache_miss_tokens: Math.max(0, explicitPrompt - explicitCacheRead),
                   }
-                : {}),
-            },
-            finish_reason: tool ? "tool_calls" : "stop",
-          },
-        ],
-        ...rawUsage,
-        ...(variant === "minimax" ? { base_resp: { status_code: 0, status_msg: "" } } : {}),
-      };
+                : {
+                    prompt_tokens: explicitPrompt,
+                    completion_tokens: explicitOut,
+                    total_tokens: explicitPrompt + explicitOut,
+                    prompt_tokens_details: { cached_tokens: explicitCacheRead },
+                    completion_tokens_details: { reasoning_tokens: explicitReasoning },
+                  };
+
     if (dialect === "gemini" && scenario.promptBlocked) {
       const blocked = {
         promptFeedback: { blockReason: "SAFETY" },
@@ -370,10 +331,44 @@ export function createConversationFixture(
         ? new Response(sse(blocked), { headers: { "content-type": "text/event-stream" } })
         : Response.json(blocked);
     }
+
     const streaming =
       body.stream === true || new URL(request.url).pathname.endsWith(":streamGenerateContent");
+    const extendedThinking = isExtendedThinkingRequested(body, scenario.extendedThinking);
+    const dialectInput = {
+      id,
+      model,
+      dialect,
+      variant,
+      body,
+      output,
+      repeat: scenario.repeat ?? 1,
+      tool,
+      toolCallId,
+      toolInput: activeToolInput,
+      toolFunction: activeToolFunction,
+      toolDeltas: activeToolDeltas,
+      omitUsage: scenario.omitUsage === true,
+      truncate: scenario.truncate === true,
+      finishReason: scenario.finishReason,
+      thoughtSignature: scenario.thoughtSignature === true,
+      extendedThinking,
+      thinkingText: scenario.thinkingText ?? "Analyzing the request step by step.",
+      thinkingSignature: scenario.thinkingSignature ?? "sig_mock_extended_thinking_v6",
+      redactedThinkingData: scenario.redactedThinkingData,
+      parallelTools: scenario.parallelTools,
+      inputTokensOverride: scenario.inputTokensOverride,
+      cacheReadTokensOverride: scenario.cacheReadTokens,
+      cacheWrite5mTokens: scenario.cacheWrite5mTokens,
+      cacheWrite1hTokens: scenario.cacheWrite1hTokens,
+      simulatedKv,
+      usage,
+      echoRequestChallenge: scenario.echoRequestChallenge === true,
+    };
+
+    let value = buildUnaryDialectValue(dialectInput);
     if (scenario.emptyChoices) value = { ...value, choices: [] };
-    if (scenario.invalidChoice)
+    if (scenario.invalidChoice) {
       value = {
         ...value,
         choices: [
@@ -388,22 +383,11 @@ export function createConversationFixture(
                 },
         ],
       };
-    if (streaming && scenario.terminalOnly)
+    }
+    if (streaming && scenario.terminalOnly) {
       return new Response(sse("[DONE]"), { headers: { "content-type": "text/event-stream" } });
-    if (scenario.thoughtSignature && dialect === "gemini")
-      value = {
-        ...value,
-        candidates: [
-          {
-            content: {
-              role: "model",
-              parts: [{ text: output, thoughtSignature: "provider-signed-history" }],
-            },
-            finishReason: "STOP",
-          },
-        ],
-      };
-    if (dialect === "responses" && body.store !== false)
+    }
+    if (dialect === "responses" && body.store !== false) {
       resources.set(id, {
         id,
         kind: "response",
@@ -412,6 +396,8 @@ export function createConversationFixture(
         cancelled: false,
         payload: value,
       });
+    }
+
     if (!streaming) {
       const json =
         body.background === true && dialect === "responses"
@@ -444,219 +430,20 @@ export function createConversationFixture(
         },
       });
     }
-    const events: string[] = [];
-    if (dialect === "anthropic") {
-      events.push(
-        sse(
-          {
-            type: "message_start",
-            message: {
-              id,
-              type: "message",
-              model,
-              role: "assistant",
-              content: [],
-              usage: simulatedKv
-                ? {
-                    input_tokens: simulatedKv.uncachedInputTokens,
-                    output_tokens: 0,
-                    cache_read_input_tokens: simulatedKv.cachedInputTokens,
-                    cache_creation_input_tokens: simulatedKv.cacheWriteTokens,
-                  }
-                : {
-                    input_tokens: 7,
-                    output_tokens: 0,
-                    cache_read_input_tokens: 3,
-                    cache_creation_input_tokens: 2,
-                  },
-            },
-          },
-          "message_start",
-        ),
-      );
-      events.push(
-        sse(
-          {
-            type: "content_block_start",
-            index: 0,
-            content_block: tool
-              ? { type: "tool_use", id: toolCallId, name: activeToolFunction.name, input: {} }
-              : { type: "text", text: "" },
-          },
-          "content_block_start",
-        ),
-      );
-      const pieces = tool ? activeToolDeltas : Array(scenario.repeat ?? 1).fill(output);
-      for (const piece of pieces)
-        events.push(
-          sse(
-            {
-              type: "content_block_delta",
-              index: 0,
-              delta: tool
-                ? { type: "input_json_delta", partial_json: piece }
-                : { type: "text_delta", text: piece },
-            },
-            "content_block_delta",
-          ),
-        );
-      if (!scenario.truncate) {
-        events.push(sse({ type: "content_block_stop", index: 0 }, "content_block_stop"));
-        events.push(
-          sse(
-            {
-              type: "message_delta",
-              delta: { stop_reason: tool ? "tool_use" : "end_turn" },
-              ...(scenario.omitUsage
-                ? {}
-                : { usage: { output_tokens: simulatedKv?.outputTokens ?? 5 } }),
-            },
-            "message_delta",
-          ),
-        );
-        events.push(sse({ type: "message_stop" }, "message_stop"));
-      }
-    } else if (dialect === "responses") {
-      events.push(
-        sse(
-          {
-            type: "response.created",
-            response: { ...value, status: "in_progress", output: [], usage: null },
-          },
-          "response.created",
-        ),
-      );
-      events.push(
-        sse(
-          {
-            type: "response.output_item.added",
-            output_index: 0,
-            item: tool
-              ? {
-                  type: "function_call",
-                  id: "fc_1",
-                  call_id: toolCallId,
-                  name: activeToolFunction.name,
-                  arguments: "",
-                }
-              : { type: "message", id: "msg_1", role: "assistant", content: [] },
-          },
-          "response.output_item.added",
-        ),
-      );
-      for (const delta of tool ? activeToolDeltas : Array(scenario.repeat ?? 1).fill(output))
-        events.push(
-          sse(
-            {
-              type: tool ? "response.function_call_arguments.delta" : "response.output_text.delta",
-              output_index: 0,
-              delta,
-            },
-            tool ? "response.function_call_arguments.delta" : "response.output_text.delta",
-          ),
-        );
-      if (!scenario.truncate)
-        events.push(sse({ type: "response.completed", response: value }, "response.completed"));
-    } else if (dialect === "gemini") {
-      for (let index = 0; index < (scenario.repeat ?? 1); index++)
-        events.push(
-          sse({
-            candidates: [
-              {
-                index: 0,
-                content: {
-                  role: "model",
-                  parts: tool
-                    ? [
-                        {
-                          functionCall: {
-                            id: toolCallId,
-                            name: activeToolFunction.name,
-                            args: activeToolInput,
-                          },
-                        },
-                      ]
-                    : [{ text: output }],
-                },
-              },
-            ],
-            ...(scenario.truncate ? {} : { usageMetadata: usage }),
-          }),
-        );
-      if (!scenario.truncate)
-        events.push(
-          sse({
-            candidates: [{ index: 0, finishReason: scenario.finishReason ?? "STOP" }],
-            ...rawUsage,
-          }),
-        );
-    } else {
-      events.push(
-        sse({
-          id,
-          object: "chat.completion.chunk",
-          model,
-          choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-          ...(variant === "deepseek" && obj(body.stream_options).include_usage === true
-            ? { usage: null }
-            : {}),
-        }),
-      );
-      const challenge = scenario.echoRequestChallenge && !tool ? body.user : undefined;
-      if (
-        scenario.echoRequestChallenge &&
-        !tool &&
-        (typeof challenge !== "string" || !/^[0-9a-f-]{36}[0-9a-f]{8}$/.test(challenge))
-      )
-        return Response.json({ error: "missing request challenge" }, { status: 400 });
-      const textDeltas = tool ? [] : Array(scenario.repeat ?? 1).fill({ content: output });
-      if (typeof challenge === "string" && textDeltas.length)
-        textDeltas[textDeltas.length - 1] = { content: output + " " + challenge };
-      for (const delta of tool
-        ? [
-            {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: toolCallId,
-                  type: "function",
-                  function: { name: activeToolFunction.name, arguments: activeToolDeltas[0] },
-                },
-              ],
-            },
-            { tool_calls: [{ index: 0, function: { arguments: activeToolDeltas[1] } }] },
-          ]
-        : textDeltas)
-        events.push(
-          sse({
-            id,
-            model,
-            choices: [{ index: 0, delta, finish_reason: null }],
-            ...(variant === "deepseek" && obj(body.stream_options).include_usage === true
-              ? { usage: null }
-              : {}),
-          }),
-        );
-      if (!scenario.truncate) {
-        events.push(
-          sse({
-            id,
-            model,
-            choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }],
-            ...(variant === "deepseek" && !scenario.omitUsage ? { usage } : {}),
-          }),
-        );
-        if (variant !== "deepseek" && !scenario.omitUsage)
-          events.push(sse({ id, model, choices: [], usage }));
-        events.push(sse("[DONE]"));
-      }
+
+    const built = buildStreamDialectEvents(dialectInput, value);
+    if (built.challengeError) {
+      return Response.json({ error: "missing request challenge" }, { status: 400 });
     }
-    if (scenario.streamError)
+    const events = built.events;
+    if (scenario.streamError) {
       events.splice(
         1,
         events.length,
         sse({ error: { type: "mock_error", message: output } }, "error"),
       );
+    }
+
     const encoder = new TextEncoder();
     const encode = (text: string) =>
       encoder.encode(
@@ -668,9 +455,12 @@ export function createConversationFixture(
     if (
       duration !== undefined &&
       (!Number.isSafeInteger(duration) || duration < 1 || duration > 120000)
-    )
+    ) {
       return Response.json({ error: "invalid stream duration" }, { status: 400 });
-    const paced = duration === undefined ? undefined : events.map(encode);
+    }
+    const abortAfter = scenario.streamAbortAfterChunks;
+    const paced =
+      duration === undefined && abortAfter === undefined ? undefined : events.map(encode);
     const all = paced ? undefined : encode(events.join(""));
     const started = performance.now();
     const delay = new AbortController();
@@ -690,6 +480,7 @@ export function createConversationFixture(
     const abort = () => close(true);
     if (request.signal.aborted) abort();
     else request.signal.addEventListener("abort", abort, { once: true });
+
     return new Response(
       new ReadableStream<Uint8Array>(
         {
@@ -700,23 +491,35 @@ export function createConversationFixture(
             }
             try {
               if (paced) {
-                const sendAt =
-                  started + duration! * (Math.max(0, frame - 1) / Math.max(1, paced.length - 2));
-                for (
-                  let wait = sendAt - performance.now();
-                  wait > 0;
-                  wait = sendAt - performance.now()
-                )
-                  await sleep(Math.ceil(wait), undefined, { signal: delay.signal });
+                if (abortAfter !== undefined && frame >= abortAfter) {
+                  close();
+                  writer.error(new Error("mock_stream_aborted"));
+                  return;
+                }
+                if (duration !== undefined) {
+                  const sendAt =
+                    started + duration * (Math.max(0, frame - 1) / Math.max(1, paced.length - 2));
+                  for (
+                    let wait = sendAt - performance.now();
+                    wait > 0;
+                    wait = sendAt - performance.now()
+                  ) {
+                    await sleep(Math.ceil(wait), undefined, { signal: delay.signal });
+                  }
+                } else if (scenario.chunkDelayMs) {
+                  await sleep(scenario.chunkDelayMs, undefined, { signal: delay.signal });
+                }
                 const chunk = paced[frame++]!;
                 stats.bytes += chunk.byteLength;
                 writer.enqueue(chunk);
                 if (frame < paced.length) return;
               } else {
-                if (position === 0 && scenario.firstEventDelayMs)
+                if (position === 0 && scenario.firstEventDelayMs) {
                   await sleep(scenario.firstEventDelayMs, undefined, { signal: delay.signal });
-                if (scenario.chunkDelayMs)
+                }
+                if (scenario.chunkDelayMs) {
                   await sleep(scenario.chunkDelayMs, undefined, { signal: delay.signal });
+                }
                 if (position < all!.length) {
                   const size = scenario.chunkBytes ?? 16384;
                   const chunk = all!.slice(position, position + size);

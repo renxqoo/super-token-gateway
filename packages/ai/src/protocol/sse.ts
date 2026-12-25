@@ -387,7 +387,7 @@ export class SSEParser {
     let start = 0;
     const hasCr = buf.indexOf("\r") !== -1;
     const sliceAscii = canSliceAscii && !hasCr;
-    let singleLineStart = -1;
+    let eventStart = -1;
     while (start < len) {
       let i: number;
       if (!hasCr) {
@@ -406,8 +406,7 @@ export class SSEParser {
       this.eventSize += sliceAscii ? start - lineStart : utf8Bytes(line) + start - i;
       if (this.eventSize > this.maxBytes) return this.fail(events, "SSE event exceeds limit");
       if (line !== "") {
-        if (sliceAscii && this.eventLines.length === 0) singleLineStart = lineStart;
-        else singleLineStart = -1;
+        if (this.eventLines.length === 0) eventStart = sliceAscii ? lineStart : -1;
         this.eventLines.push(line);
         continue;
       }
@@ -423,7 +422,22 @@ export class SSEParser {
             data: single.slice(6),
             wire: `${single}\n\n`,
           };
-          if (singleLineStart >= 0) ev.wireBytes = chunk.subarray(singleLineStart, start);
+          if (eventStart >= 0) ev.wireBytes = chunk.subarray(eventStart, start);
+          events.push(ev);
+        } else if (
+          lines.length === 2 &&
+          lines[0]!.startsWith("event: ") &&
+          lines[1]!.startsWith("data: ")
+        ) {
+          const first = lines[0]!;
+          const second = lines[1]!;
+          const ev: SSEEvent = {
+            event: first.slice(7),
+            id: "",
+            data: second.slice(6),
+            wire: `${first}\n${second}\n\n`,
+          };
+          if (eventStart >= 0) ev.wireBytes = chunk.subarray(eventStart, start);
           events.push(ev);
         } else {
           const data: string[] = [];
@@ -439,12 +453,19 @@ export class SSEParser {
             else if (name === "event") event = value;
             else if (name === "id" && !value.includes("\0")) id = value;
           }
-          events.push({ event, id, data: data.join("\n"), wire: `${lines.join("\n")}\n\n` });
+          const ev: SSEEvent = {
+            event,
+            id,
+            data: data.join("\n"),
+            wire: `${lines.join("\n")}\n\n`,
+          };
+          if (eventStart >= 0) ev.wireBytes = chunk.subarray(eventStart, start);
+          events.push(ev);
         }
-        singleLineStart = -1;
+        eventStart = -1;
       } else {
         this.eventSize = 0;
-        singleLineStart = -1;
+        eventStart = -1;
       }
     }
     this.buffer = start === 0 ? buf : start >= len ? "" : buf.slice(start);
@@ -474,12 +495,18 @@ export class SSEParser {
   }
 }
 
-export const encodeSSE = (data: unknown, event?: string): Uint8Array =>
-  !event && data === "[DONE]"
-    ? DONE_SSE_BYTES.slice()
-    : encoder.encode(
-        `${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : stringifyExact(data)}\n\n`,
-      );
+export function encodeSSE(data: unknown, event?: string): Uint8Array {
+  const safeEvent = event ? event.replace(/[\r\n]/g, "") : "";
+  if (!safeEvent && data === "[DONE]") return DONE_SSE_BYTES.slice();
+  const payload =
+    typeof data === "string"
+      ? data
+          .split(/\r\n|\r|\n/)
+          .map((line) => `data: ${line}`)
+          .join("\n")
+      : `data: ${stringifyExact(data)}`;
+  return encoder.encode(`${safeEvent ? `event: ${safeEvent}\n` : ""}${payload}\n\n`);
+}
 
 export function hasAdaptedStreamContent(
   chunk: Record<string, unknown>,

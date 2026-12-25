@@ -5,9 +5,10 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig } from 'eslint/config'
 import tseslint from 'typescript-eslint'
+import stgPlugin from '../../scripts/lint-stg-plugin.mjs'
 
 export default defineConfig(
-  { ignores: ['dist', 'src/components/ui'] },
+  { ignores: ['dist', 'src/routeTree.gen.ts'] },
   {
     extends: [
       js.configs.recommended,
@@ -22,15 +23,25 @@ export default defineConfig(
     plugins: {
       'react-hooks': reactHooks,
       'react-refresh': reactRefresh,
+      stg: stgPlugin,
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      'stg/no-comments': 'error',
+      'stg/no-direct-security-headers': 'error',
+      'stg/no-duplicate-shared-helpers': 'error',
+      'stg/no-error-message-sniffing': 'error',
+      'max-lines': [
+        'error',
+        { max: 550, skipBlankLines: false, skipComments: false },
+      ],
       'react-refresh/only-export-components': [
         'warn',
         { allowConstantExport: true },
       ],
       'no-console': 'error',
       'no-unused-vars': 'off',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': [
         'error',
         {
@@ -43,7 +54,6 @@ export default defineConfig(
           ignoreRestSiblings: true,
         },
       ],
-      // Enforce type-only imports for TypeScript types
       '@typescript-eslint/consistent-type-imports': [
         'error',
         {
@@ -52,8 +62,22 @@ export default defineConfig(
           disallowTypeAnnotations: false,
         },
       ],
-      // Prevent duplicate imports from the same module
       'no-duplicate-imports': 'error',
+    },
+  },
+  {
+    files: ['**/__test__/**/*.{ts,tsx}', '**/*.test.{ts,tsx}'],
+    rules: {
+      'max-lines': [
+        'error',
+        { max: 800, skipBlankLines: false, skipComments: false },
+      ],
+    },
+  },
+  {
+    files: ['src/tanstack-table.d.ts'],
+    rules: {
+      '@typescript-eslint/no-unused-vars': 'off',
     },
   }
 )

@@ -1,15 +1,15 @@
 import { useForm } from 'react-hook-form'
-import { describe, expect, it } from 'vitest'
-import { render } from 'vitest-browser-react'
-import { userEvent } from 'vitest/browser'
+import { PasswordInput } from '@gateway/console-ui/form/password-input'
 import {
   Form,
   FormControl,
   FormField,
   FormItem,
   FormLabel,
-} from '@/components/ui/form'
-import { PasswordInput } from '../password-input'
+} from '@gateway/console-ui/ui/form'
+import { describe, expect, it } from 'vitest'
+import { render } from 'vitest-browser-react'
+import { userEvent } from 'vitest/browser'
 
 describe('PasswordInput', () => {
   it('renders the password input correctly', async () => {

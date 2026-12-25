@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { planDeclarativeRequest } from "../plan.ts";
 import {
   compileProviderBinding,
-  planDeclarativeRequest,
   type ProviderAdapterOverrides,
   type DeclarativeProvider,
 } from "../index.ts";

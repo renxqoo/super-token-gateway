@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { SSEParser, StreamTranslator } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
 
 function parseTranslatedSse(chunks: Uint8Array[]) {
   const parser = new SSEParser();
@@ -165,8 +166,10 @@ test("same-protocol streams restamp logical model without leaking upstream prefi
     type: "response.output_text.delta",
     output_index: 0,
     delta: "hello",
+    sequence_number: 2,
   });
   expect("response" in textDelta!).toBe(false);
+  expect(respEmitted.map((e) => e.body.sequence_number)).toEqual([0, 1, 2, 3]);
 });
 
 test("Responses top-level error and response.failed events abort stream on first frame and after text with malformed error fields", () => {

@@ -1,80 +1,108 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { billingApi } from '@/api'
-import { totalUsageTokens } from '@gateway/kernel'
-import { ArrowRight, KeyRound, Sparkles, Terminal } from 'lucide-react'
-import { billingUnitLabel } from '@/lib/money'
-import { cn } from '@/lib/utils'
-import { resolvePersonalWalletAtoms } from '@/lib/wallet-display'
+import { billingApi, marketplaceApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { StatCard } from '@gateway/console-ui/display/stat-card'
+import { currencyBadgeLabel } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  ArrowRight,
+  CreditCard,
+  KeyRound,
+  Sparkles,
+  Terminal,
+} from 'lucide-react'
+import { type UsageDailyRollup } from '@/api/billing'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Button } from '@/components/ui/button'
-import { Amount } from '@/components/display/amount'
-import { StatCard } from '@/components/display/stat-card'
 import { UsageChart } from '@/components/display/usage-chart'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
+import {
+  buildChartPoints,
+  formatUsageCount,
+} from '@/features/usage/usage-aggregations'
+import { OverviewBalanceCards } from './overview-balance-cards'
 
 function isoDaysAgo(days: number) {
   return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)
 }
 
-function localTodayStartIso() {
-  const now = new Date()
-  now.setHours(0, 0, 0, 0)
-  return now.toISOString()
+function buildTopModels(items: UsageDailyRollup[]) {
+  const map = new Map<
+    string,
+    { model_id: string; requests: bigint; cost: bigint }
+  >()
+  for (const row of items) {
+    const cur = map.get(row.model_id) ?? {
+      model_id: row.model_id,
+      requests: 0n,
+      cost: 0n,
+    }
+    cur.requests += BigInt(row.request_count)
+    cur.cost += BigInt(row.customer_cost_atoms) - BigInt(row.refunded_atoms)
+    map.set(row.model_id, cur)
+  }
+  return [...map.values()]
+    .sort((a, b) => (b.cost > a.cost ? 1 : b.cost < a.cost ? -1 : 0))
+    .slice(0, 6)
 }
 
 export function OverviewPage() {
   const workspace = useWorkspace()
-  const accountId = workspace.billingAccountId
-  const [granularity, setGranularity] = useState<'hour' | 'day'>('hour')
+  const { byCode } = useCurrencies()
+  const orgId = workspace.orgId
   const from30d = useMemo(() => isoDaysAgo(30), [])
-  const fromToday = useMemo(() => localTodayStartIso(), [])
+  const toToday = useMemo(() => isoDaysAgo(0), [])
 
   const walletQuery = useQuery({
-    queryKey: ['client-wallet', accountId],
-    queryFn: () => billingApi.getWallet(accountId!),
-    enabled: Boolean(accountId),
+    queryKey: ['client-wallet', orgId],
+    queryFn: () => billingApi.getWallet(orgId!),
+    enabled: Boolean(orgId) && !workspace.isTeamMember,
   })
   const summaryQuery = useQuery({
-    queryKey: ['client-usage-summary', accountId, from30d],
-    queryFn: () => billingApi.getUsageSummary(accountId!, { from: from30d }),
-    enabled: Boolean(accountId),
-  })
-  const seriesFrom = granularity === 'hour' ? fromToday : from30d
-  const seriesQuery = useQuery({
-    queryKey: ['client-usage-timeseries', accountId, granularity, seriesFrom],
+    queryKey: ['client-usage-summary', orgId, from30d, toToday],
     queryFn: () =>
-      billingApi.getUsageTimeseries(accountId!, {
-        granularity,
-        from: seriesFrom,
-      }),
-    enabled: Boolean(accountId),
+      billingApi.getUsageSummary(orgId!, { from: from30d, to: toToday }),
+    enabled: Boolean(orgId),
   })
-  const byModelQuery = useQuery({
-    queryKey: ['client-usage-by-model', accountId, from30d],
-    queryFn: () =>
-      billingApi.getUsageByModel(accountId!, { from: from30d, limit: 6 }),
-    enabled: Boolean(accountId),
-  })
-  const byKeyQuery = useQuery({
-    queryKey: ['client-usage-by-key', accountId, from30d],
-    queryFn: () =>
-      billingApi.getUsageByKey(accountId!, { from: from30d, limit: 6 }),
-    enabled: Boolean(accountId),
+  const modelsQuery = useQuery({
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
   })
 
-  const fmt = (n: number | string | bigint) => BigInt(n).toLocaleString('zh-CN')
+  const modelNameById = useMemo(
+    () =>
+      new Map(
+        (modelsQuery.data?.items ?? []).map((item) => [
+          item.id,
+          item.display_name || item.public_id,
+        ])
+      ),
+    [modelsQuery.data]
+  )
 
   return (
     <PageLayout
       title='开发者概览'
       description={
-        workspace.billingAccount
-          ? `当前账户：${workspace.billingAccount.name}（${billingUnitLabel(workspace.billingAccount.currency)}）`
-          : '统一多协议模型网关控制台，快速查看额度、消费与调用趋势。'
+        workspace.org ? (
+          <span className='inline-flex flex-wrap items-center gap-2'>
+            <span>
+              {workspace.isPersonal
+                ? `当前个人空间：${workspace.org.name}`
+                : `当前组织：${workspace.org.name}`}
+            </span>
+            <Badge variant='outline' className='font-mono text-xs'>
+              {currencyBadgeLabel(workspace.org.settlement_currency, byCode)}
+            </Badge>
+          </span>
+        ) : (
+          '统一多协议模型网关控制台，快速查看钱包余额、赠金、订阅额度与消费趋势。'
+        )
       }
       actions={
         <div className='flex flex-wrap gap-2'>
@@ -84,10 +112,17 @@ export function OverviewPage() {
             </Link>
           </Button>
           <Button variant='outline' asChild>
-            <Link to='/api-keys'>
-              <KeyRound /> 创建 API Key
+            <Link to='/keys'>
+              <KeyRound /> 管理 API Keys
             </Link>
           </Button>
+          {!workspace.isTeamMember && (
+            <Button variant='outline' asChild>
+              <Link to='/billing' search={{ tab: 'topup' }}>
+                <CreditCard /> 充值与账单
+              </Link>
+            </Button>
+          )}
           <Button asChild>
             <Link to='/playground'>
               <Terminal /> 打开 Playground
@@ -96,206 +131,161 @@ export function OverviewPage() {
         </div>
       }
     >
-      <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-        <QueryContent query={walletQuery}>
-          {(wallet) => (
-            <StatCard
-              label={
-                wallet.enterprise_managed ? '我的可用额度' : '账户可用余额'
-              }
-              value={
-                <Amount
-                  atoms={resolvePersonalWalletAtoms(wallet)}
-                  currency={wallet.currency}
-                />
-              }
-              hint={
-                wallet.enterprise_managed &&
-                wallet.enterprise_total_available_atoms !== undefined ? (
-                  <div className='space-y-0.5'>
-                    <div>
-                      企业总余额{' '}
-                      <Amount
-                        atoms={wallet.enterprise_total_available_atoms}
-                        currency={wallet.currency}
-                      />{' '}
-                      · 可分配池{' '}
-                      <Amount
-                        atoms={wallet.assignable_atoms ?? '0'}
-                        currency={wallet.currency}
-                      />
-                    </div>
-                    <Link
-                      to='/billing'
-                      className='underline underline-offset-4'
-                    >
-                      查看账单与批次
-                    </Link>
-                  </div>
-                ) : (
-                  <Link to='/billing' className='underline underline-offset-4'>
-                    查看账单与批次
-                  </Link>
-                )
-              }
-            />
-          )}
-        </QueryContent>
-        <QueryContent query={summaryQuery}>
-          {(summary) => (
+      <OverviewBalanceCards
+        isTeamMember={workspace.isTeamMember}
+        isPersonal={workspace.isPersonal}
+        myAllocation={workspace.org?.my_allocation}
+        walletQuery={walletQuery}
+        enterpriseQuotaOrgs={workspace.enterpriseQuotaOrgs}
+        onSelectOrg={workspace.setOrg}
+      />
+
+      <QueryContent query={summaryQuery}>
+        {(summary) => {
+          const chartPoints = buildChartPoints(
+            summary.items,
+            workspace.currency,
+            byCode
+          )
+          const topModels = buildTopModels(summary.items)
+          const totalTokens =
+            BigInt(summary.totals.input_tokens) +
+            BigInt(summary.totals.output_tokens)
+          const gatewayRejected = BigInt(
+            summary.totals.gateway_rejected_count ?? '0'
+          )
+          const billedErrors = BigInt(summary.totals.error_count)
+          return (
             <>
-              <StatCard
-                label='近 30 天消费'
-                value={
-                  <Amount
-                    atoms={summary.customer_atoms}
-                    currency={summary.currency}
+              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+                <StatCard
+                  label='近 30 天净消费'
+                  value={
+                    <Amount
+                      atoms={summary.totals.net_cost_atoms}
+                      currency={workspace.currency}
+                    />
+                  }
+                  hint={
+                    BigInt(summary.totals.refunded_atoms) > 0n ? (
+                      <>
+                        已退款{' '}
+                        <Amount
+                          atoms={summary.totals.refunded_atoms}
+                          currency={workspace.currency}
+                        />
+                      </>
+                    ) : (
+                      `${summary.from} 至 ${summary.to}`
+                    )
+                  }
+                />
+                <StatCard
+                  label='近 30 天请求数'
+                  value={formatUsageCount(summary.totals.request_count)}
+                  hint={
+                    <span className='inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5'>
+                      <span>计费错误 {formatUsageCount(billedErrors)} 次</span>
+                      <span>·</span>
+                      {gatewayRejected > 0n ? (
+                        <Link
+                          to='/logs'
+                          className='font-medium text-[var(--status-warning)] underline underline-offset-4'
+                        >
+                          网关拦截 {formatUsageCount(gatewayRejected)} 次
+                        </Link>
+                      ) : (
+                        <span>网关拦截 0 次</span>
+                      )}
+                    </span>
+                  }
+                />
+                <StatCard
+                  label='近 30 天 Token 总量'
+                  value={formatUsageCount(totalTokens)}
+                  hint={`输入 ${formatUsageCount(summary.totals.input_tokens)} · 输出 ${formatUsageCount(summary.totals.output_tokens)}`}
+                />
+                {!workspace.isTeamMember && (
+                  <StatCard
+                    label={
+                      workspace.isPersonal ? '个人邀请返利' : '组织邀请返利'
+                    }
+                    value={
+                      <span className='font-mono text-base'>
+                        {workspace.org?.referral_code ?? '—'}
+                      </span>
+                    }
+                    hint={
+                      <Link
+                        to='/billing'
+                        search={{ tab: 'referrals' }}
+                        className='underline underline-offset-4'
+                      >
+                        查看推荐奖励与链接
+                      </Link>
+                    }
                   />
-                }
-                hint={`共 ${fmt(summary.request_count)} 次计费请求`}
-              />
-              <StatCard
-                label='近 30 天 Token 总量'
-                value={fmt(totalUsageTokens(summary))}
-                hint={[
-                  `输入 ${fmt(summary.input_tokens)}`,
-                  `输出 ${fmt(summary.output_tokens)}`,
-                  `缓存 ${fmt(summary.cached_input_tokens)}`,
-                  ...(BigInt(summary.cache_write_tokens ?? 0) > 0n
-                    ? [`缓存写 ${fmt(summary.cache_write_tokens ?? 0)}`]
-                    : []),
-                ].join(' · ')}
-              />
-              <StatCard
-                label='缓存命中 / 推理 Token'
-                value={fmt(
-                  BigInt(summary.cached_input_tokens) +
-                    BigInt(summary.reasoning_tokens)
                 )}
-                hint={`缓存 ${fmt(summary.cached_input_tokens)} · 推理 ${fmt(summary.reasoning_tokens)}`}
-              />
-            </>
-          )}
-        </QueryContent>
-      </div>
+              </div>
 
-      <SectionCard
-        title={
-          granularity === 'hour'
-            ? '今日调用与消费趋势（0 点起）'
-            : '近 30 天调用与消费趋势'
-        }
-        actions={
-          <div className='flex items-center gap-2'>
-            <div
-              className='inline-flex items-center rounded-lg bg-muted p-0.5'
-              role='group'
-              aria-label='时间粒度'
-            >
-              {(['hour', 'day'] as const).map((item) => (
-                <button
-                  key={item}
-                  type='button'
-                  onClick={() => setGranularity(item)}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                    granularity === item
-                      ? 'bg-background text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
+              <div className='grid grid-cols-1 gap-6 xl:grid-cols-3'>
+                <SectionCard
+                  title='近 30 天消费与调用趋势'
+                  description={`统计区间：${summary.from} 至 ${summary.to}（按 UTC 自然日汇总）`}
+                  className='xl:col-span-2'
+                  actions={
+                    <Button size='sm' variant='ghost' asChild>
+                      <Link to='/usage'>
+                        查看用量明细 <ArrowRight className='size-4' />
+                      </Link>
+                    </Button>
+                  }
                 >
-                  {item === 'hour' ? '今日按小时' : '近 30 天'}
-                </button>
-              ))}
-            </div>
-            <Button size='sm' variant='ghost' asChild>
-              <Link to='/usage'>
-                详细分析 <ArrowRight className='size-4' />
-              </Link>
-            </Button>
-          </div>
-        }
-      >
-        <QueryContent query={seriesQuery}>
-          {(data) => (
-            <UsageChart
-              items={data.items}
-              currency={data.currency}
-              granularity={granularity}
-            />
-          )}
-        </QueryContent>
-      </SectionCard>
+                  <UsageChart
+                    items={chartPoints}
+                    currency={workspace.currency}
+                    currencies={byCode}
+                    granularity='day'
+                    fromDay={summary.from || from30d}
+                    toDay={summary.to || toToday}
+                  />
+                </SectionCard>
 
-      <div className='grid grid-cols-1 gap-6 xl:grid-cols-2'>
-        <SectionCard title='热门模型消费（近 30 天）'>
-          <QueryContent query={byModelQuery}>
-            {({ items, currency }) =>
-              items.length === 0 ? (
-                <p className='text-sm text-muted-foreground'>
-                  暂无模型消费记录
-                </p>
-              ) : (
-                <div className='space-y-2.5'>
-                  {items.map((row) => (
-                    <div
-                      key={`${row.model}:${row.operation}`}
-                      className='flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm wrap-anywhere'
-                    >
-                      <div className='min-w-0 flex-1 basis-28'>
-                        <div className='truncate font-medium'>{row.model}</div>
-                        <div className='text-xs text-muted-foreground'>
-                          {row.operation} · {fmt(row.request_count)} 次请求
+                <SectionCard title='热门模型消费（近 30 天）'>
+                  {topModels.length === 0 ? (
+                    <p className='text-sm text-muted-foreground'>
+                      近 30 天暂无模型消费记录。
+                    </p>
+                  ) : (
+                    <div className='space-y-2.5'>
+                      {topModels.map((row) => (
+                        <div
+                          key={row.model_id}
+                          className='flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm wrap-anywhere'
+                        >
+                          <div className='min-w-0 flex-1 basis-28'>
+                            <div className='truncate font-medium'>
+                              {modelNameById.get(row.model_id) ?? row.model_id}
+                            </div>
+                            <div className='text-xs text-muted-foreground'>
+                              {formatUsageCount(row.requests)} 次请求
+                            </div>
+                          </div>
+                          <Amount
+                            className='ms-auto font-mono'
+                            atoms={row.cost}
+                            currency={workspace.currency}
+                          />
                         </div>
-                      </div>
-                      <Amount
-                        className='ms-auto min-w-0 whitespace-normal'
-                        atoms={row.customer_atoms}
-                        currency={currency}
-                      />
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )
-            }
-          </QueryContent>
-        </SectionCard>
-
-        <SectionCard title='API Key 消费排行（近 30 天）'>
-          <QueryContent query={byKeyQuery}>
-            {({ items, currency }) =>
-              items.length === 0 ? (
-                <p className='text-sm text-muted-foreground'>
-                  暂无 Key 消费记录
-                </p>
-              ) : (
-                <div className='space-y-2.5'>
-                  {items.map((row, idx) => (
-                    <div
-                      key={row.api_key_id ?? `anon-${idx}`}
-                      className='flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm wrap-anywhere'
-                    >
-                      <div className='min-w-0 flex-1 basis-28'>
-                        <div className='truncate font-medium'>
-                          {row.key_name ?? '已删除 / 系统密钥'}
-                        </div>
-                        <div className='font-mono text-xs text-muted-foreground'>
-                          {row.key_prefix ?? '—'} · {fmt(row.request_count)} 次
-                        </div>
-                      </div>
-                      <Amount
-                        className='ms-auto min-w-0 whitespace-normal'
-                        atoms={row.customer_atoms}
-                        currency={currency}
-                      />
-                    </div>
-                  ))}
-                </div>
-              )
-            }
-          </QueryContent>
-        </SectionCard>
-      </div>
+                  )}
+                </SectionCard>
+              </div>
+            </>
+          )
+        }}
+      </QueryContent>
     </PageLayout>
   )
 }

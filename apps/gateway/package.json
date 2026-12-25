@@ -5,18 +5,15 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "test:litellm": "bun --env-file=../../.env.local test test/litellm --timeout 30000"
-  },
   "dependencies": {
+    "@gateway/billing": "workspace:*",
     "@gateway/contracts": "workspace:*",
     "@gateway/kernel": "workspace:*",
-    "@gateway/ledger": "workspace:*",
+    "@gateway/db": "workspace:*",
     "@gateway/ai": "workspace:*",
-    "@gateway/plugin-engine": "workspace:*",
+    "@gateway/providers": "workspace:*",
     "@gateway/runtime": "workspace:*",
-    "@gateway/worker": "workspace:*",
-    "hono": "4.13.17",
+    "hono": "5.0.4",
     "zod": "4.6.7"
   }
 }

@@ -4,10 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./wallet-transfers": "./src/wallet-transfers.ts",
-    "./public-inference": "./src/public-inference.ts",
-    "./request-reservation-policy": "./src/request-reservation-policy.ts",
-    "./supplier-receipt-review": "./src/supplier-receipt-review.ts"
+    "./console-types": "./src/console-types.ts",
+    "./public-inference": "./src/public-inference.ts"
   },
   "dependencies": {
     "@gateway/kernel": "workspace:*",

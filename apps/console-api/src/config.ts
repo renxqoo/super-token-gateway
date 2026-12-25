@@ -1,279 +1,326 @@
-import { supplierWebhookSecretEnvName } from "@gateway/contracts";
-import { normalizeAndValidateCidr } from "./auth.ts";
-import {
-  parseUsageMonitorPolicy,
-  usageMonitorIntervalMs,
-  type UsageMonitorConfig,
-} from "./usage-monitor/policy.ts";
+import { createHmac } from "node:crypto";
+import type {
+  AlipayAdapterConfig,
+  EpayAdapterConfig,
+  StripeAdapterConfig,
+  WechatAdapterConfig,
+} from "@gateway/payments";
+import { parseEncryptionKeyring, validateCidr, type EncryptionKeyring } from "@gateway/runtime";
 
-export type GatewayRoleTokens = {
-  catalog?: string;
-  security?: string;
-  finance?: string;
-  auditor?: string;
-  ops?: string;
-  events?: string;
+export type GitHubOAuthConfig = {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly authorizeUrl: string;
+  readonly tokenUrl: string;
+  readonly userApiUrl: string;
+  readonly emailsApiUrl: string;
+  readonly redirectUri?: string | undefined;
 };
 
-export const selfServiceBillingUnits = ["USD", "CNY", "POINTS"] as const;
-export type SelfServiceBillingUnit = (typeof selfServiceBillingUnits)[number];
+export type GoogleOAuthConfig = {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly authorizeUrl: string;
+  readonly tokenUrl: string;
+  readonly jwksUrl: string;
+  readonly redirectUri?: string | undefined;
+};
 
-function isSelfServiceBillingUnit(value: string): value is SelfServiceBillingUnit {
-  return (selfServiceBillingUnits as readonly string[]).includes(value);
-}
+export type ConsoleOAuthConfig = {
+  readonly github?: GitHubOAuthConfig | undefined;
+  readonly google?: GoogleOAuthConfig | undefined;
+};
+
+export type ConsolePaymentsConfig = {
+  readonly stripe?: StripeAdapterConfig | undefined;
+  readonly alipay?: AlipayAdapterConfig | undefined;
+  readonly wechat?: WechatAdapterConfig | undefined;
+  readonly epay?: EpayAdapterConfig | undefined;
+};
 
 export type ConsoleConfig = {
-  host: string;
-  port: number;
-  adminHost: string;
-  adminPort: number;
-  databaseUrl: string;
-  dbMaxConnections: number;
-  gatewayInternalUrl: string;
-  gatewayPublicUrl: string;
-  gatewayTokens: GatewayRoleTokens;
-  outboxWebhookToken: string;
-  readSupplierWebhookSecret?: (credential: string, source: string) => string | undefined;
-  outboxConsumerName: string;
-  bootstrapAdminEmail?: string;
-  bootstrapAdminToken?: string;
-  registrationSigningSecret?: string;
-  pointsCheckoutUrl?: string;
-  pointsPaymentToken?: string;
-  selfServiceBillingUnit: SelfServiceBillingUnit;
-  mail?: {
-    url: string;
-    token: string;
-    from: string;
-    portalUrl: string;
-    encryptionKey: string;
-    inviteHourlyLimit?: number;
-  };
-  trustedProxyCidrs: string[];
-  sessionTtlMs: number;
-  refreshTtlMs: number;
-  reconcileIntervalMs: number;
-  outboxPullIntervalMs: number;
-  alertEvaluationIntervalMs?: number;
-  alertDeliveryIntervalMs: number;
-  allowPrivateAlertWebhooks?: boolean;
-  usageMonitor?: UsageMonitorConfig;
-  clientCorsOrigins: string[];
-  adminCorsOrigins: string[];
+  readonly databaseUrl: string;
+  readonly redisUrl: string | undefined;
+  readonly redisKeyPrefix: string;
+  readonly host: string;
+  readonly adminHost: string;
+  readonly clientPort: number;
+  readonly adminPort: number;
+  readonly clientOrigins: readonly string[];
+  readonly adminOrigins: readonly string[];
+  readonly insecureLocalDev: boolean;
+  readonly keyPepper: string;
+  readonly encryptionKeyring: EncryptionKeyring;
+  readonly gatewayBaseUrl: string;
+  readonly dbMaxConnections: number;
+  readonly sessionTtlSec: number;
+  readonly oauthStateTtlSec: number;
+  readonly allowPrivateUpstream: boolean;
+  readonly allowPrivateAlertWebhooks: boolean;
+  readonly privateUpstreamCidrs: readonly string[];
+  readonly trustedProxyCidrs: readonly string[];
+  readonly alertSigningSecret: string;
+  readonly adminBootstrapToken?: string | undefined;
+  readonly smtpConfiguredFallback: boolean;
+  readonly oauth: ConsoleOAuthConfig;
+  readonly payments: ConsolePaymentsConfig;
 };
 
-function parseMailConfig(env: Record<string, string | undefined>): ConsoleConfig["mail"] {
-  const url = env.CONSOLE_MAIL_URL;
-  const token = env.CONSOLE_MAIL_TOKEN;
-  const from = env.CONSOLE_MAIL_FROM;
-  const portalUrl = env.CONSOLE_PUBLIC_URL;
-  const encryptionKey = env.CONSOLE_MAIL_ENCRYPTION_KEY;
-  if (!url && !token && !from && !encryptionKey) return undefined;
-  if (
-    !url ||
-    !token ||
-    !from ||
-    !portalUrl ||
-    !encryptionKey ||
-    !/^[a-f\d]{64}$/i.test(encryptionKey)
-  ) {
-    throw new Error(
-      "Configure Console mail URL, provider token, sender, public URL and 32-byte encryption key",
-    );
-  }
-  const endpoint = new URL(url);
-  const portal = new URL(portalUrl);
-  if (
-    [endpoint, portal].some(
-      (value) => value.protocol !== "https:" || value.username || value.password || value.hash,
-    ) ||
-    portal.search ||
-    portal.pathname !== "/"
-  ) {
-    throw new Error(
-      "Console mail and public URLs must be HTTPS and the public URL must be an origin",
-    );
-  }
-  const inviteHourlyLimit = intEnv(env, "CONSOLE_ENTERPRISE_INVITE_HOURLY_LIMIT", 1000, 1);
-  return {
-    url: endpoint.href,
-    token,
-    from,
-    portalUrl: portal.origin,
-    encryptionKey,
-    inviteHourlyLimit,
-  };
-}
-
-function intEnv(
-  env: Record<string, string | undefined>,
-  name: string,
+function parseIntInRange(
+  raw: string | undefined,
   fallback: number,
-  min = 0,
+  min: number,
+  max: number,
+  name: string,
 ): number {
-  const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
+  if (raw === undefined || raw.trim() === "") return fallback;
   const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed < min) {
-    throw new Error(`${name} must be an integer >= ${min}`);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new RangeError(`${name} must be an integer between ${min} and ${max}`);
   }
   return parsed;
 }
 
-function parseList(raw: string | undefined): string[] {
-  return (raw ?? "")
+function parseBool(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "yes") return true;
+  if (normalized === "0" || normalized === "false" || normalized === "no") return false;
+  throw new TypeError(`Invalid boolean value: ${raw}`);
+}
+
+function parseCsvList(raw: string | undefined): string[] {
+  if (!raw || raw.trim() === "") return [];
+  return raw
     .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
 }
 
-function loadUsageMonitor(env: Record<string, string | undefined>): UsageMonitorConfig | undefined {
-  const raw = env.CONSOLE_USAGE_MONITOR_POLICY;
-  const notifications = env.CONSOLE_USAGE_MONITOR_NOTIFICATIONS || "false";
-  if (notifications !== "true" && notifications !== "false") {
-    throw new Error("CONSOLE_USAGE_MONITOR_NOTIFICATIONS must be true or false");
+export function normalizeOrigin(raw: string, name: string): string {
+  const parsed = new URL(raw.trim());
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new TypeError(`${name} must use http or https scheme`);
   }
-  if (!raw) {
-    if (notifications === "true") {
-      throw new Error("CONSOLE_USAGE_MONITOR_NOTIFICATIONS requires CONSOLE_USAGE_MONITOR_POLICY");
-    }
-    return;
-  }
-  try {
-    return {
-      policy: parseUsageMonitorPolicy(JSON.parse(raw)),
-      notifications: notifications === "true",
-      intervalMs: usageMonitorIntervalMs,
-    };
-  } catch (error) {
-    throw new Error("Invalid CONSOLE_USAGE_MONITOR_POLICY", { cause: error });
-  }
+  return parsed.origin;
 }
 
-export function loadConsoleConfigFromEnv(
-  env: Record<string, string | undefined> = process.env,
+function parseOrigins(raw: string | undefined, fallback: string, name: string): string[] {
+  const items = parseCsvList(raw);
+  const values = items.length > 0 ? items : [fallback];
+  return [...new Set(values.map((entry) => normalizeOrigin(entry, name)))];
+}
+
+function loadOAuthConfig(env: Readonly<Record<string, string | undefined>>): ConsoleOAuthConfig {
+  const ghId = env.GITHUB_CLIENT_ID?.trim();
+  const ghSecret = env.GITHUB_CLIENT_SECRET?.trim();
+  const github: GitHubOAuthConfig | undefined =
+    ghId && ghSecret
+      ? {
+          clientId: ghId,
+          clientSecret: ghSecret,
+          authorizeUrl:
+            env.GITHUB_OAUTH_AUTHORIZE_URL?.trim() || "https://github.com/login/oauth/authorize",
+          tokenUrl:
+            env.GITHUB_OAUTH_TOKEN_URL?.trim() || "https://github.com/login/oauth/access_token",
+          userApiUrl: env.GITHUB_OAUTH_USER_URL?.trim() || "https://api.github.com/user",
+          emailsApiUrl: env.GITHUB_OAUTH_EMAILS_URL?.trim() || "https://api.github.com/user/emails",
+          redirectUri: env.GITHUB_OAUTH_REDIRECT_URI?.trim() || undefined,
+        }
+      : undefined;
+
+  const gId = env.GOOGLE_CLIENT_ID?.trim();
+  const gSecret = env.GOOGLE_CLIENT_SECRET?.trim();
+  const google: GoogleOAuthConfig | undefined =
+    gId && gSecret
+      ? {
+          clientId: gId,
+          clientSecret: gSecret,
+          authorizeUrl:
+            env.GOOGLE_OAUTH_AUTHORIZE_URL?.trim() ||
+            "https://accounts.google.com/o/oauth2/v2/auth",
+          tokenUrl: env.GOOGLE_OAUTH_TOKEN_URL?.trim() || "https://oauth2.googleapis.com/token",
+          jwksUrl:
+            env.GOOGLE_OAUTH_JWKS_URL?.trim() || "https://www.googleapis.com/oauth2/v3/certs",
+          redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || undefined,
+        }
+      : undefined;
+
+  return { github, google };
+}
+
+function parsePlatformPublicKeys(raw: string | undefined): Record<string, string> {
+  if (!raw || raw.trim() === "") return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new TypeError("WECHAT_PLATFORM_PUBLIC_KEYS_JSON must be a JSON object");
+  }
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof val === "string" && val.trim()) out[key] = val;
+  }
+  return out;
+}
+
+function loadPaymentsConfig(
+  env: Readonly<Record<string, string | undefined>>,
+  allowPrivate: boolean,
+  privateCidrs: readonly string[],
+): ConsolePaymentsConfig {
+  const http = { allowPrivate, privateCidrs };
+  const stripeKey = env.STRIPE_SECRET_KEY?.trim();
+  const stripeWebhook = env.STRIPE_WEBHOOK_SECRET?.trim();
+  const stripe: StripeAdapterConfig | undefined =
+    stripeKey && stripeWebhook
+      ? {
+          secretKey: stripeKey,
+          webhookSecret: stripeWebhook,
+          apiBaseUrl: env.STRIPE_API_BASE_URL?.trim() || undefined,
+          returnUrl: env.STRIPE_RETURN_URL?.trim() || undefined,
+          cancelUrl: env.STRIPE_CANCEL_URL?.trim() || undefined,
+          http,
+        }
+      : undefined;
+
+  const aliApp = env.ALIPAY_APP_ID?.trim();
+  const aliSeller = env.ALIPAY_SELLER_ID?.trim();
+  const aliPriv = env.ALIPAY_PRIVATE_KEY_PEM?.trim();
+  const aliPub = env.ALIPAY_PUBLIC_KEY_PEM?.trim();
+  const alipay: AlipayAdapterConfig | undefined =
+    aliApp && aliSeller && aliPriv && aliPub
+      ? {
+          appId: aliApp,
+          sellerId: aliSeller,
+          privateKeyPem: aliPriv,
+          alipayPublicKeyPem: aliPub,
+          gatewayUrl: env.ALIPAY_GATEWAY_URL?.trim() || undefined,
+          notifyUrl: env.ALIPAY_NOTIFY_URL?.trim() || undefined,
+          returnUrl: env.ALIPAY_RETURN_URL?.trim() || undefined,
+          http,
+        }
+      : undefined;
+
+  const wxApp = env.WECHAT_APP_ID?.trim();
+  const wxMch = env.WECHAT_MCH_ID?.trim();
+  const wxSerial = env.WECHAT_MERCHANT_SERIAL_NO?.trim();
+  const wxPriv = env.WECHAT_MERCHANT_PRIVATE_KEY_PEM?.trim();
+  const wxKey = env.WECHAT_API_V3_KEY?.trim();
+  const wechat: WechatAdapterConfig | undefined =
+    wxApp && wxMch && wxSerial && wxPriv && wxKey
+      ? {
+          appId: wxApp,
+          mchId: wxMch,
+          merchantSerialNo: wxSerial,
+          merchantPrivateKeyPem: wxPriv,
+          apiV3Key: wxKey,
+          platformPublicKeys: parsePlatformPublicKeys(env.WECHAT_PLATFORM_PUBLIC_KEYS_JSON),
+          apiBaseUrl: env.WECHAT_API_BASE_URL?.trim() || undefined,
+          notifyUrl: env.WECHAT_NOTIFY_URL?.trim() || undefined,
+          http,
+        }
+      : undefined;
+
+  const epBase = env.EPAY_API_BASE_URL?.trim();
+  const epId = env.EPAY_MERCHANT_ID?.trim();
+  const epKey = env.EPAY_MERCHANT_KEY?.trim();
+  const epay: EpayAdapterConfig | undefined =
+    epBase && epId && epKey
+      ? {
+          apiBaseUrl: epBase,
+          merchantId: epId,
+          merchantKey: epKey,
+          paymentType: env.EPAY_PAYMENT_TYPE?.trim() || undefined,
+          notifyUrl: env.EPAY_NOTIFY_URL?.trim() || undefined,
+          returnUrl: env.EPAY_RETURN_URL?.trim() || undefined,
+          http,
+        }
+      : undefined;
+
+  return { stripe, alipay, wechat, epay };
+}
+
+export function loadConsoleConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): ConsoleConfig {
-  const databaseUrl = env.CONSOLE_DATABASE_URL;
-  if (!databaseUrl) throw new Error("CONSOLE_DATABASE_URL is required");
-  const gatewayInternalUrl = (env.GATEWAY_INTERNAL_URL ?? "http://127.0.0.1:8081").replace(
-    /\/+$/,
-    "",
+  const databaseUrl = env.DATABASE_URL?.trim();
+  if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  const keyPepper = env.KEY_PEPPER?.trim();
+  if (!keyPepper) throw new Error("KEY_PEPPER is required");
+  const rawEncryptionKeys = env.ENCRYPTION_KEYS?.trim() || env.ENCRYPTION_KEY?.trim();
+  if (!rawEncryptionKeys) throw new Error("ENCRYPTION_KEYS or ENCRYPTION_KEY is required");
+
+  const clientPort = parseIntInRange(
+    env.CONSOLE_CLIENT_PORT ?? env.PORT,
+    8092,
+    0,
+    65535,
+    "CONSOLE_CLIENT_PORT",
   );
-  const gatewayPublicUrl = (env.GATEWAY_PUBLIC_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
-  const outboxPullIntervalMs = intEnv(env, "CONSOLE_OUTBOX_PULL_INTERVAL_MS", 0, 0);
-  const alertDeliveryIntervalMs = intEnv(env, "CONSOLE_ALERT_DELIVERY_INTERVAL_MS", 5_000, 0);
+  const adminPort = parseIntInRange(env.CONSOLE_ADMIN_PORT, 8093, 0, 65535, "CONSOLE_ADMIN_PORT");
+  const insecureLocalDev = parseBool(env.INSECURE_LOCAL_DEV, false);
+  const allowPrivateUpstream = parseBool(env.ALLOW_PRIVATE_UPSTREAM, false);
+  const allowPrivateAlertWebhooks = parseBool(
+    env.ALLOW_PRIVATE_ALERT_WEBHOOKS ?? env.ALLOW_PRIVATE_WEBHOOKS,
+    false,
+  );
+  const privateUpstreamCidrs = parseCsvList(env.PRIVATE_UPSTREAM_CIDRS);
+  const trustedProxyCidrs = parseCsvList(env.TRUSTED_PROXY_CIDRS).map((entry) =>
+    validateCidr(entry),
+  );
+  const alertSigningSecret =
+    env.ALERT_SIGNING_SECRET?.trim() ||
+    createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
+  const host = env.CONSOLE_HOST?.trim() || env.HOST?.trim() || "0.0.0.0";
+  const adminHost = env.CONSOLE_ADMIN_HOST?.trim() || host;
 
-  const gatewayTokens: GatewayRoleTokens = {
-    ...(env.GATEWAY_CATALOG_TOKEN ? { catalog: env.GATEWAY_CATALOG_TOKEN } : {}),
-    ...(env.GATEWAY_SECURITY_TOKEN ? { security: env.GATEWAY_SECURITY_TOKEN } : {}),
-    ...(env.GATEWAY_FINANCE_TOKEN ? { finance: env.GATEWAY_FINANCE_TOKEN } : {}),
-    ...(env.GATEWAY_AUDITOR_TOKEN ? { auditor: env.GATEWAY_AUDITOR_TOKEN } : {}),
-    ...(env.GATEWAY_OPS_TOKEN ? { ops: env.GATEWAY_OPS_TOKEN } : {}),
-    ...(env.GATEWAY_EVENTS_TOKEN ? { events: env.GATEWAY_EVENTS_TOKEN } : {}),
-  };
-  if (
-    !gatewayTokens.catalog ||
-    !gatewayTokens.security ||
-    !gatewayTokens.finance ||
-    !gatewayTokens.auditor ||
-    !gatewayTokens.ops
-  ) {
-    throw new Error("Provide GATEWAY_{CATALOG,SECURITY,FINANCE,AUDITOR,OPS}_TOKEN credentials");
-  }
-  if (outboxPullIntervalMs > 0 && !gatewayTokens.events) {
-    throw new Error("GATEWAY_EVENTS_TOKEN is required when CONSOLE_OUTBOX_PULL_INTERVAL_MS > 0");
-  }
-  const outboxWebhookToken = env.OUTBOX_WEBHOOK_TOKEN;
-  if (!outboxWebhookToken || outboxWebhookToken.length < 16) {
-    throw new Error("OUTBOX_WEBHOOK_TOKEN must be at least 16 characters");
-  }
-  const bootstrapAdminEmail = env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
-  const bootstrapAdminToken = env.BOOTSTRAP_ADMIN_TOKEN || undefined;
-  if (bootstrapAdminEmail && (!bootstrapAdminToken || bootstrapAdminToken.length < 16)) {
-    throw new Error(
-      "BOOTSTRAP_ADMIN_TOKEN of at least 16 characters is required when BOOTSTRAP_ADMIN_EMAIL is set",
-    );
-  }
+  const clientOrigins = parseOrigins(
+    env.CLIENT_ORIGIN,
+    `http://127.0.0.1:${clientPort || 8092}`,
+    "CLIENT_ORIGIN",
+  );
+  const adminOrigins = parseOrigins(
+    env.ADMIN_ORIGIN,
+    `http://127.0.0.1:${adminPort || 8093}`,
+    "ADMIN_ORIGIN",
+  );
 
-  const registrationSigningSecret = env.CONSOLE_REGISTRATION_SIGNING_SECRET?.trim() || undefined;
-  if (registrationSigningSecret && !/^[a-f0-9]{64}$/i.test(registrationSigningSecret)) {
-    throw new Error("CONSOLE_REGISTRATION_SIGNING_SECRET must contain 32 hexadecimal bytes");
-  }
-
-  const trustedProxyCidrs: string[] = [];
-  for (const rawCidr of parseList(env.CONSOLE_TRUSTED_PROXY_CIDRS)) {
-    const normalized = normalizeAndValidateCidr(rawCidr);
-    if (!normalized) {
-      throw new Error(`Invalid CIDR in CONSOLE_TRUSTED_PROXY_CIDRS: ${rawCidr}`);
-    }
-    trustedProxyCidrs.push(normalized);
-  }
-
-  const usageMonitor = loadUsageMonitor(env);
-  const mail = parseMailConfig(env);
-  const checkoutValue = env.CONSOLE_POINTS_CHECKOUT_URL?.trim();
-  const pointsCheckoutUrl = checkoutValue ? new URL(checkoutValue) : undefined;
-  const pointsPaymentToken = env.CONSOLE_POINTS_PAYMENT_TOKEN;
-  const selfServiceBillingUnit = env.CONSOLE_SELF_SERVICE_BILLING_UNIT ?? "USD";
-  if (!isSelfServiceBillingUnit(selfServiceBillingUnit)) {
-    throw new Error("CONSOLE_SELF_SERVICE_BILLING_UNIT must be USD, CNY or POINTS");
-  }
-  if (
-    pointsCheckoutUrl &&
-    (pointsCheckoutUrl.protocol !== "https:" ||
-      pointsCheckoutUrl.username ||
-      pointsCheckoutUrl.password ||
-      pointsCheckoutUrl.hash)
-  ) {
-    throw new Error(
-      "CONSOLE_POINTS_CHECKOUT_URL must be an HTTPS URL without credentials or a fragment",
-    );
-  }
-  if (pointsPaymentToken !== undefined && pointsPaymentToken.length < 32) {
-    throw new Error("CONSOLE_POINTS_PAYMENT_TOKEN must have at least 32 characters");
-  }
-  if (pointsCheckoutUrl && !pointsPaymentToken) {
-    throw new Error("CONSOLE_POINTS_CHECKOUT_URL requires CONSOLE_POINTS_PAYMENT_TOKEN");
-  }
-  if (selfServiceBillingUnit === "POINTS" && !pointsCheckoutUrl) {
-    throw new Error(
-      "CONSOLE_SELF_SERVICE_BILLING_UNIT=POINTS requires CONSOLE_POINTS_CHECKOUT_URL",
-    );
-  }
   return {
-    host: env.CONSOLE_HOST ?? "0.0.0.0",
-    port: intEnv(env, "CONSOLE_PORT", 8092, 0),
-    adminHost: env.CONSOLE_ADMIN_HOST ?? "127.0.0.1",
-    adminPort: intEnv(env, "CONSOLE_ADMIN_PORT", 8093, 0),
     databaseUrl,
-    dbMaxConnections: intEnv(env, "CONSOLE_DB_MAX_CONNECTIONS", 16, 2),
-    gatewayInternalUrl,
-    gatewayPublicUrl,
-    gatewayTokens,
-    outboxWebhookToken,
-    readSupplierWebhookSecret: (credential, source) =>
-      env[supplierWebhookSecretEnvName(credential, source)],
-    outboxConsumerName: env.OUTBOX_CONSUMER_NAME ?? "console_api",
-    ...(bootstrapAdminEmail ? { bootstrapAdminEmail } : {}),
-    ...(bootstrapAdminToken ? { bootstrapAdminToken } : {}),
-    ...(registrationSigningSecret ? { registrationSigningSecret } : {}),
-    ...(pointsCheckoutUrl ? { pointsCheckoutUrl: pointsCheckoutUrl.href } : {}),
-    ...(pointsPaymentToken ? { pointsPaymentToken } : {}),
-    selfServiceBillingUnit,
-    ...(mail ? { mail } : {}),
-    trustedProxyCidrs,
-    sessionTtlMs: intEnv(env, "CONSOLE_SESSION_TTL_MS", 24 * 3_600_000, 60_000),
-    refreshTtlMs: intEnv(env, "CONSOLE_REFRESH_TTL_MS", 30 * 24 * 3_600_000, 300_000),
-    reconcileIntervalMs: intEnv(env, "CONSOLE_RECONCILE_INTERVAL_MS", 10_000, 0),
-    outboxPullIntervalMs,
-    alertEvaluationIntervalMs: intEnv(
-      env,
-      "CONSOLE_ALERT_EVALUATION_INTERVAL_MS",
-      alertDeliveryIntervalMs || 5_000,
+    redisUrl: env.REDIS_URL?.trim() || undefined,
+    redisKeyPrefix: env.REDIS_KEY_PREFIX?.trim() || "stg",
+    host,
+    adminHost,
+    clientPort,
+    adminPort,
+    clientOrigins,
+    adminOrigins,
+    insecureLocalDev,
+    keyPepper,
+    encryptionKeyring: parseEncryptionKeyring(rawEncryptionKeys),
+    gatewayBaseUrl: (env.GATEWAY_BASE_URL?.trim() || "http://127.0.0.1:8080").replace(/\/+$/, ""),
+    dbMaxConnections: parseIntInRange(env.DB_MAX_CONNECTIONS, 12, 1, 100, "DB_MAX_CONNECTIONS"),
+    sessionTtlSec: parseIntInRange(
+      env.SESSION_TTL_SEC,
+      7 * 86_400,
+      300,
+      90 * 86_400,
+      "SESSION_TTL_SEC",
     ),
-    alertDeliveryIntervalMs,
-    ...(usageMonitor ? { usageMonitor } : {}),
-    clientCorsOrigins: parseList(env.CONSOLE_CLIENT_CORS_ORIGINS),
-    adminCorsOrigins: parseList(env.CONSOLE_ADMIN_CORS_ORIGINS),
+    oauthStateTtlSec: parseIntInRange(
+      env.OAUTH_STATE_TTL_SEC,
+      300,
+      30,
+      1800,
+      "OAUTH_STATE_TTL_SEC",
+    ),
+    allowPrivateUpstream,
+    allowPrivateAlertWebhooks,
+    privateUpstreamCidrs,
+    trustedProxyCidrs,
+    alertSigningSecret,
+    adminBootstrapToken: env.ADMIN_BOOTSTRAP_TOKEN?.trim() || undefined,
+    smtpConfiguredFallback: Boolean(env.SMTP_HOST?.trim()),
+    oauth: loadOAuthConfig(env),
+    payments: loadPaymentsConfig(env, allowPrivateUpstream, privateUpstreamCidrs),
   };
 }

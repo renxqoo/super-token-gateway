@@ -1,12 +1,6 @@
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+import { AsyncTasksPage } from '@/features/async-tasks/async-tasks-page'
 
 export const Route = createFileRoute('/_authenticated/async-tasks')({
-  validateSearch: (search: Record<string, unknown>) => search,
-  beforeLoad: ({ search }) => {
-    throw redirect({
-      to: '/ops/requests',
-      search: { ...search, tab: 'async-tasks' } as never,
-      replace: true,
-    })
-  },
+  component: AsyncTasksPage,
 })

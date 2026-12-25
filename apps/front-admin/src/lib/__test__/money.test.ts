@@ -1,179 +1,129 @@
-import { describe, expect, it } from 'vitest'
 import {
-  atomsShare,
-  compareAtoms,
+  resetCurrencyRegistry,
+  setCurrencyRegistry,
+} from '@gateway/console-ui/lib/currency-registry'
+import {
+  atomsToDecimal,
+  currencyDecimalsFor,
+  DEFAULT_CURRENCY_REGISTRY,
   decimalToAtoms,
-  formatAtoms,
-  formatCompactAtoms,
-  formatMoneyInputPreview,
-  isValidAmount,
-  lotKindLabel,
-  minorToMajorDecimal,
-  parseMajorToMinor,
-} from '../money'
+  formatBpsMultiplier,
+  formatBpsPercent,
+  formatCurrencyAtoms,
+  formatFiatCents,
+  formatPerMillionRate,
+  formatRateMagnitude,
+  isValidCurrencyAmount,
+  parseFiatToCents,
+  parseRatePerMillionNumber,
+} from '@gateway/console-ui/lib/money'
+import { afterEach, describe, expect, it } from 'vitest'
 
-describe('money', () => {
-  it('formats amounts beyond the safe integer range without losing digits', () => {
-    expect(formatAtoms('9007199254740993000000000000000001')).toBe(
-      '9,007,199,254,740,993.000000000000000001'
+describe('dynamic multi-currency money formatting', () => {
+  afterEach(() => {
+    resetCurrencyRegistry()
+  })
+
+  it('uses exact kernel decimals for USD, CNY, and POINTS', () => {
+    expect(currencyDecimalsFor('USD')).toBe(9)
+    expect(currencyDecimalsFor('CNY')).toBe(9)
+    expect(currencyDecimalsFor('POINTS')).toBe(6)
+    expect(decimalToAtoms('1.25', 'USD')).toBe('1250000000')
+    expect(decimalToAtoms('0.000000001', 'USD')).toBe('1')
+    expect(decimalToAtoms('8.5', 'CNY')).toBe('8500000000')
+    expect(decimalToAtoms('1500.5', 'POINTS')).toBe('1500500000')
+    expect(decimalToAtoms('0.000001', 'POINTS')).toBe('1')
+  })
+
+  it('formats USD, CNY, POINTS, and custom dynamic currencies with native symbols and precision', () => {
+    expect(formatCurrencyAtoms('1234500000000', 'USD')).toBe('$1,234.50')
+    expect(formatCurrencyAtoms('1', 'USD')).toBe('$0.000000001')
+    expect(formatCurrencyAtoms('-2500000000', 'USD')).toBe('-$2.50')
+    expect(formatCurrencyAtoms('2500000000', 'USD', { showSign: true })).toBe(
+      '+$2.50'
     )
-    expect(formatAtoms('-1234500000000000000000')).toBe('-1,234.50')
+    expect(formatCurrencyAtoms('72500000000', 'CNY')).toBe('¥72.50')
+    expect(formatCurrencyAtoms('-5000000000', 'CNY')).toBe('-¥5.00')
+    expect(formatCurrencyAtoms('1500500000', 'POINTS')).toBe('1,500.50 pts')
+    expect(formatCurrencyAtoms('1', 'POINTS')).toBe('0.000001 pts')
+    expect(formatCurrencyAtoms('-500000', 'POINTS')).toBe('-0.50 pts')
+    expect(formatCurrencyAtoms(null, 'USD')).toBe('—')
+    expect(formatCurrencyAtoms('not-an-int', 'POINTS')).toBe('—')
+    expect(atomsToDecimal('1250000000', 'USD')).toBe('1.25')
+    expect(atomsToDecimal('1500500000', 'POINTS')).toBe('1500.5')
+
+    setCurrencyRegistry([
+      {
+        code: 'EUR',
+        name: 'Euro',
+        symbol: '€',
+        decimals: 6,
+        minor_digits: 2,
+        kind: 'FIAT',
+        settlement_enabled: true,
+        fiat_payment_enabled: true,
+      },
+      {
+        code: 'JPY',
+        name: 'Japanese Yen',
+        symbol: '¥',
+        decimals: 4,
+        minor_digits: 0,
+        kind: 'FIAT',
+        settlement_enabled: true,
+        fiat_payment_enabled: true,
+      },
+      {
+        code: 'CREDITS',
+        name: 'AI Credits',
+        symbol: 'cr',
+        decimals: 4,
+        minor_digits: 2,
+        kind: 'VIRTUAL',
+        settlement_enabled: true,
+        fiat_payment_enabled: false,
+      },
+    ])
+
+    expect(currencyDecimalsFor('EUR')).toBe(6)
+    expect(formatCurrencyAtoms('12500000', 'EUR')).toBe('€12.50')
+    expect(decimalToAtoms('12.5', 'EUR')).toBe('12500000')
+    expect(formatFiatCents(1500, 'JPY')).toBe('¥1,500')
+    expect(formatCurrencyAtoms('250000', 'CREDITS')).toBe('25.00 cr')
   })
 
-  it.each([null, undefined, '', '1.5', 'abc'])(
-    'shows a dash instead of an amount for %j',
-    (value) => {
-      expect(formatAtoms(value)).toBe('—')
-    }
-  )
-
-  it('converts the smallest unit exactly', () => {
-    expect(decimalToAtoms('0.000000000000000001')).toBe('1')
-    expect(decimalToAtoms('12.5')).toBe('12500000000000000000')
-  })
-
-  it.each([
-    ['0', {}, false],
-    ['0', { allowZero: true }, true],
-    ['-1', {}, false],
-    ['-1', { allowNegative: true }, true],
-    ['0.0000000000000000001', {}, false],
-    ['1e3', {}, false],
-  ])('validates %s with %j as %s', (value, rule, expected) => {
-    expect(isValidAmount(value, rule)).toBe(expected)
-  })
-
-  it('compares and scales amounts that Number cannot tell apart', () => {
-    expect(compareAtoms('9007199254740993', '9007199254740992')).toBe(1)
-    expect(compareAtoms('-2', '1')).toBe(-1)
-    expect(compareAtoms('5', '5')).toBe(0)
-    expect(
-      atomsShare('250000000000000000000000', '1000000000000000000000000')
-    ).toBe(25)
-  })
-
-  it('draws no bar for zero, negative or incomparable amounts', () => {
-    expect(atomsShare('0', '10')).toBe(0)
-    expect(atomsShare('-5', '10')).toBe(0)
-    expect(atomsShare('-5', '-5')).toBe(0)
-  })
-
-  it('converts between minor and major currency amounts exactly', () => {
-    expect(minorToMajorDecimal('5000', 2)).toBe('50.00')
-    expect(minorToMajorDecimal('99', 2)).toBe('0.99')
-    expect(minorToMajorDecimal('1000', 0)).toBe('1000')
-    expect(minorToMajorDecimal('12345', null)).toBe('12345')
-
-    expect(parseMajorToMinor('50', 2)).toEqual({ ok: true, minor: '5000' })
-    expect(parseMajorToMinor('99.99', 2)).toEqual({ ok: true, minor: '9999' })
-    expect(parseMajorToMinor('0.01', 2)).toEqual({ ok: true, minor: '1' })
-    expect(parseMajorToMinor('1000', 0)).toEqual({ ok: true, minor: '1000' })
-    expect(parseMajorToMinor('0', 2, { allowZero: true })).toEqual({
-      ok: true,
-      minor: '0',
-    })
-    expect(parseMajorToMinor('12345', null)).toEqual({
-      ok: true,
-      minor: '12345',
-    })
-
-    expect(parseMajorToMinor('10.001', 2)).toEqual({
-      ok: false,
-      message: '该币种最多支持 2 位小数',
-    })
-    expect(parseMajorToMinor('10.5', 0)).toEqual({
-      ok: false,
-      message: '该币种不支持小数，请填写非负整数',
-    })
-    expect(parseMajorToMinor('0', 2)).toEqual({
-      ok: false,
-      message: '金额必须大于 0',
-    })
-    expect(parseMajorToMinor('1000000000000000', 0)).toEqual({
-      ok: false,
-      message: '金额超过上限',
-    })
-    expect(parseMajorToMinor('1000000000000000', null)).toEqual({
-      ok: false,
-      message: '金额超过上限',
-    })
-
-    expect(formatMoneyInputPreview('50', 'CNY', 2)).toBe(
-      '确认金额：CNY 50.00（最小货币单位 5000）'
-    )
-    expect(formatMoneyInputPreview('1000', 'JPY', 0)).toBe(
-      '确认金额：JPY 1,000'
-    )
-    expect(formatMoneyInputPreview('12345', 'USDT', null)).toBe(
-      '确认金额：12345 USDT（最小货币单位）'
+  it('validates decimal precision limits per currency', () => {
+    expect(isValidCurrencyAmount('0.000000001', 'USD')).toBe(true)
+    expect(isValidCurrencyAmount('0.0000000001', 'USD')).toBe(false)
+    expect(isValidCurrencyAmount('0.000001', 'POINTS')).toBe(true)
+    expect(isValidCurrencyAmount('0.0000001', 'POINTS')).toBe(false)
+    expect(isValidCurrencyAmount('0', 'USD')).toBe(false)
+    expect(isValidCurrencyAmount('0', 'USD', { allowZero: true })).toBe(true)
+    expect(isValidCurrencyAmount('-5.5', 'USD', { allowNegative: true })).toBe(
+      true
     )
   })
 
-  it('compacts long fractional atoms while keeping tiny non-zero values visible', () => {
-    expect(formatCompactAtoms('491762401900000000000')).toBe('491.7624')
-    expect(formatCompactAtoms('50000000000000000000')).toBe('50.00')
-    expect(formatCompactAtoms('1230000000000')).toBe('0.0000012')
-    expect(formatCompactAtoms('-1234567890000000000000')).toBe('-1,234.5678')
-    expect(formatCompactAtoms(null)).toBe('—')
-  })
-
-  it('distinguishes points lot labels from fiat lot labels', () => {
-    expect(lotKindLabel('CASH', 'POINTS')).toBe('付费积分')
-    expect(lotKindLabel('GRANT', 'POINTS')).toBe('赠送积分')
-    expect(lotKindLabel('CASH', 'CNY')).toBe('现金')
-    expect(lotKindLabel('GRANT', 'USD')).toBe('赠金')
-  })
-
-  it('property: minorToMajorDecimal and parseMajorToMinor roundtrip exactly across currency digits', () => {
-    let seed = 20261209
-    const nextInt = (max: number) => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-      return seed % max
-    }
-    for (const digits of [0, 1, 2, 3, 4]) {
-      const boundaries = [
-        0n,
-        1n,
-        9n,
-        10n,
-        99n,
-        100n,
-        999_999_999_999n,
-        1_000_000_000_000n,
-      ]
-      for (const minor of boundaries) {
-        const major = minorToMajorDecimal(minor.toString(), digits)
-        const parsed = parseMajorToMinor(major, digits, {
-          allowZero: minor === 0n,
-        })
-        expect(parsed, `digits=${digits} minor=${minor}`).toEqual({
-          ok: true,
-          minor: minor.toString(),
-        })
-      }
-      for (let i = 0; i < 40; i++) {
-        const minor = BigInt(1 + nextInt(999_999_999))
-        const major = minorToMajorDecimal(minor.toString(), digits)
-        expect(parseMajorToMinor(major, digits)).toEqual({
-          ok: true,
-          minor: minor.toString(),
-        })
-        if (digits > 0) {
-          const tooManyDecimals = `1.${'1'.repeat(digits + 1)}`
-          expect(parseMajorToMinor(tooManyDecimals, digits).ok).toBe(false)
-        }
-      }
-    }
-  })
-
-  it('property: formatCompactAtoms never collapses any positive atom amount to zero', () => {
-    for (let exp = 0n; exp <= 22n; exp++) {
-      for (const coeff of [1n, 5n, 9n]) {
-        const atoms = (coeff * 10n ** exp).toString()
-        const rendered = formatCompactAtoms(atoms)
-        expect(rendered, `atoms=${atoms}`).not.toBe('0.00')
-        expect(rendered, `atoms=${atoms}`).toMatch(/[1-9]/)
-      }
-    }
+  it('formats fiat cents, bps multipliers, and per-million token rates including rounding and malformed rationals', () => {
+    expect(formatFiatCents(2000, 'USD')).toBe('$20.00')
+    expect(formatFiatCents(19999, 'CNY')).toBe('¥199.99')
+    expect(parseFiatToCents('25.50')).toBe(2550)
+    expect(parseFiatToCents('0')).toBeNull()
+    expect(parseFiatToCents('1.234')).toBeNull()
+    expect(formatRateMagnitude(0.99999)).toBe('1.00')
+    expect(formatPerMillionRate('0.99999', 'USD')).toBe('$1.00 / 1M')
+    expect(parseRatePerMillionNumber('1/2/3')).toBeNull()
+    expect(formatPerMillionRate('1/2/3', 'USD')).toBe('—')
+    expect(formatPerMillionRate('0.15', 'USD')).toBe('$0.15 / 1M')
+    expect(formatPerMillionRate('0.3', 'USD')).toBe('$0.30 / 1M')
+    expect(formatPerMillionRate('0.006', 'USD')).toBe('$0.006 / 1M')
+    expect(formatPerMillionRate('2', 'CNY')).toBe('¥2.00 / 1M')
+    expect(formatPerMillionRate('1/3', 'USD')).toBe('$0.3333 / 1M')
+    expect(formatPerMillionRate('250', 'POINTS')).toBe('250.00 pts / 1M')
+    expect(formatPerMillionRate('0.0000005', 'USD')).toBe('$0.0000005 / 1M')
+    expect(formatPerMillionRate('0.0000123', 'USD')).toBe('$0.0000123 / 1M')
+    expect(DEFAULT_CURRENCY_REGISTRY.POINTS?.minor_digits).toBe(0)
+    expect(formatBpsMultiplier(10_000)).toBe('1.00x')
+    expect(formatBpsPercent(2000)).toBe('20.00%')
   })
 })

@@ -1,0 +1,274 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-stg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stg_dev_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-stg}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=200
+      - -c
+      - wal_compression=lz4
+      - -c
+      - synchronous_commit=on
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stg} -d ${POSTGRES_DB:-stg}"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    image: ${STG_RUNTIME_IMAGE:-super-token-gateway-runtime:v6}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    command: ["/app/dist/bin/stg-server", "migrate"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-stg}:${POSTGRES_PASSWORD:-stg_dev_change_me}@postgres:5432/${POSTGRES_DB:-stg}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  gateway:
+    image: ${STG_RUNTIME_IMAGE:-super-token-gateway-runtime:v6}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    command: ["/app/dist/bin/stg-server", "gateway"]
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      HOST: 0.0.0.0
+      PORT: "8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-stg}:${POSTGRES_PASSWORD:-stg_dev_change_me}@postgres:5432/${POSTGRES_DB:-stg}
+      REDIS_URL: redis://redis:6379
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-stg}
+      ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      KEY_PEPPER: ${KEY_PEPPER:-stg-dev-quickstart-pepper-change-me-in-production}
+      REQUEST_LOG_MODE: ${REQUEST_LOG_MODE:-errors_only}
+      PII_GUARD_MODE: ${PII_GUARD_MODE:-off}
+      DB_MAX_CONNECTIONS: ${GATEWAY_DB_MAX_CONNECTIONS:-12}
+      ALLOW_PRIVATE_UPSTREAM: ${ALLOW_PRIVATE_UPSTREAM:-false}
+      PRIVATE_UPSTREAM_CIDRS: ${PRIVATE_UPSTREAM_CIDRS:-}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/dist/bin/stg-server", "healthcheck", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  console-api:
+    image: ${STG_RUNTIME_IMAGE:-super-token-gateway-runtime:v6}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    command: ["/app/dist/bin/stg-server", "console-api"]
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      CONSOLE_HOST: 0.0.0.0
+      CONSOLE_ADMIN_HOST: 0.0.0.0
+      CONSOLE_CLIENT_PORT: "8092"
+      CONSOLE_ADMIN_PORT: "8093"
+      DATABASE_URL: postgres://${POSTGRES_USER:-stg}:${POSTGRES_PASSWORD:-stg_dev_change_me}@postgres:5432/${POSTGRES_DB:-stg}
+      REDIS_URL: redis://redis:6379
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-stg}
+      ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      KEY_PEPPER: ${KEY_PEPPER:-stg-dev-quickstart-pepper-change-me-in-production}
+      ALERT_SIGNING_SECRET: ${ALERT_SIGNING_SECRET:-}
+      GATEWAY_BASE_URL: http://gateway:8080
+      INSECURE_LOCAL_DEV: ${INSECURE_LOCAL_DEV:-1}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-${STG_SCHEME:-http}://app.${STG_DOMAIN:-localhost},${STG_SCHEME:-http}://app.${STG_DOMAIN:-localhost}:${STG_HTTP_PORT:-8088}}
+      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-${STG_SCHEME:-http}://admin.${STG_DOMAIN:-localhost},${STG_SCHEME:-http}://admin.${STG_DOMAIN:-localhost}:${STG_HTTP_PORT:-8088}}
+      DB_MAX_CONNECTIONS: ${CONSOLE_DB_MAX_CONNECTIONS:-12}
+      ALLOW_PRIVATE_UPSTREAM: ${ALLOW_PRIVATE_UPSTREAM:-false}
+      PRIVATE_UPSTREAM_CIDRS: ${PRIVATE_UPSTREAM_CIDRS:-}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      ALIPAY_APP_ID: ${ALIPAY_APP_ID:-}
+      ALIPAY_SELLER_ID: ${ALIPAY_SELLER_ID:-}
+      ALIPAY_PRIVATE_KEY_PEM: ${ALIPAY_PRIVATE_KEY_PEM:-}
+      ALIPAY_PUBLIC_KEY_PEM: ${ALIPAY_PUBLIC_KEY_PEM:-}
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+      WECHAT_MCH_ID: ${WECHAT_MCH_ID:-}
+      WECHAT_MERCHANT_SERIAL_NO: ${WECHAT_MERCHANT_SERIAL_NO:-}
+      WECHAT_MERCHANT_PRIVATE_KEY_PEM: ${WECHAT_MERCHANT_PRIVATE_KEY_PEM:-}
+      WECHAT_API_V3_KEY: ${WECHAT_API_V3_KEY:-}
+      WECHAT_PLATFORM_PUBLIC_KEYS_JSON: ${WECHAT_PLATFORM_PUBLIC_KEYS_JSON:-}
+      EPAY_API_BASE_URL: ${EPAY_API_BASE_URL:-}
+      EPAY_MERCHANT_ID: ${EPAY_MERCHANT_ID:-}
+      EPAY_MERCHANT_KEY: ${EPAY_MERCHANT_KEY:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/dist/bin/stg-server",
+          "healthcheck",
+          "http://127.0.0.1:8092/readyz",
+          "http://127.0.0.1:8093/readyz",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  worker:
+    image: ${STG_RUNTIME_IMAGE:-super-token-gateway-runtime:v6}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    command: ["/app/dist/bin/stg-server", "worker"]
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      HOST: 0.0.0.0
+      PORT: "8082"
+      DATABASE_URL: postgres://${POSTGRES_USER:-stg}:${POSTGRES_PASSWORD:-stg_dev_change_me}@postgres:5432/${POSTGRES_DB:-stg}
+      REDIS_URL: redis://redis:6379
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-stg}
+      ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      KEY_PEPPER: ${KEY_PEPPER:-stg-dev-quickstart-pepper-change-me-in-production}
+      ALERT_SIGNING_SECRET: ${ALERT_SIGNING_SECRET:-}
+      WORKER_DB_MAX: ${WORKER_DB_MAX:-4}
+      ALLOW_PRIVATE_UPSTREAM: ${ALLOW_PRIVATE_UPSTREAM:-false}
+      PRIVATE_UPSTREAM_CIDRS: ${PRIVATE_UPSTREAM_CIDRS:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/dist/bin/stg-server", "healthcheck", "http://127.0.0.1:8082/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  caddy:
+    image: ${STG_PROXY_IMAGE:-super-token-gateway-proxy:v6}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: proxy
+    environment:
+      STG_DOMAIN: ${STG_DOMAIN:-localhost}
+      STG_SCHEME: ${STG_SCHEME:-http}
+      STG_AUTO_HTTPS: ${STG_AUTO_HTTPS:-off}
+      STG_GATEWAY_UPSTREAM: ${STG_GATEWAY_UPSTREAM:-gateway:8080}
+      STG_CONSOLE_CLIENT_UPSTREAM: ${STG_CONSOLE_CLIENT_UPSTREAM:-console-api:8092}
+      STG_CONSOLE_ADMIN_UPSTREAM: ${STG_CONSOLE_ADMIN_UPSTREAM:-console-api:8093}
+    ports:
+      - "${STG_HTTP_PORT:-8088}:80"
+      - "${STG_HTTPS_PORT:-8443}:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      gateway:
+        condition: service_healthy
+      console-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mock-providers:
+    image: ${STG_RUNTIME_IMAGE:-super-token-gateway-runtime:v6}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    profiles:
+      - test
+    command: ["/app/dist/bin/stg-server", "mock-providers"]
+    environment:
+      MOCK_HOST: 0.0.0.0
+      MOCK_PORT: "9088"
+      MOCK_CONTROL_TOKEN: ${MOCK_CONTROL_TOKEN:-stg-quickstart-mock-token}
+    healthcheck:
+      test: ["CMD", "/app/dist/bin/stg-server", "healthcheck", "http://127.0.0.1:9088/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

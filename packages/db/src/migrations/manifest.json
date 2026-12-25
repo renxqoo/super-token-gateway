@@ -1,0 +1,103 @@
+{
+  "migrations": [
+    {
+      "version": 2026122110,
+      "files": [
+        {
+          "path": "./migrations/0001_v6_baseline.sql",
+          "checksum": "0ab7b343680491eba1e9fe52d5db61e0fd8b4e9d36b6ec6052b4181719d10b3b"
+        }
+      ]
+    },
+    {
+      "version": 2026122201,
+      "files": [
+        {
+          "path": "./migrations/0002_v6_business_parity.sql",
+          "checksum": "358c04dfcddd73fd119f14531b4e2c1bc744b78615257c903a337d5bef684e47"
+        }
+      ]
+    },
+    {
+      "version": 2026122301,
+      "files": [
+        {
+          "path": "./migrations/0003_v6_api_key_revocation.sql",
+          "checksum": "99de166e3044d1c2db8a5c7682773bca1a5eba3239a8a6f5ecd5dad9b3c34aa1"
+        }
+      ]
+    },
+    {
+      "version": 2026122302,
+      "files": [
+        {
+          "path": "./migrations/0004_v6_perf_10x.sql",
+          "checksum": "369adbddb48ed48e8e27cea981a8fd98e7fa314ae929f4daffd47b1ff6c3919e"
+        }
+      ]
+    },
+    {
+      "version": 2026122303,
+      "files": [
+        {
+          "path": "./migrations/0005_v6_brin_and_autovacuum.sql",
+          "checksum": "7ae480604bd181f1039f2a2496dcfa0649b79943d22ea5a1a44e4b441d5008ac"
+        }
+      ]
+    },
+    {
+      "version": 2026122304,
+      "files": [
+        {
+          "path": "./migrations/0006_v6_risk_control.sql",
+          "checksum": "6883938756f0946564e69e1d7278da3ffc28f3cbc4c2c22eb0767c75a5f6b22c"
+        }
+      ]
+    },
+    {
+      "version": 2026122305,
+      "files": [
+        {
+          "path": "./migrations/0007_v6_customer_domain_and_enterprise_onboarding.sql",
+          "checksum": "7be5db371402b9d709a85a16682108c6cf4444e5da4bc6c3962b477a22058322"
+        }
+      ]
+    },
+    {
+      "version": 2026122401,
+      "files": [
+        {
+          "path": "./migrations/0008_v6_field_trial_hardening.sql",
+          "checksum": "1b80f7a5eb2dfb9555967e4a31803f5b17e455b9925702e23ac19dd25871d521"
+        }
+      ]
+    },
+    {
+      "version": 2026122402,
+      "files": [
+        {
+          "path": "./migrations/0009_v6_price_version_lifecycle.sql",
+          "checksum": "90b67d8ed2bc7c09ba53c89c2f960dd91edfd410a36e803f8831795a75a79105"
+        }
+      ]
+    },
+    {
+      "version": 2026122501,
+      "files": [
+        {
+          "path": "./migrations/0010_v6_deep_review_hardening.sql",
+          "checksum": "3e956bc2ed7e95b44c7464bdd1fb96b004da1822816d0e8b8fe9a3885ab9b745"
+        }
+      ]
+    },
+    {
+      "version": 2026122502,
+      "files": [
+        {
+          "path": "./migrations/0011_v6_integrity_and_pricing_hardening.sql",
+          "checksum": "072edf1717666e7af4b5492ac69751cda2697d91f86c904eb688db64cf14ecce"
+        }
+      ]
+    }
+  ]
+}

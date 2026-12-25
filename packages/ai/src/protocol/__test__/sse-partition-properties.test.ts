@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { SSEParser, type SSEEvent } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { type SSEEvent } from "../../index.ts";
 
 const SEED = 20261130;
 const encoder = new TextEncoder();

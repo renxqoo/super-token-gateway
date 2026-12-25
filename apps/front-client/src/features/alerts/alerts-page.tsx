@@ -1,308 +1,364 @@
 import { useState } from 'react'
-import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { billingApi } from '@/api'
-import { Plus } from 'lucide-react'
-import { toast } from 'sonner'
-import { type AlertDelivery, type AlertRule } from '@/api/billing'
-import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal, decimalToAtoms } from '@/lib/money'
-import { amount } from '@/lib/validation'
-import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Amount } from '@/components/display/amount'
-import { StatusBadge } from '@/components/display/status-badge'
+import { alertsApi } from '@/api'
+import { Amount } from '@gateway/console-ui/display/amount'
+import { ConfirmAction } from '@gateway/console-ui/form'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { currencyBadgeLabel } from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { DataGrid, RowActions } from '@gateway/console-ui/table'
 import {
-  ConfirmAction,
-  FormDialog,
-  SelectField,
-  SwitchField,
-  TextField,
-} from '@/components/form'
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@gateway/console-ui/ui/alert'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@gateway/console-ui/ui/tabs'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  Lock,
+  Plus,
+  Send,
+} from 'lucide-react'
+import { toast } from 'sonner'
+import { type AlertRule } from '@/api/alerts'
+import { describeError } from '@/lib/api-error'
+import { useCurrencies } from '@/hooks/use-currencies'
+import { useWorkspace } from '@/hooks/use-workspace'
+import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
-import { DataGrid, RowActions } from '@/components/resource-table'
+import { AlertDeliveriesPanel } from './alert-deliveries-panel'
+import { AlertRuleDialog } from './alert-rule-dialog'
 
-const ruleSchema = z.object({
-  kind: z.enum(['LOW_BALANCE', 'DAILY_SPEND']),
-  threshold_decimal: amount('阈值金额', { allowZero: true }),
-  webhook_url: z.string().trim().max(1000),
-  clear_webhook: z.boolean(),
-  enabled: z.boolean(),
-})
+type TestBanner = {
+  ok: boolean
+  title: string
+  detail: string
+}
 
-function AlertRuleDialog({
-  accountId,
-  existing,
-  onClose,
-}: {
-  accountId: string
-  existing?: AlertRule
-  onClose: () => void
-}) {
-  return (
-    <FormDialog
-      title={existing ? '编辑告警规则' : '新建告警规则'}
-      description='支持余额不足（LOW_BALANCE）与每日消费超额（DAILY_SPEND）Webhook 通知。'
-      schema={ruleSchema}
-      defaultValues={{
-        kind: existing?.kind ?? 'LOW_BALANCE',
-        threshold_decimal: existing
-          ? atomsToDecimal(existing.thresholdAtoms)
-          : '10',
-        webhook_url: '',
-        clear_webhook: false,
-        enabled: existing?.enabled ?? true,
-      }}
-      submitText='保存规则'
-      successText='告警规则已保存'
-      refresh={['client-alerts']}
-      onSubmit={(values) => {
-        const threshold_atoms = decimalToAtoms(values.threshold_decimal, {
-          allowZero: true,
-        })
-        if (existing) {
-          return billingApi.updateAlert(accountId, existing.id, {
-            threshold_atoms,
-            enabled: values.enabled,
-            ...(values.clear_webhook
-              ? { webhook_url: null }
-              : values.webhook_url
-                ? { webhook_url: values.webhook_url }
-                : {}),
-          })
-        }
-        return billingApi.createAlert(accountId, {
-          kind: values.kind,
-          threshold_atoms,
-          webhook_url: values.webhook_url || null,
-          enabled: values.enabled,
-        })
-      }}
-      onClose={onClose}
-    >
-      {({ control }) => (
-        <>
-          <SelectField
-            control={control}
-            name='kind'
-            label='告警类型'
-            disabled={Boolean(existing)}
-            options={[
-              { value: 'LOW_BALANCE', label: '低余额告警（LOW_BALANCE）' },
-              { value: 'DAILY_SPEND', label: '日消费超额（DAILY_SPEND）' },
-            ]}
-          />
-          <TextField
-            control={control}
-            name='threshold_decimal'
-            label='阈值金额'
-          />
-          <div className='full'>
-            <TextField
-              control={control}
-              name='webhook_url'
-              label='Webhook HTTPS URL（选填）'
-              placeholder='https://hooks.example.com/alerts'
-            />
-          </div>
-          {existing && existing.webhookConfigured && (
-            <div className='full'>
-              <SwitchField
-                control={control}
-                name='clear_webhook'
-                label='清除已配置的 Webhook（改为仅记录告警事件）'
-              />
-            </div>
-          )}
-          <div className='full'>
-            <SwitchField control={control} name='enabled' label='启用规则' />
-          </div>
-        </>
-      )}
-    </FormDialog>
-  )
+function formatErrorRateThreshold(bpsRaw: string): string {
+  const bps = Number(bpsRaw)
+  if (!Number.isFinite(bps)) return `${bpsRaw} bps`
+  return `${(bps / 100).toFixed(2)}% (${bps} bps)`
 }
 
 export function AlertsPage() {
   const workspace = useWorkspace()
-  const accountId = workspace.billingAccountId
-  const orgRole = workspace.org?.role ?? 'VIEWER'
-  const isEnterprise = Boolean(workspace.billingAccount?.enterpriseManaged)
-  const canReadAlerts = !isEnterprise || ['OWNER', 'FINANCE'].includes(orgRole)
-  const canManageAlerts = isEnterprise
-    ? ['OWNER', 'FINANCE'].includes(orgRole)
-    : ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
+  return <AlertsContent key={workspace.orgId ?? 'none'} />
+}
+
+function AlertsContent() {
+  const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
+  const orgId = workspace.orgId
   const queryClient = useQueryClient()
+
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
   const [deleting, setDeleting] = useState<AlertRule | null>(null)
+  const [testingRuleId, setTestingRuleId] = useState<string | null>(null)
+  const [testBanner, setTestBanner] = useState<TestBanner | null>(null)
 
-  const query = useQuery({
-    queryKey: ['client-alerts', accountId],
-    queryFn: () => billingApi.listAlerts(accountId!),
-    enabled: Boolean(accountId && canReadAlerts),
+  const rulesQuery = useQuery({
+    queryKey: ['client-alert-rules', orgId],
+    queryFn: () => alertsApi.listRules(orgId!),
+    enabled: Boolean(orgId) && !workspace.isTeamMember,
   })
 
-  const testMutation = useMutation({
-    mutationFn: (ruleId: string) => billingApi.testAlert(accountId!, ruleId),
-    onSuccess: () => {
-      toast.success('测试告警已入队')
-      void queryClient.invalidateQueries({ queryKey: ['client-alerts'] })
+  const toggleMutation = useMutation({
+    mutationFn: ({ ruleId, enabled }: { ruleId: string; enabled: boolean }) =>
+      alertsApi.updateRule(orgId!, ruleId, { enabled }),
+    onSuccess: (_, variables) => {
+      toast.success(variables.enabled ? '告警规则已启用' : '告警规则已停用')
+      void queryClient.invalidateQueries({ queryKey: ['client-alert-rules'] })
     },
     onError: (err) => toast.error(describeError(err).message),
   })
 
-  const ruleCols: ColumnDef<AlertRule>[] = [
+  const testMutation = useMutation({
+    mutationFn: async (ruleId: string) => {
+      setTestingRuleId(ruleId)
+      try {
+        return await alertsApi.testRule(orgId!, ruleId)
+      } finally {
+        setTestingRuleId(null)
+      }
+    },
+    onSuccess: ({ data }) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['client-alert-deliveries'],
+      })
+      if (data.ok) {
+        const detail = `HTTP ${data.http_status ?? 200} · 耗时 ${data.latency_ms} ms · 投递 ID ${data.delivery_id}`
+        setTestBanner({ ok: true, title: '测试 Webhook 投递成功', detail })
+        toast.success('测试通知已送达')
+      } else {
+        const detail = `HTTP ${data.http_status ?? '无响应'} · ${data.error ?? '目标接口返回非 2xx 状态'} · 耗时 ${data.latency_ms} ms`
+        setTestBanner({ ok: false, title: '测试 Webhook 投递失败', detail })
+        toast.error(detail)
+      }
+    },
+    onError: (err) => {
+      const info = describeError(err)
+      const codeLabel = info.code ? `（${info.code}）` : ''
+      const statusLabel = info.status ? `HTTP ${info.status} ` : ''
+      const detail = `${statusLabel}${info.code ? `[${info.code}] ` : ''}${info.message}`
+      setTestBanner({
+        ok: false,
+        title: `测试请求被拒绝${codeLabel}`,
+        detail,
+      })
+      toast.error(info.message)
+    },
+  })
+
+  const columns: ColumnDef<AlertRule>[] = [
     {
       accessorKey: 'kind',
-      header: '告警类型',
-      cell: ({ row }) =>
-        row.original.kind === 'LOW_BALANCE' ? '低余额告警' : '日消费超额',
-    },
-    {
-      accessorKey: 'thresholdAtoms',
-      header: '阈值',
+      header: '规则类型',
       cell: ({ row }) => (
-        <Amount
-          atoms={row.original.thresholdAtoms}
-          currency={workspace.billingAccount?.currency}
-        />
+        <StatusBadge domain='alertRuleKind' value={row.original.kind} />
       ),
     },
     {
-      accessorKey: 'webhookConfigured',
-      header: 'Webhook',
+      accessorKey: 'threshold_atoms',
+      header: '触发阈值',
       cell: ({ row }) =>
-        row.original.webhookConfigured ? '已配置' : '仅记录事件',
+        row.original.kind === 'ERROR_RATE' ? (
+          <span className='font-mono text-xs'>
+            {formatErrorRateThreshold(row.original.threshold_atoms)}
+          </span>
+        ) : (
+          <Amount
+            atoms={row.original.threshold_atoms}
+            currency={workspace.currency}
+            className='font-mono'
+          />
+        ),
+    },
+    {
+      id: 'targets',
+      header: '通知通道',
+      cell: ({ row }) => (
+        <div className='space-y-1 text-xs'>
+          {row.original.webhook_url && (
+            <div
+              className='max-w-xs truncate font-mono'
+              title={row.original.webhook_url}
+            >
+              Webhook: {row.original.webhook_url}
+            </div>
+          )}
+          {row.original.notify_email && (
+            <div className='text-muted-foreground'>
+              邮箱: {row.original.notify_email}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'cooldown_seconds',
+      header: '冷却时间',
+      cell: ({ row }) => (
+        <span className='font-mono text-xs'>
+          {row.original.cooldown_seconds}s
+        </span>
+      ),
     },
     {
       accessorKey: 'enabled',
       header: '状态',
       cell: ({ row }) => (
-        <StatusBadge domain='enabled' value={row.original.enabled} />
+        <StatusBadge domain='alertRuleEnabled' value={row.original.enabled} />
       ),
     },
     {
-      accessorKey: 'lastTriggeredAt',
+      accessorKey: 'last_triggered_at',
       header: '最近触发',
-      cell: ({ row }) => formatDateTime(row.original.lastTriggeredAt),
+      cell: ({ row }) => formatDateTime(row.original.last_triggered_at),
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) =>
-        canManageAlerts ? (
-          <RowActions
-            actions={[
-              {
-                label: '发送测试告警',
-                onSelect: () => testMutation.mutate(original.id),
-              },
-              { label: '编辑', onSelect: () => setEditing(original) },
-              {
-                label: '删除',
-                destructive: true,
-                onSelect: () => setDeleting(original),
-              },
-            ]}
-          />
-        ) : null,
+      cell: ({ row: { original } }) => {
+        if (!workspace.isOrgAdmin) return null
+        const testing = testingRuleId === original.id
+        return (
+          <div className='flex items-center justify-end gap-1'>
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={!original.webhook_url || testing}
+              onClick={() => testMutation.mutate(original.id)}
+            >
+              {testing ? (
+                <Loader2 className='size-3.5 animate-spin' />
+              ) : (
+                <Send className='size-3.5' />
+              )}
+              一键发送测试
+            </Button>
+            <RowActions
+              actions={[
+                { label: '编辑', onSelect: () => setEditing(original) },
+                {
+                  label: original.enabled ? '停用' : '启用',
+                  onSelect: () =>
+                    toggleMutation.mutate({
+                      ruleId: original.id,
+                      enabled: !original.enabled,
+                    }),
+                },
+                {
+                  label: '删除',
+                  destructive: true,
+                  onSelect: () => setDeleting(original),
+                },
+              ]}
+            />
+          </div>
+        )
+      },
     },
   ]
 
-  const deliveryCols: ColumnDef<AlertDelivery>[] = [
-    {
-      accessorKey: 'createdAt',
-      header: '时间',
-      cell: ({ row }) => formatDateTime(row.original.createdAt),
-    },
-    {
-      accessorKey: 'status',
-      header: '投递状态',
-      cell: ({ row }) => <Badge variant='outline'>{row.original.status}</Badge>,
-    },
-    { accessorKey: 'attempts', header: '尝试次数' },
-    {
-      accessorKey: 'lastHttpStatus',
-      header: 'HTTP 响应',
-      cell: ({ row }) => row.original.lastHttpStatus ?? '—',
-    },
-    {
-      accessorKey: 'deliveredAt',
-      header: '送达时间',
-      cell: ({ row }) => formatDateTime(row.original.deliveredAt),
-    },
-  ]
+  if (workspace.isTeamMember) {
+    return (
+      <PageLayout
+        title='告警中心'
+        description='组织告警规则与 Webhook 投递记录仅限组织所有者或管理员查看与配置。'
+      >
+        <Alert>
+          <Lock className='size-4' />
+          <AlertTitle>无权查看组织告警配置</AlertTitle>
+          <AlertDescription className='text-xs'>
+            请联系当前组织管理员管理告警规则，或切换至你的个人账户配置个人消费告警。
+          </AlertDescription>
+        </Alert>
+      </PageLayout>
+    )
+  }
 
   return (
     <PageLayout
-      title='告警与 Webhook'
-      description='为当前计费账户配置余额阈值和日消费超额告警，实时推送到你的监控 Webhook。'
+      title='告警中心'
+      description={
+        <span className='inline-flex flex-wrap items-center gap-2'>
+          <span>
+            {workspace.isPersonal
+              ? '当账户余额过低、单日消费超限或请求错误率异常时自动告警，支持 Webhook 签名推送、邮件通知与投递记录追踪。'
+              : '当组织余额过低、单日消费超限或请求错误率异常时自动告警，支持 Webhook 签名推送、邮件通知与投递记录追踪。'}
+          </span>
+          <Badge variant='outline' className='font-mono text-xs'>
+            {currencyBadgeLabel(workspace.currency, byCode)}
+          </Badge>
+        </span>
+      }
       actions={
-        canManageAlerts ? (
-          <Button disabled={!accountId} onClick={() => setCreating(true)}>
+        workspace.isOrgAdmin ? (
+          <Button disabled={!orgId} onClick={() => setCreating(true)}>
             <Plus /> 新建告警规则
           </Button>
         ) : undefined
       }
     >
-      {!canReadAlerts ? (
-        <SectionCard title='权限说明'>
-          <p className='text-sm text-muted-foreground'>
-            企业工作空间仅允许 OWNER 或 FINANCE 角色查看和配置财务告警规则。
-          </p>
-        </SectionCard>
-      ) : (
-        <QueryContent query={query}>
-          {({ rules, recent_deliveries }) => (
-            <div className='space-y-6'>
-              <SectionCard title='告警规则'>
-                <DataGrid
-                  rows={rules}
-                  columns={ruleCols}
-                  getRowId={(r) => r.id}
-                  emptyText='暂无告警规则'
-                />
-              </SectionCard>
-              <SectionCard title='近期投递记录'>
-                <DataGrid
-                  rows={recent_deliveries}
-                  columns={deliveryCols}
-                  getRowId={(d) => d.id}
-                  emptyText='暂无投递记录'
-                />
-              </SectionCard>
-            </div>
-          )}
-        </QueryContent>
+      {!workspace.isOrgAdmin && orgId && (
+        <Alert>
+          <Lock className='size-4' />
+          <AlertTitle>只读权限</AlertTitle>
+          <AlertDescription>
+            仅组织所有者（OWNER）或管理员（ADMIN）可创建、编辑、测试或删除告警规则。
+          </AlertDescription>
+        </Alert>
       )}
 
-      {creating && accountId && (
+      {testBanner && (
+        <Alert
+          variant={testBanner.ok ? 'default' : 'destructive'}
+          data-testid='alert-test-result'
+        >
+          {testBanner.ok ? (
+            <CheckCircle2 className='size-4 text-emerald-600' />
+          ) : (
+            <AlertTriangle className='size-4' />
+          )}
+          <AlertTitle>{testBanner.title}</AlertTitle>
+          <AlertDescription>{testBanner.detail}</AlertDescription>
+        </Alert>
+      )}
+
+      {orgId ? (
+        <Tabs defaultValue='rules' className='gap-4'>
+          <TabsList>
+            <TabsTrigger value='rules'>告警规则</TabsTrigger>
+            <TabsTrigger value='deliveries'>投递记录</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value='rules'>
+            <QueryContent query={rulesQuery}>
+              {({ items }) => (
+                <DataGrid
+                  rows={items}
+                  columns={columns}
+                  getRowId={(item) => item.id}
+                  emptyText='暂未配置告警规则，点击右上角创建低余额、日消费或错误率告警。'
+                />
+              )}
+            </QueryContent>
+          </TabsContent>
+
+          <TabsContent value='deliveries'>
+            <AlertDeliveriesPanel
+              orgId={orgId}
+              rules={rulesQuery.data?.items ?? []}
+            />
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+          正在加载当前工作空间…
+        </div>
+      )}
+
+      {creating && orgId && (
         <AlertRuleDialog
-          accountId={accountId}
+          orgId={orgId}
+          currency={workspace.currency}
+          currencies={byCode}
+          isPersonal={workspace.isPersonal}
           onClose={() => setCreating(false)}
         />
       )}
-      {editing && accountId && (
+
+      {editing && orgId && (
         <AlertRuleDialog
-          accountId={accountId}
+          orgId={orgId}
+          currency={workspace.currency}
+          currencies={byCode}
+          isPersonal={workspace.isPersonal}
           existing={editing}
           onClose={() => setEditing(null)}
         />
       )}
-      {deleting && accountId && (
+
+      {deleting && orgId && (
         <ConfirmAction
           title='删除告警规则'
-          description='删除后将停止该规则的评估与通知。'
+          description='删除后将停止该规则的后续评估与告警推送，历史投递记录不受影响。'
           confirmText='确认删除'
           destructive
           successText='告警规则已删除'
-          refresh={['client-alerts']}
-          onConfirm={() => billingApi.deleteAlert(accountId, deleting.id)}
+          refresh={['client-alert-rules']}
+          onConfirm={() => alertsApi.deleteRule(orgId, deleting.id)}
           onClose={() => setDeleting(null)}
         />
       )}

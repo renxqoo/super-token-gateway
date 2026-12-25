@@ -1,3 +1,10 @@
+import {
+  CURRENCY_DECIMALS,
+  currencyDecimals,
+  gcdBigInt,
+  type CurrencyCode,
+  type CurrencyDecimalsMap,
+} from "../money.ts";
 import type { Pricing } from "../values.ts";
 import type { ExactRational, Rational } from "./types.ts";
 
@@ -35,14 +42,7 @@ export function parseDerivedPositiveRational(r: Rational): ExactRational {
 }
 
 export function gcd(a: bigint, b: bigint): bigint {
-  let x = a < 0n ? -a : a;
-  let y = b < 0n ? -b : b;
-  while (y !== 0n) {
-    const r = x % y;
-    x = y;
-    y = r;
-  }
-  return x === 0n ? 1n : x;
+  return gcdBigInt(a, b);
 }
 
 export function reduceRational(numerator: bigint, denominator: bigint): ExactRational {
@@ -110,12 +110,32 @@ export function parseDecimalToRational(raw: string): ExactRational {
   return reduceRational(BigInt(`${intPart}${fracPart}`), denom);
 }
 
-export function formatDecimalRational(r: ExactRational): string {
-  if (r.denominator === 1n) return r.numerator.toString();
-  const intPart = r.numerator / r.denominator;
-  const rem = r.numerator % r.denominator;
+export function parseRateStringToRational(raw: string): ExactRational | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
+  const slashIndex = trimmed.indexOf("/");
+  if (slashIndex >= 0) {
+    if (trimmed.indexOf("/", slashIndex + 1) >= 0) return null;
+    const numStr = trimmed.slice(0, slashIndex);
+    const denStr = trimmed.slice(slashIndex + 1);
+    if (!/^(0|[1-9][0-9]*)$/.test(numStr) || !/^[1-9][0-9]*$/.test(denStr)) return null;
+    return reduceRational(BigInt(numStr), BigInt(denStr));
+  }
+  const match = /^([0-9]+)(?:\.([0-9]+))?$/.exec(trimmed);
+  if (!match) return null;
+  const frac = match[2] ?? "";
+  const combined = `${match[1]!}${frac}`;
+  return reduceRational(BigInt(combined), 10n ** BigInt(frac.length));
+}
+
+export function formatDecimalRational(r: ExactRational, maxDecimalPlaces?: number): string {
+  const reduced = reduceRational(r.numerator, r.denominator);
+  if (reduced.numerator === 0n) return "0";
+  if (reduced.denominator === 1n) return reduced.numerator.toString();
+  const intPart = reduced.numerator / reduced.denominator;
+  const rem = reduced.numerator % reduced.denominator;
   if (rem === 0n) return intPart.toString();
-  let d = r.denominator;
+  let d = reduced.denominator;
   let twos = 0;
   let fives = 0;
   while (d % 2n === 0n) {
@@ -126,13 +146,13 @@ export function formatDecimalRational(r: ExactRational): string {
     d /= 5n;
     fives++;
   }
-  if (d === 1n) {
-    const scale = Math.max(twos, fives);
-    const scaled = (rem * 10n ** BigInt(scale)) / r.denominator;
+  const scale = Math.max(twos, fives);
+  if (d === 1n && (maxDecimalPlaces === undefined || scale <= maxDecimalPlaces)) {
+    const scaled = (rem * 10n ** BigInt(scale)) / reduced.denominator;
     const frac = scaled.toString().padStart(scale, "0").replace(/0+$/, "");
     return frac.length > 0 ? `${intPart.toString()}.${frac}` : intPart.toString();
   }
-  return `${r.numerator.toString()}/${r.denominator.toString()}`;
+  return `${reduced.numerator.toString()}/${reduced.denominator.toString()}`;
 }
 
 export function quantizeQuantity(
@@ -172,4 +192,46 @@ export function scaleRatesExact(
     out[metric] = { numerator: nStr, denominator: dStr };
   }
   return out as Pricing["rates"];
+}
+
+export function parseRateInput(raw: string | Rational): ExactRational {
+  if (typeof raw === "string") {
+    const slash = raw.indexOf("/");
+    if (slash >= 0) {
+      if (raw.indexOf("/", slash + 1) >= 0) {
+        throw new TypeError("Invalid exact rational string");
+      }
+      return parseRational({ numerator: raw.slice(0, slash), denominator: raw.slice(slash + 1) });
+    }
+    return parseDecimalToRational(raw);
+  }
+  return parseRational(raw);
+}
+
+export function perMillionRateToAtomRational(
+  ratePerMillion: string | Rational,
+  currency: CurrencyCode,
+  decimalsMap?: CurrencyDecimalsMap,
+): Rational {
+  const exact = parseRateInput(ratePerMillion);
+  const scale = 10n ** BigInt(currencyDecimals(currency, decimalsMap));
+  return formatRational(reduceRational(exact.numerator * scale, exact.denominator * 1_000_000n));
+}
+
+export function perUnitRateToAtomRational(
+  ratePerUnit: string | Rational,
+  currency: CurrencyCode,
+  decimalsMap?: CurrencyDecimalsMap,
+): Rational {
+  const exact = parseRateInput(ratePerUnit);
+  const scale = 10n ** BigInt(currencyDecimals(currency, decimalsMap));
+  return formatRational(reduceRational(exact.numerator * scale, exact.denominator));
+}
+
+export function usdToPointsAtomFxRate(pointsPerUsd: bigint): Rational {
+  if (pointsPerUsd <= 0n) {
+    throw new RangeError("pointsPerUsd must be positive");
+  }
+  const divisor = 10n ** BigInt(CURRENCY_DECIMALS.USD - CURRENCY_DECIMALS.POINTS);
+  return formatRational(reduceRational(pointsPerUsd, divisor));
 }

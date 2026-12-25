@@ -15,12 +15,18 @@ export type ChatFinishEvidence = { index: number; reason: string };
 type Sequence = Omit<TokenizerSequence, "text"> & { fragments: string[] };
 
 export function isPlainChatMessage(message: Record<string, unknown>) {
-  return Object.entries(message).every(
-    ([key, value]) =>
+  for (const key in message) {
+    if (!Object.hasOwn(message, key)) continue;
+    const value = message[key];
+    if (!(
       (key === "role" && value === "assistant") ||
       (key === "content" && (value === null || typeof value === "string")) ||
-      (key === "refusal" && value === null),
-  );
+      (key === "refusal" && value === null)
+    )) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export class TokenizerOutputCapture {

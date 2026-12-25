@@ -6,8 +6,11 @@ import {
   type ReasoningProfile,
 } from "@gateway/ai";
 import { upstreamParameterPolicySchema } from "./public.ts";
-import { safeFieldPathSchema } from "./provider-rule-schemas.ts";
-import type { ExactDiscriminatedUnionSchemaFor, ExactSchemaFor } from "./schema-parity.ts";
+import {
+  safeFieldPathSchema,
+  type ExactDiscriminatedUnionSchemaFor,
+  type ExactSchemaFor,
+} from "./provider-rule-schemas.ts";
 
 const effortNameSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
 const rawReasoningProfileSchema = z.discriminatedUnion("kind", [

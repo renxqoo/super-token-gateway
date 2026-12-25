@@ -1,114 +1,102 @@
 import { http } from './client'
-import { type OffsetPage, type PageQuery } from './pagination'
-import { segment, type JsonObject } from './shared'
+import { type ClientRateLimitOverride } from './orgs'
+import { segment } from './shared'
 
-export type ApiKeyRole = 'ADMIN' | 'BILLING' | 'INVOKER' | 'VIEWER'
-export type SpendLimitWindow = 'LIFETIME' | 'DAILY' | 'MONTHLY'
+export type SpendLimitWindow = 'DAILY' | 'MONTHLY' | 'LIFETIME'
 
 export type ApiKeyRecord = {
   id: string
-  billingAccountId: string
-  memberId?: string | null
-  enterpriseMemberId?: string | null
-  member_display_name?: string | null
-  member_email?: string | null
+  organization_id: string
+  created_by_user_id: string | null
+  member_user_id?: string | null
   name: string
-  keyPrefix: string
-  role: ApiKeyRole
-  allowedCidrs: string[]
-  models: string[]
-  operations: string[]
-  rpm: number | null
-  tpm: number | null
-  tags: string[]
-  spendLimitAtoms: string | null
-  spendLimitWindow: SpendLimitWindow
-  enabled: boolean
-  expiresAt: string | null
-  revokedAt: string | null
-  syncStatus: string
-  createdAt: string
-  updatedAt: string
-}
-
-export type ApiKeyWithSecret = ApiKeyRecord & { key: string }
-
-export type ApiKeySpend = {
-  id: string
-  billing_account_id: string
-  currency?: string
-  spend_limit_window: SpendLimitWindow
-  spend_window_start: string | null
-  spent_atoms: string
-  spent_decimal: string
-  reserved_atoms: string
-  reserved_decimal: string
+  key_prefix: string
+  allowed_models: string[] | null
+  allowed_ip_cidrs?: string[]
+  tags?: string[]
+  rpm_limit: number | null
+  tpm_limit: number | null
+  max_concurrency: number | null
   spend_limit_atoms: string | null
-  spend_limit_decimal: string | null
-  remaining_atoms: string | null
-  remaining_decimal: string | null
-} & JsonObject
+  spend_limit_window: SpendLimitWindow | null
+  current_spend_atoms?: string
+  total_spend_atoms?: string
+  current_spend_window_key?: string | null
+  enabled: boolean
+  disabled_by_admin?: boolean
+  revoked_at?: string | null
+  expires_at: string | null
+  last_used_at: string | null
+  created_at: string
+}
 
 export type CreateApiKeyInput = {
   name: string
-  member_id?: string
-  role?: ApiKeyRole
-  allowed_cidrs?: string[]
-  models?: string[]
-  operations?: string[]
-  rpm?: number | null
-  tpm?: number | null
+  member_user_id?: string | null
+  allowed_models?: string[] | null
+  allowed_ip_cidrs?: string[]
   tags?: string[]
-  expires_at?: string | null
+  rpm_limit?: number | null
+  tpm_limit?: number | null
+  max_concurrency?: number | null
   spend_limit_atoms?: string | null
-  spend_limit_window?: SpendLimitWindow
+  spend_limit_window?: SpendLimitWindow | null
+  expires_at?: string | null
 }
 
 export type UpdateApiKeyInput = {
   name?: string
-  allowed_cidrs?: string[]
-  models?: string[]
-  operations?: string[]
-  rpm?: number | null
-  tpm?: number | null
+  member_user_id?: string | null
+  allowed_models?: string[] | null
+  allowed_ip_cidrs?: string[]
   tags?: string[]
+  rpm_limit?: number | null
+  tpm_limit?: number | null
+  max_concurrency?: number | null
+  spend_limit_atoms?: string | null
+  spend_limit_window?: SpendLimitWindow | null
   enabled?: boolean
   expires_at?: string | null
-  spend_limit_atoms?: string | null
-  spend_limit_window?: SpendLimitWindow
 }
 
-const keyBase = (billingAccountId: string) =>
-  `/billing-accounts/${segment(billingAccountId)}/api-keys`
+export type CreateApiKeyResponse = {
+  api_key: ApiKeyRecord
+  secret_key: string
+}
+
+export type UpsertKeyModelLimitInput = {
+  rpm_limit?: number | null
+  tpm_limit?: number | null
+  max_concurrency?: number | null
+}
+
+const keyBase = (orgId: string) => `/orgs/${segment(orgId)}/api-keys`
 
 export const keysApi = {
-  list: (
-    billingAccountId: string,
-    query?: Partial<PageQuery> & {
-      search?: string
-      member_id?: string
-      include_revoked?: boolean
-    }
-  ) => http.get<OffsetPage<ApiKeyRecord>>(keyBase(billingAccountId), query),
-  create: (billingAccountId: string, body: CreateApiKeyInput) =>
-    http.post<ApiKeyWithSecret>(keyBase(billingAccountId), body),
-  update: (billingAccountId: string, keyId: string, body: UpdateApiKeyInput) =>
-    http.patch<ApiKeyRecord>(
-      `${keyBase(billingAccountId)}/${segment(keyId)}`,
+  list: (orgId: string) => http.get<{ items: ApiKeyRecord[] }>(keyBase(orgId)),
+  create: (orgId: string, body: CreateApiKeyInput) =>
+    http.post<CreateApiKeyResponse>(keyBase(orgId), body),
+  update: (orgId: string, keyId: string, body: UpdateApiKeyInput) =>
+    http.patch<{ api_key: ApiKeyRecord }>(
+      `${keyBase(orgId)}/${segment(keyId)}`,
       body
     ),
-  revoke: (billingAccountId: string, keyId: string) =>
-    http.delete<JsonObject>(`${keyBase(billingAccountId)}/${segment(keyId)}`),
-  getSpend: (billingAccountId: string, keyId: string) =>
-    http.get<ApiKeySpend>(
-      `${keyBase(billingAccountId)}/${segment(keyId)}/spend`
+  revoke: (orgId: string, keyId: string) =>
+    http.delete<{ revoked: boolean; api_key: ApiKeyRecord }>(
+      `${keyBase(orgId)}/${segment(keyId)}`
     ),
-  resetSpend: (billingAccountId: string, keyId: string) =>
-    http.post<JsonObject>(
-      `${keyBase(billingAccountId)}/${segment(keyId)}/reset-spend`
+  upsertModelLimit: (
+    orgId: string,
+    keyId: string,
+    modelId: string,
+    body?: UpsertKeyModelLimitInput
+  ) =>
+    http.put<{ override: ClientRateLimitOverride }>(
+      `${keyBase(orgId)}/${segment(keyId)}/model-limits/${segment(modelId)}`,
+      body && typeof body === 'object' ? body : {}
     ),
-  rotate: (billingAccountId: string, keyId: string) =>
-    http.post<ApiKeyWithSecret>(
-      `${keyBase(billingAccountId)}/${segment(keyId)}/rotate`
+  deleteModelLimit: (orgId: string, keyId: string, modelId: string) =>
+    http.delete<{ deleted: boolean }>(
+      `${keyBase(orgId)}/${segment(keyId)}/model-limits/${segment(modelId)}`
     ),
 }

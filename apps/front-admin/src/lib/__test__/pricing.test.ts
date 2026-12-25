@@ -1,74 +1,150 @@
 import { describe, expect, it } from 'vitest'
 import {
-  rateRowsSchema,
-  ratesToRows,
-  rowsToRates,
-  usageRowsSchema,
+  atomRationalToDisplayRate,
+  buildBeijingPresetIso,
+  displayRateToAtomRational,
+  formatRationalDisplay,
+  parsePositiveRationalInput,
+  splitTimeWindow,
 } from '../pricing'
+import { resolveGatewayCurlOrigin } from '../quickstart'
 
-const perMillion = {
-  dimension: 'input_tokens',
-  price: '2.5',
-  per: '1000000',
-}
-
-describe('pricing rows', () => {
-  it('converts a price per million tokens to an exact rate and back', () => {
-    const rates = {
-      input_tokens: {
-        numerator: '2500000000000000000',
-        denominator: '1000000',
+describe('pricing helpers: cross-midnight splitting, rationals, and quickstart origin', () => {
+  it('keeps same-day time window as a single segment', () => {
+    expect(
+      splitTimeWindow({
+        timezone: 'Asia/Shanghai',
+        startTime: '00:30',
+        endTime: '08:30',
+      })
+    ).toEqual([
+      {
+        timezone: 'Asia/Shanghai',
+        start_minute: 30,
+        end_minute: 510,
       },
-    }
-
-    expect(rowsToRates([perMillion])).toEqual(rates)
-    expect(ratesToRows(rates)).toEqual([perMillion])
+    ])
   })
 
-  it('accepts a free dimension but rejects an empty price list', () => {
+  it('auto-splits cross-midnight windows into evening and post-midnight segments', () => {
     expect(
-      rateRowsSchema.safeParse([{ ...perMillion, price: '0' }]).success
-    ).toBe(true)
-    expect(rateRowsSchema.safeParse([]).success).toBe(false)
+      splitTimeWindow({
+        timezone: 'Asia/Shanghai',
+        startTime: '22:00',
+        endTime: '06:00',
+      })
+    ).toEqual([
+      {
+        timezone: 'Asia/Shanghai',
+        start_minute: 1320,
+        end_minute: 1440,
+      },
+      {
+        timezone: 'Asia/Shanghai',
+        start_minute: 0,
+        end_minute: 360,
+      },
+    ])
   })
 
-  it('rejects duplicate dimensions', () => {
-    expect(rateRowsSchema.safeParse([perMillion, perMillion]).success).toBe(
-      false
+  it('shifts days_of_week by +1 day for the post-midnight segment', () => {
+    expect(
+      splitTimeWindow({
+        timezone: 'Asia/Shanghai',
+        startTime: '22:00',
+        endTime: '06:00',
+        daysOfWeek: [5, 6],
+      })
+    ).toEqual([
+      {
+        timezone: 'Asia/Shanghai',
+        days_of_week: [5, 6],
+        start_minute: 1320,
+        end_minute: 1440,
+      },
+      {
+        timezone: 'Asia/Shanghai',
+        days_of_week: [0, 6],
+        start_minute: 0,
+        end_minute: 360,
+      },
+    ])
+  })
+
+  it('treats endTime 00:00 as 1440 without generating a zero-length segment and rejects equal bounds', () => {
+    expect(
+      splitTimeWindow({
+        timezone: 'UTC',
+        startTime: '22:00',
+        endTime: '00:00',
+      })
+    ).toEqual([
+      {
+        timezone: 'UTC',
+        start_minute: 1320,
+        end_minute: 1440,
+      },
+    ])
+    expect(() =>
+      splitTimeWindow({
+        timezone: 'UTC',
+        startTime: '08:00',
+        endTime: '08:00',
+      })
+    ).toThrow()
+  })
+
+  it('parses decimal and rational FX/multiplier inputs and converts display rates losslessly', () => {
+    expect(parsePositiveRationalInput('7.25')).toEqual({
+      numerator: '29',
+      denominator: '4',
+    })
+    expect(parsePositiveRationalInput('100/725')).toEqual({
+      numerator: '4',
+      denominator: '29',
+    })
+    expect(parsePositiveRationalInput('0.5')).toEqual({
+      numerator: '1',
+      denominator: '2',
+    })
+    expect(() => parsePositiveRationalInput('0')).toThrow()
+    expect(formatRationalDisplay('29', '4').decimal).toBe('7.25')
+
+    const cnyAtomRate = displayRateToAtomRational('2.5', 'CNY', true)
+    expect(cnyAtomRate).toEqual({ numerator: '2500', denominator: '1' })
+    expect(atomRationalToDisplayRate(cnyAtomRate, 'CNY', true)).toBe('2.5')
+
+    const imgAtomRate = displayRateToAtomRational('0.2', 'CNY', false)
+    expect(imgAtomRate).toEqual({ numerator: '200000000', denominator: '1' })
+    expect(atomRationalToDisplayRate(imgAtomRate, 'CNY', false)).toBe('0.2')
+  })
+
+  it('builds Beijing timezone preset timestamps and resolves local dev gateway origin', () => {
+    const fixedNow = new Date('2026-12-22T03:00:00.000Z')
+    expect(buildBeijingPresetIso(14, 0, fixedNow)).toBe(
+      '2026-12-22T14:00:00+08:00'
     )
-  })
-
-  it('rejects the total cache write rate together with a split rate', () => {
-    const rows = (...names: string[]) =>
-      names.map((dimension) => ({ ...perMillion, dimension }))
+    expect(buildBeijingPresetIso(2, 0, fixedNow)).toBe(
+      '2026-12-22T02:00:00+08:00'
+    )
 
     expect(
-      rateRowsSchema.safeParse(
-        rows('cache_write_tokens', 'cache_write_5m_tokens')
-      ).success
-    ).toBe(false)
+      resolveGatewayCurlOrigin({
+        origin: 'http://localhost:5173',
+        port: '5173',
+      })
+    ).toBe('http://127.0.0.1:8080')
     expect(
-      rateRowsSchema.safeParse(
-        rows('cache_write_5m_tokens', 'cache_write_1h_tokens')
-      ).success
-    ).toBe(true)
-  })
-
-  it('requires the total rate for the 12h subset and allows both together', () => {
-    const long = { ...perMillion, dimension: 'cache_write_12h_tokens' }
-    const total = { ...perMillion, dimension: 'cache_write_tokens' }
-    expect(rateRowsSchema.safeParse([long]).success).toBe(false)
-    expect(rateRowsSchema.safeParse([total, long]).success).toBe(true)
-  })
-
-  it.each([
-    ['0.5', true],
-    ['-1', false],
-    ['01', false],
-  ])('validates a usage quantity of %s as %s', (quantity, expected) => {
+      resolveGatewayCurlOrigin({
+        origin: 'http://127.0.0.1:8093',
+        port: '8093',
+      })
+    ).toBe('http://127.0.0.1:8080')
     expect(
-      usageRowsSchema.safeParse([{ dimension: 'input_tokens', quantity }])
-        .success
-    ).toBe(expected)
+      resolveGatewayCurlOrigin({
+        origin: 'https://api.example.com',
+        port: '',
+      })
+    ).toBe('https://api.example.com')
   })
 })

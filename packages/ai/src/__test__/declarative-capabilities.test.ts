@@ -606,7 +606,7 @@ test("playground helpers build protocol-accurate headers, forwarding bodies, exa
   ).toEqual({ model: "m1", stream: false, messages: [{ role: "user", content: "hi" }] });
 
   expect(playgroundExampleBody("videos")).toMatchObject({ ratio: "16:9" });
-  expect(playgroundExampleBody("rerank")).toMatchObject({ query: "你好" });
+  expect(playgroundExampleBody("rerank")).toMatchObject({ query: "Hello" });
 
   const messagesCurl = buildPlaygroundCurl({
     url: "https://gw.example/v1/messages",

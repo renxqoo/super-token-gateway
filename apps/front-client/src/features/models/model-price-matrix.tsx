@@ -1,95 +1,147 @@
-import type { Dimension } from '@gateway/ai/values'
-import type { MarketplacePricing } from '@/api/marketplace'
-import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
-import { Badge } from '@/components/ui/badge'
-import { SectionCard } from '@/components/page/section-card'
-import { dimensionLabels, pricingRows } from './model-pricing'
+import {
+  currencyBadgeLabel,
+  type CurrencyCatalog,
+} from '@gateway/console-ui/lib/money'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { Clock, Sparkles } from 'lucide-react'
+import {
+  type MarketplaceModelPricing,
+  type PublicTimeWindowModifierView,
+} from '@/api/marketplace'
+import {
+  buildDisplayFallbackCard,
+  isDiscountModifier,
+  sortRateCards,
+} from './model-pricing'
+import {
+  formatModifierMultiplier,
+  formatTimeWindow,
+  operationLabel,
+} from './model-pricing-format'
+import { RateCardBlock } from './rate-card-block'
 
-function unitPrice(
-  dimension: string,
-  rate: { numerator: string; denominator: string },
-  currency: string
-) {
-  const unit = billingUnitLabel(currency)
-  const scale = dimension.endsWith('_tokens') ? 1000000n : 1n
-  const amount = BigInt(rate.numerator) * scale
-  const divisor = BigInt(rate.denominator)
-  if (amount % divisor !== 0n)
-    return `${atomsToDecimal(rate.numerator)} ${unit} / ${rate.denominator}`
-  const suffix = scale > 1n ? '1M' : dimension === 'images' ? '张' : '1'
-  return `${atomsToDecimal(String(amount / divisor))} ${unit} / ${suffix}`
+type ModelPriceMatrixProps = {
+  pricing: MarketplaceModelPricing | null
+  orgCurrency: SettlementCurrency
+  currencies?: CurrencyCatalog
+  isPersonal?: boolean
+}
+
+function TimeWindowModifierCard({
+  modifier,
+}: {
+  modifier: PublicTimeWindowModifierView
+}) {
+  const discount = isDiscountModifier(modifier)
+  return (
+    <div
+      data-testid={`time-window-modifier-${modifier.id}`}
+      className={
+        modifier.active_now
+          ? 'space-y-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/5 p-3'
+          : 'space-y-1.5 rounded-md border bg-muted/20 p-3'
+      }
+    >
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <span className='text-sm font-medium'>{modifier.name}</span>
+          {modifier.active_now ? (
+            <Badge className='gap-1 bg-emerald-600 text-[11px] text-white hover:bg-emerald-600'>
+              <Sparkles className='size-3' />
+              {discount ? '闲时优惠生效中' : '当前生效中'}
+            </Badge>
+          ) : (
+            <Badge variant='outline' className='text-[11px]'>
+              非当前时段
+            </Badge>
+          )}
+        </div>
+        <Badge
+          variant={modifier.active_now ? 'secondary' : 'outline'}
+          className='font-mono text-xs'
+        >
+          {formatModifierMultiplier(modifier)}
+        </Badge>
+      </div>
+      <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground'>
+        {modifier.time_windows.map((tw, idx) => (
+          <span key={idx} className='inline-flex items-center gap-1 font-mono'>
+            <Clock className='size-3 shrink-0' />
+            {formatTimeWindow(tw)}
+          </span>
+        ))}
+        {modifier.match.operation && modifier.match.operation !== '*' && (
+          <span>适用操作：{operationLabel(modifier.match.operation)}</span>
+        )}
+        {modifier.match.execution_mode && (
+          <span>执行模式：{modifier.match.execution_mode}</span>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function ModelPriceMatrix({
-  pricingByOperation,
-}: {
-  pricingByOperation: Record<string, MarketplacePricing>
-}) {
-  const entries = Object.entries(pricingByOperation)
-  const hasPrice = entries.some(
-    ([, pricing]) => pricingRows(pricing).length > 0
-  )
-  const hasOverride = entries.some(([, pricing]) => pricing.override_applied)
+  pricing,
+  orgCurrency,
+  currencies,
+  isPersonal = false,
+}: ModelPriceMatrixProps) {
+  const cards = pricing?.rate_cards?.length
+    ? sortRateCards(pricing.rate_cards, orgCurrency)
+    : (() => {
+        const fallback = buildDisplayFallbackCard(pricing, currencies)
+        return fallback ? [fallback] : []
+      })()
+
+  const modifiers = pricing?.time_window_modifiers ?? []
+  const fxApplied = Boolean(pricing?.customer_rates?.fx_applied)
+  const sourceCurrency = pricing?.customer_rates?.source_currency
+  const scopeLabel = isPersonal ? '账户' : '组织'
+
   return (
     <SectionCard
-      title='生效价格矩阵'
+      title='多模态价格矩阵'
       description={
-        !hasPrice
-          ? '当前账户暂无可显示的价格。'
-          : hasOverride
-            ? '已应用当前计费账户专属定价。'
-            : '按 API 展示生效费率，实际费用以结算为准。'
+        cards.length === 0
+          ? '该模型暂未发布公开价目表。'
+          : fxApplied && sourceCurrency
+            ? `当前${scopeLabel}结算币种为 ${currencyBadgeLabel(orgCurrency, currencies)}，平台已自动按生效汇率将 ${sourceCurrency} 价卡折算结算。`
+            : `按操作与规格展示全部生效价卡（当前${scopeLabel}币种：${currencyBadgeLabel(orgCurrency, currencies)}）。`
       }
     >
-      {entries.map(([op, pricing]) => {
-        const rows = pricingRows(pricing)
-        const schedule = pricing.tiered_rates
-        return (
-          <div
-            key={op}
-            className='space-y-3 rounded-md border p-3 wrap-anywhere'
-          >
-            <div className='flex flex-wrap items-center justify-between gap-2'>
-              <span className='font-medium'>{op}</span>
-              <Badge variant='outline'>
-                {billingUnitLabel(pricing.currency)}
-              </Badge>
+      <div className='space-y-4'>
+        {modifiers.length > 0 && (
+          <div className='space-y-2'>
+            <div className='text-xs font-semibold text-foreground'>
+              峰谷与时段调价规则
             </div>
-            {hasPrice && !rows.length && (
-              <p className='text-xs text-muted-foreground'>暂无可显示的价格</p>
-            )}
-            {schedule?.kind === 'context' && (
-              <p className='text-xs text-muted-foreground'>
-                按
-                {schedule.driver
-                  .map((dim) => dimensionLabels[dim] ?? dim)
-                  .join('、')}
-                之和选档，整次请求按同一档计费。
-              </p>
-            )}
-            {rows.map(({ label, rates }) => (
-              <div key={label} className='space-y-2 text-xs'>
-                {label && (
-                  <h4 className='border-t pt-2 font-semibold'>{label}</h4>
-                )}
-                {Object.entries(rates).map(([dim, rate]) => (
-                  <div
-                    key={dim}
-                    className='flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1'
-                  >
-                    <span className='text-muted-foreground'>
-                      {dimensionLabels[dim as Dimension] ?? dim}
-                    </span>
-                    <span className='ms-auto font-mono'>
-                      {unitPrice(dim, rate, pricing.currency)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+            <div className='space-y-2'>
+              {modifiers.map((mod) => (
+                <TimeWindowModifierCard key={mod.id} modifier={mod} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {cards.length === 0 ? (
+          <p className='text-sm text-muted-foreground'>暂未配置计费单价。</p>
+        ) : (
+          <div className='space-y-3'>
+            {cards.map((card) => (
+              <RateCardBlock
+                key={card.id}
+                card={card}
+                orgCurrency={orgCurrency}
+                currencies={currencies}
+                isPersonal={isPersonal}
+              />
             ))}
           </div>
-        )
-      })}
+        )}
+      </div>
     </SectionCard>
   )
 }

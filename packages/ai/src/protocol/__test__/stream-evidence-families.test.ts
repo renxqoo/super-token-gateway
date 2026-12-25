@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
-import {
-  encodeSSE,
-  extractUsage,
-  SSEParser,
-  StreamTranslator,
-  TokenizerOutputCapture,
-} from "../../index.ts";
+import { encodeSSE, SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
+import { TokenizerOutputCapture } from "../plaintext.ts";
+import { extractUsage } from "../../index.ts";
 
 function frame(translator: StreamTranslator, body: Record<string, unknown>) {
   return translator.consume({ event: "message", id: "", wire: "", data: JSON.stringify(body) });

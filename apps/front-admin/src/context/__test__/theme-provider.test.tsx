@@ -1,7 +1,7 @@
 import '@/styles/index.css'
+import { ThemeProvider } from '@gateway/console-ui/context/theme-provider'
 import { expect, it } from 'vitest'
 import { render } from 'vitest-browser-react'
-import { ThemeProvider } from '../theme-provider'
 
 it.each(['light', 'dark'] as const)(
   'draws native date controls in the %s theme so their icons stay visible',

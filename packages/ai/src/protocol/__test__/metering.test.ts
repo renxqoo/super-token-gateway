@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test";
-import {
-  extractUsage,
-  parseClientJson,
-  parseProviderJson,
-  stringifyExact,
-  StreamTranslator,
-  validateUsageObject,
-} from "../../index.ts";
-import { extractStreamUsage } from "../usage.ts";
+import { StreamTranslator } from "../stream.ts";
+import { extractUsage, parseClientJson, parseProviderJson, stringifyExact } from "../../index.ts";
+import { extractStreamUsage, validateUsageObject } from "../usage.ts";
 
 test.each([
   ["audio_seconds", "invalid", "invalid_numeric_literal"],

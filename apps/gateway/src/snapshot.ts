@@ -1,370 +1,177 @@
-import { GatewayError } from "@gateway/contracts";
+import { compileRatingPlan, DEFAULT_CURRENCY_DECIMALS } from "@gateway/kernel";
+import {
+  configInvalidateChannel,
+  createManagedRedisSubscriber,
+  type ManagedRedisSubscriber,
+} from "@gateway/runtime";
+import { loadGatewaySnapshot } from "./snapshot-loader.ts";
+import { createBoundaryTimer } from "./snapshot-parse.ts";
 import type {
-  ChannelRecord,
-  ConfigSnapshot,
-  EpochStamp,
-  RouteRecord,
-  createCatalogRepository,
-  createGatewayConfigNodeRepository,
-} from "@gateway/ledger";
-import { verifyCachedPluginIntegrity } from "@gateway/plugin-engine";
-import { decrypt } from "@gateway/runtime";
+  GatewaySnapshot,
+  SnapshotReloadReason,
+  SnapshotStore,
+  SnapshotStoreOptions,
+} from "./snapshot-types.ts";
 
-type CatalogRepo = Pick<ReturnType<typeof createCatalogRepository>, "getEpoch" | "loadSnapshot"> &
-  Partial<Pick<ReturnType<typeof createCatalogRepository>, "getEpochStamp">>;
+export { loadGatewaySnapshot } from "./snapshot-loader.ts";
+export {
+  getRouteMetadata,
+  getRouteProfile,
+  type CatalogChannel,
+  type CatalogChannelKey,
+  type CatalogModel,
+  type CatalogModelRoute,
+  type ChannelRuntimeOverride,
+  type GatewaySnapshot,
+  type OrgRoutingPreference,
+  type ParsedFallbackSubsidyPolicy,
+  type PlatformSettings,
+  type RouteProfile,
+  type SnapshotReloadMeta,
+  type SnapshotReloadReason,
+  type SnapshotStore,
+  type SnapshotStoreOptions,
+} from "./snapshot-types.ts";
 
-type SnapshotManagerOptions = {
-  signingPublicKeyPem?: string;
-  onDivergence?: (info: {
-    currentEpoch: number;
-    remoteEpoch: number;
-    currentLineage?: string;
-    remoteLineage?: string;
-  }) => void;
-  onIntegrityFailure?: (pluginId: string, reason: string) => void;
-  onSnapshotApplied?: (snapshot: ConfigSnapshot) => void;
-};
-
-const NOOP_PLUGIN_SIGNAL = new AbortController().signal;
-
-export class SnapshotManager {
-  private current: ConfigSnapshot | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private stopped = false;
-  private diverged = false;
-  private lastVerifiedAt = 0;
-  private pollInFlight: Promise<void> | null = null;
-  private refreshing: Promise<ConfigSnapshot> | null = null;
-  private reporting: Promise<void> | null = null;
-  private reportRequested = false;
-  private reportFailed = false;
-  private readonly pendingAcknowledgements = new Set<number>();
-  private readonly revisionControllers = new Map<string, WeakRef<AbortController>>();
-  private readonly signalOwners = new WeakMap<AbortSignal, AbortController>();
-  private readonly routeSignals = new WeakMap<RouteRecord, AbortSignal>();
-  private readonly sourceSignals = new WeakMap<AbortSignal, AbortSignal[]>();
-  private readonly secretCache = new Map<string, { revision: number; secret: string }>();
-  private readonly reportedIntegrityFailures = new WeakSet<object>();
-  private readonly verifiedPluginIds = new Set<string>();
-
-  constructor(
-    private readonly catalog: CatalogRepo,
-    private readonly encryptionKey: string,
-    private readonly pollMs: number,
-    private readonly node: {
-      id: string;
-      repository: ReturnType<typeof createGatewayConfigNodeRepository>;
+export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStore {
+  const { db, keyring, quotaGuard, redisUrl, redisKeyPrefix, refreshIntervalMs } = options;
+  let current: GatewaySnapshot = {
+    loadedAtMs: 0,
+    configEpoch: 0,
+    settings: {
+      defaultSettlementCurrency: "USD",
+      globalMinBalanceUsdAtoms: 0n,
+      globalMinBalanceCnyAtoms: null,
+      globalMinBalancePointsAtoms: 0n,
+      reservationOutputCapTokens: null,
+      defaultOrgRpm: null,
+      defaultOrgTpm: null,
+      gatewayIpAuthFailLimit: 30,
+      gatewayIpAuthBlockSec: 300,
+      gatewayIpRpmLimit: 0,
     },
-    private readonly options: SnapshotManagerOptions = {},
-  ) {}
+    modelsByPublicId: new Map(),
+    modelsById: new Map(),
+    channelsById: new Map(),
+    routesByModelId: new Map(),
+    routingPrefsByOrgId: new Map(),
+    orgModelRateLimitsByKey: new Map(),
+    keyModelRateLimitsByKey: new Map(),
+    pricingPlan: compileRatingPlan({ rateCards: [] }),
+    currencyDecimals: { ...DEFAULT_CURRENCY_DECIMALS },
+    pricingMetaByModelId: new Map(),
+  };
+  let inflightReload: Promise<GatewaySnapshot> | null = null;
+  let queuedReason: SnapshotReloadReason | null = null;
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  const pricingTransitionTimer = createBoundaryTimer();
+  let subscriber: ManagedRedisSubscriber | null = null;
+  let hadSubscriberDisconnect = false;
+  let closed = false;
 
-  private markDiverged(
-    currentEpoch: number,
-    remoteEpoch: number,
-    currentLineage?: string,
-    remoteLineage?: string,
-  ): void {
-    const first = !this.diverged;
-    this.diverged = true;
-    if (first) {
-      console.error(
-        JSON.stringify({
-          service: "gateway",
-          event: "config_epoch_diverged",
-          node_id: this.node.id,
-          current_epoch: currentEpoch,
-          remote_epoch: remoteEpoch,
-          current_lineage: currentLineage ?? null,
-          remote_lineage: remoteLineage ?? null,
-        }),
-      );
-    }
-    this.options.onDivergence?.({
-      currentEpoch,
-      remoteEpoch,
-      ...(currentLineage !== undefined ? { currentLineage } : {}),
-      ...(remoteLineage !== undefined ? { remoteLineage } : {}),
-    });
+  function mergeReason(
+    prev: SnapshotReloadReason | null,
+    next: SnapshotReloadReason,
+  ): SnapshotReloadReason {
+    if (prev === "manual" || next === "manual") return "manual";
+    if (prev === "epoch" || next === "epoch") return "epoch";
+    if (prev === "start" || next === "start") return "start";
+    return "timer";
   }
 
-  private verifySnapshotPlugins(snap: ConfigSnapshot): void {
-    this.verifiedPluginIds.clear();
-    for (const plugin of snap.plugins.values()) {
-      if (plugin.kind !== "WASM") continue;
-      const result = verifyCachedPluginIntegrity(plugin, this.options.signingPublicKeyPem);
-      if (result.ok) {
-        this.verifiedPluginIds.add(plugin.id);
-      } else if (!this.reportedIntegrityFailures.has(result)) {
-        this.reportedIntegrityFailures.add(result);
-        this.options.onIntegrityFailure?.(plugin.id, result.reason);
-        console.error(
-          JSON.stringify({
-            service: "gateway",
-            event: "plugin_integrity_failed",
-            plugin_id: plugin.id,
-            reason: result.reason,
-          }),
-        );
-      }
-    }
-  }
-
-  isPluginIntegrityVerified(pluginId: string): boolean {
-    return this.verifiedPluginIds.has(pluginId);
-  }
-
-  async load(): Promise<ConfigSnapshot> {
-    if (this.refreshing) return this.refreshing;
-    this.refreshing = this.catalog
-      .loadSnapshot(this.current ?? undefined)
-      .then(async (snap) => {
-        if (this.current) {
-          if (snap.epoch < this.current.epoch) {
-            this.markDiverged(
-              this.current.epoch,
-              snap.epoch,
-              this.current.lineageToken,
-              snap.lineageToken,
-            );
-            throw new Error("Configuration epoch moved backwards");
-          }
-          if (
-            snap.epoch === this.current.epoch &&
-            this.current.lineageToken &&
-            snap.lineageToken &&
-            snap.lineageToken !== this.current.lineageToken
-          ) {
-            this.markDiverged(
-              this.current.epoch,
-              snap.epoch,
-              this.current.lineageToken,
-              snap.lineageToken,
-            );
-            throw new Error("Configuration epoch lineage diverged");
-          }
-          for (const revokedId of this.current.revokedPlugins) {
-            if (!snap.revokedPlugins.has(revokedId)) {
-              this.markDiverged(
-                this.current.epoch,
-                snap.epoch,
-                this.current.lineageToken,
-                snap.lineageToken,
-              );
-              throw new Error("Configuration revocation history regressed");
-            }
-          }
-        }
-        if (this.diverged) {
-          throw new Error("Configuration epoch lineage diverged");
-        }
-        if (this.current?.epoch !== snap.epoch) this.pendingAcknowledgements.add(snap.epoch);
-        this.current = snap;
-        for (const [id, weak] of this.revisionControllers) {
-          const controller = weak.deref();
-          if (!controller || snap.revokedPlugins.has(id)) {
-            controller?.abort(this.revokedError());
-            this.revisionControllers.delete(id);
-          }
-        }
-        this.lastVerifiedAt = performance.now();
-        for (const id of this.secretCache.keys()) {
-          const ch = snap.channels.get(id);
-          if (!ch || ch.config_revision !== this.secretCache.get(id)?.revision) {
-            this.secretCache.delete(id);
-          }
-        }
-        this.verifySnapshotPlugins(snap);
-        this.options.onSnapshotApplied?.(snap);
-        this.requestReport();
-        return snap;
-      })
-      .finally(() => {
-        this.refreshing = null;
+  async function performReload(reason: SnapshotReloadReason): Promise<GatewaySnapshot> {
+    const prevEpoch = current.configEpoch;
+    const epoch = await quotaGuard.getConfigEpoch().catch(() => current.configEpoch);
+    const next = await loadGatewaySnapshot(db, keyring, epoch, current);
+    current = next;
+    if (!closed) {
+      pricingTransitionTimer.schedule(next.nextPricingTransitionDelayMs, () => {
+        if (!closed) void reloadWithReason("timer").catch(() => undefined);
       });
-    return this.refreshing;
-  }
-
-  async refreshTo(epoch: number): Promise<void> {
-    if (this.stopped || this.diverged || (this.current && this.current.epoch >= epoch)) return;
-    const inProgress = this.refreshing !== null;
-    const snap = await this.load();
-    if (!this.stopped && !this.diverged && inProgress && snap.epoch < epoch) await this.load();
-  }
-
-  private revokedError(): GatewayError {
-    return new GatewayError(503, "plugin_revoked", "A plugin revision for this route was revoked");
-  }
-
-  pluginRevisionSignal(id: string): AbortSignal {
-    if (this.current?.revokedPlugins.has(id)) return AbortSignal.abort(this.revokedError());
-    const active = this.revisionControllers.get(id)?.deref();
-    if (active) return active.signal;
-    const controller = new AbortController();
-    this.revisionControllers.set(id, new WeakRef(controller));
-    this.signalOwners.set(controller.signal, controller);
-    return controller.signal;
-  }
-
-  isNoopPluginSignal(signal: AbortSignal): boolean {
-    return signal === NOOP_PLUGIN_SIGNAL;
-  }
-
-  pluginSignal(route: RouteRecord, channel: ChannelRecord): AbortSignal {
-    const existing = this.routeSignals.get(route);
-    if (existing) return existing;
-    const ids = new Set<string>();
-    if (channel.adapter_version_id) ids.add(channel.adapter_version_id);
-    for (const step of route.plugin_pipeline) {
-      if (step.enabled !== false) ids.add(step.plugin_id);
     }
-    if (ids.size === 0) {
-      this.routeSignals.set(route, NOOP_PLUGIN_SIGNAL);
-      return NOOP_PLUGIN_SIGNAL;
-    }
-    const signals = [...ids].map((id) => this.pluginRevisionSignal(id));
-    const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
-    this.routeSignals.set(route, signal);
-    if (signals.length > 1) this.sourceSignals.set(signal, signals);
-    return signal;
+    options.onReload?.(next, { reason, epochChanged: next.configEpoch !== prevEpoch });
+    return next;
   }
 
-  private requestReport(): void {
-    this.reportRequested = true;
-    if (this.stopped || this.diverged || !this.current || this.reporting) return;
-    this.reporting = this.report().finally(() => {
-      this.reporting = null;
+  function reloadWithReason(reason: SnapshotReloadReason): Promise<GatewaySnapshot> {
+    if (inflightReload) {
+      queuedReason = mergeReason(queuedReason, reason);
+      return inflightReload;
+    }
+    inflightReload = performReload(reason).finally(() => {
+      inflightReload = null;
+      if (queuedReason !== null && !closed) {
+        const nextReason = queuedReason;
+        queuedReason = null;
+        void reloadWithReason(nextReason).catch(() => undefined);
+      }
     });
+    return inflightReload;
   }
 
-  private async report(): Promise<void> {
-    while (this.reportRequested && !this.stopped && !this.diverged && this.current) {
-      this.reportRequested = false;
-      const acknowledged = [...this.pendingAcknowledgements];
-      try {
-        await this.node.repository.report(this.node.id, this.current.epoch, acknowledged);
-        this.reportFailed = false;
-        for (const epoch of acknowledged) this.pendingAcknowledgements.delete(epoch);
-      } catch {
-        if (!this.reportFailed) {
-          console.error(
-            JSON.stringify({
-              service: "gateway",
-              event: "config_node_report_failed",
-              node_id: this.node.id,
-              epoch: this.current.epoch,
-            }),
-          );
-          this.reportFailed = true;
-        }
-        return;
-      }
+  function reload(): Promise<GatewaySnapshot> {
+    return reloadWithReason("manual");
+  }
+
+  function notifyEpoch(observedEpoch: number): void {
+    if (!closed && observedEpoch > current.configEpoch) {
+      void reloadWithReason("epoch").catch(() => undefined);
     }
   }
 
-  isDiverged(): boolean {
-    return this.diverged;
-  }
-
-  isFresh(): boolean {
-    return this.isLoaded() && !this.diverged && performance.now() - this.lastVerifiedAt <= 6000;
-  }
-
-  verifiedAtSeconds(): number {
-    return this.current ? (performance.timeOrigin + this.lastVerifiedAt) / 1000 : 0;
-  }
-
-  get(): ConfigSnapshot {
-    if (!this.current) throw new Error("ConfigSnapshot has not been loaded");
-    return this.current;
-  }
-
-  isLoaded(): boolean {
-    return this.current !== null;
-  }
-
-  decryptStoredChannelSecret(ciphertext: string, channelId: string): string {
-    return decrypt(ciphertext, this.encryptionKey, channelId);
-  }
-
-  decryptChannelSecret(channel: ChannelRecord): string {
-    const cached = this.secretCache.get(channel.id);
-    if (cached && cached.revision === channel.config_revision) {
-      return cached.secret;
-    }
-    const secret = decrypt(channel.secret_ciphertext, this.encryptionKey, channel.id);
-    this.secretCache.set(channel.id, { revision: channel.config_revision, secret });
-    return secret;
-  }
-
-  async start(): Promise<void> {
-    this.stopped = false;
-    if (this.timer) return;
-    this.timer = setInterval(
-      () => {
-        if (this.pollInFlight) return;
-        this.pollInFlight = this.pollEpoch().finally(() => {
-          this.pollInFlight = null;
-          this.requestReport();
-        });
+  async function startSubscriber(): Promise<void> {
+    if (!redisUrl) return;
+    subscriber = createManagedRedisSubscriber({
+      redisUrl,
+      channels: configInvalidateChannel(redisKeyPrefix),
+      reconnectDelayMs: Math.min(refreshIntervalMs, 5_000),
+      onMessage: () => {
+        if (!closed) void reloadWithReason("epoch").catch(() => undefined);
       },
-      this.pollMs > 0 ? Math.min(this.pollMs, 2000) : 2000,
-    );
-    await this.reporting;
+      onReady: () => {
+        if (hadSubscriberDisconnect && !closed) {
+          hadSubscriberDisconnect = false;
+          void reloadWithReason("epoch").catch(() => undefined);
+        }
+      },
+      onDisconnect: () => {
+        hadSubscriberDisconnect = true;
+      },
+    });
+    await subscriber.ensureConnected();
   }
 
-  private async readRemoteStamp(): Promise<EpochStamp> {
-    if (this.catalog.getEpochStamp) return this.catalog.getEpochStamp();
-    return { version: await this.catalog.getEpoch(), lineageToken: "" };
-  }
-
-  async pollEpoch(): Promise<void> {
-    try {
-      const remote = await this.readRemoteStamp();
-      if (!this.current) {
-        await this.refreshTo(remote.version);
-        return;
+  return {
+    get: () => current,
+    reload,
+    notifyEpoch,
+    async start() {
+      closed = false;
+      hadSubscriberDisconnect = false;
+      await reloadWithReason("start");
+      await startSubscriber();
+      refreshTimer = setInterval(() => {
+        if (closed) return;
+        if (subscriber && !subscriber.isReady()) {
+          void subscriber.ensureConnected();
+        }
+        void reloadWithReason("timer").catch(() => undefined);
+      }, refreshIntervalMs);
+      refreshTimer.unref();
+    },
+    async close() {
+      closed = true;
+      pricingTransitionTimer.clear();
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
       }
-      if (remote.version < this.current.epoch) {
-        this.markDiverged(
-          this.current.epoch,
-          remote.version,
-          this.current.lineageToken,
-          remote.lineageToken,
-        );
-        return;
+      if (subscriber) {
+        const sub = subscriber;
+        subscriber = null;
+        sub.close();
       }
-      if (
-        remote.version === this.current.epoch &&
-        this.current.lineageToken &&
-        remote.lineageToken &&
-        remote.lineageToken !== this.current.lineageToken
-      ) {
-        this.markDiverged(
-          this.current.epoch,
-          remote.version,
-          this.current.lineageToken,
-          remote.lineageToken,
-        );
-        return;
-      }
-      if (this.diverged) return;
-      if (remote.version > this.current.epoch) {
-        await this.refreshTo(remote.version);
-      } else {
-        this.lastVerifiedAt = performance.now();
-      }
-    } catch {
-      void 0;
-    }
-  }
-
-  async stop(): Promise<void> {
-    this.stopped = true;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-    await Promise.allSettled([this.pollInFlight, this.refreshing, this.reporting]);
-    if (this.current) await this.node.repository.stop(this.node.id).catch(() => undefined);
-  }
+      await inflightReload?.catch(() => undefined);
+    },
+  };
 }

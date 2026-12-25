@@ -258,6 +258,7 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "metadata",
     "service_tier",
     "cache_control",
+    "context_management",
     "inference_geo",
     "session_id",
     "models",

@@ -240,3 +240,58 @@ test("stop sequences survive expressive targets and are rejected or recorded for
     }
   }
 });
+
+test("symptom: Codex Responses include, text.verbosity, reasoning.generate_summary, and custom grammar tool.format convert in compat and reject in strict", () => {
+  const codexBody = {
+    instructions: "You are Codex.",
+    input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "fix bug" }] }],
+    include: ["reasoning.encrypted_content"],
+    text: { verbosity: "medium" },
+    reasoning: { effort: "medium", summary: "auto", generate_summary: "concise" },
+    tools: [
+      {
+        type: "custom",
+        name: "apply_patch",
+        description: "Apply patch",
+        format: { type: "grammar", syntax: "lark", definition: "start: /./+" },
+      },
+    ],
+    store: false,
+    stream: true,
+  };
+  expect(() => decodeRequest(codexBody, "responses", { mode: "strict" })).toThrow(loss);
+
+  const dropped: string[] = [];
+  const decoded = decodeRequest(codexBody, "responses", {
+    mode: "compat",
+    onFieldDropped: (field) => dropped.push(field),
+  });
+  expect(dropped).toEqual([
+    "tool.format",
+    "include",
+    "text.verbosity",
+    "reasoning.summary",
+    "reasoning.generate_summary",
+  ]);
+  expect(decoded.reasoningEffort).toBe("medium");
+  expect(decoded.tools.map((t) => t.name)).toEqual(["apply_patch"]);
+  const chat = encodeRequest(decoded, "chat", "deepseek-flash", { mode: "compat" });
+  expect(chat.reasoning_effort).toBe("medium");
+  expect(chat.tools).toHaveLength(1);
+});
+
+test("symptom: Claude Code Messages context_management converts in compat and rejects in strict", () => {
+  const claudeBody = {
+    max_tokens: 1024,
+    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    context_management: { edits: [] },
+  };
+  expect(() => decodeRequest(claudeBody, "messages", { mode: "strict" })).toThrow(loss);
+  const dropped: string[] = [];
+  const decoded = decodeRequest(claudeBody, "messages", {
+    mode: "compat",
+    onFieldDropped: (field) => dropped.push(field),
+  });
+  expect(dropped).toEqual(["context_management"]);
+  expect(decoded.messages).toHaveLength(1);
+});

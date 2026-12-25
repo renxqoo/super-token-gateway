@@ -1,65 +1,91 @@
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { authApi, marketplaceApi } from '@/api'
-import { protocols, type Protocol } from '@gateway/ai/values'
-import { Terminal } from 'lucide-react'
+import { marketplaceApi } from '@/api'
+import { type ModelCapability } from '@gateway/ai/values'
+import { CopyableText } from '@gateway/console-ui/display/copyable-text'
+import { DetailList } from '@gateway/console-ui/display/detail-list'
+import { resolveGatewayPublicOrigin } from '@gateway/console-ui/lib/gateway-origin'
+import {
+  toCurrencyMap,
+  type CurrencyMetadata,
+} from '@gateway/console-ui/lib/money'
+import { QueryContent } from '@gateway/console-ui/page/query-content'
+import { SectionCard } from '@gateway/console-ui/page/section-card'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Sparkles, Terminal } from 'lucide-react'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
 import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
-import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { modelCapabilityLabels } from './model-capabilities'
 import { ModelCostEstimate } from './model-cost-estimate'
+import { ModelEndpointsCard } from './model-endpoints-card'
 import { ModelPriceMatrix } from './model-price-matrix'
+import { getActiveTimeWindowModifiers } from './model-pricing'
+import { formatModifierMultiplier } from './model-pricing-format'
+
+function capabilityLabel(value: string) {
+  return Object.hasOwn(modelCapabilityLabels, value)
+    ? modelCapabilityLabels[value as ModelCapability]
+    : value
+}
 
 export function ModelDetailPage({ modelName }: { modelName: string }) {
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
 
-  const metaQuery = useQuery({
-    queryKey: ['portal-meta'],
-    queryFn: authApi.getMeta,
-  })
   const query = useQuery({
-    queryKey: ['client-model-detail', modelName, workspace.billingAccountId],
-    queryFn: () =>
-      marketplaceApi.getModel(modelName, {
-        billing_account_id: workspace.billingAccountId ?? undefined,
-      }),
-  })
-  const endpointsQuery = useQuery({
-    queryKey: ['client-model-endpoints', modelName],
-    queryFn: () => marketplaceApi.getModelEndpoints(modelName),
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
+    enabled: !workspace.loading,
   })
 
-  const defaultPlaygroundOperation = query.data?.operations.find(
-    (operation): operation is Protocol =>
-      (protocols as readonly string[]).includes(operation)
+  const currencies = useMemo(() => {
+    const merged: Record<string, CurrencyMetadata> = { ...byCode }
+    for (const item of query.data?.currencies ?? []) {
+      merged[item.code.toUpperCase()] = item
+    }
+    return toCurrencyMap(merged)
+  }, [byCode, query.data])
+
+  const model = useMemo(
+    () =>
+      (query.data?.items ?? []).find((item) => item.public_id === modelName) ??
+      null,
+    [query.data, modelName]
   )
-  const canPlayground = defaultPlaygroundOperation !== undefined
+
+  const baseUrl = resolveGatewayPublicOrigin(
+    import.meta.env.VITE_GATEWAY_PUBLIC_URL
+  )
+
+  const hasPricing = Boolean(
+    model?.pricing && model.pricing.rate_cards.length > 0
+  )
 
   return (
     <PageLayout
-      title={modelName}
-      description='模型规格、实时计费价目、费用估算与多协议 SDK 接入示例。'
+      title={model?.display_name ?? modelName}
+      description='查看模型规格、多模态价格矩阵、实时峰谷折扣、在线费用估算器与多语言 SDK 接入代码。'
       actions={
         <div className='flex flex-wrap gap-2'>
           <Button variant='outline' asChild>
             <Link to='/models'>返回模型市场</Link>
           </Button>
-          {canPlayground && (
+          {model && !hasPricing ? (
+            <Button
+              disabled
+              title='暂未发布定价，暂不可调用'
+              className='opacity-60'
+            >
+              <Terminal /> 在 Playground 中试用
+            </Button>
+          ) : (
             <Button asChild>
-              <Link
-                to='/playground'
-                search={{
-                  model: modelName,
-                  operation: defaultPlaygroundOperation,
-                }}
-              >
+              <Link to='/playground' search={{ model: modelName }}>
                 <Terminal /> 在 Playground 中试用
               </Link>
             </Button>
@@ -68,14 +94,30 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
       }
     >
       <QueryContent query={query}>
-        {(model) => {
-          const baseUrl =
-            metaQuery.data?.gateway_public_url ?? 'http://127.0.0.1:8080'
-          const sdkTabs = generateSdkTabs(baseUrl, model.name, model.operations)
-          const videoTab = sdkTabs.find((tab) => tab.id === 'videos')
-          if (videoTab && model.sdk_snippets.video_curl) {
-            videoTab.code = model.sdk_snippets.video_curl
+        {() => {
+          if (!model) {
+            return (
+              <SectionCard title='未找到模型'>
+                <p className='text-sm text-muted-foreground'>
+                  模型 <code>{modelName}</code> 不存在或已下线。
+                </p>
+              </SectionCard>
+            )
           }
+
+          const activeModifiers = getActiveTimeWindowModifiers(model)
+          const sdkTabs = generateSdkTabs(baseUrl, model.public_id, [
+            'chat',
+            'responses',
+            'messages',
+            'gemini',
+            ...(model.capabilities.includes('image') ? ['images'] : []),
+            ...(model.capabilities.includes('video') ? ['videos'] : []),
+            ...(model.capabilities.includes('audio') ? ['speech'] : []),
+            ...(model.capabilities.includes('music') ? ['music'] : []),
+            ...(model.capabilities.includes('embedding') ? ['embeddings'] : []),
+            ...(model.capabilities.includes('rerank') ? ['rerank'] : []),
+          ])
 
           return (
             <>
@@ -85,34 +127,48 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                     { label: '显示名称', value: model.display_name },
                     {
                       label: '模型 ID',
-                      value: <CopyableText value={model.name} />,
+                      value: <CopyableText value={model.public_id} />,
                     },
-                    { label: '厂商', value: model.provider_brand },
-                    {
-                      label: '模型能力',
-                      value: model.capabilities
-                        .map((value) => modelCapabilityLabels[value])
-                        .join('、'),
-                    },
+                    { label: '供应商家族', value: model.provider_family },
                     {
                       label: '上下文窗口',
-                      value: model.context_length
-                        ? `${model.context_length.toLocaleString()} tokens`
-                        : '—',
+                      value: `${model.context_window.toLocaleString()} tokens`,
                     },
                     {
                       label: '最大输出',
-                      value: model.max_output_tokens
-                        ? `${model.max_output_tokens.toLocaleString()} tokens`
-                        : '—',
+                      value: `${model.max_output_tokens.toLocaleString()} tokens`,
                     },
                     {
-                      label: '开放的 API',
+                      label: '可用上游路由',
+                      value: `${model.available_routes} 条`,
+                    },
+                    ...(activeModifiers.length > 0
+                      ? [
+                          {
+                            label: '实时峰谷状态',
+                            value: (
+                              <div className='flex flex-wrap gap-1.5'>
+                                {activeModifiers.map((mod) => (
+                                  <Badge
+                                    key={mod.id}
+                                    className='gap-1 bg-emerald-600 text-white hover:bg-emerald-600'
+                                  >
+                                    <Sparkles className='size-3' />
+                                    {mod.name} · {formatModifierMultiplier(mod)}
+                                  </Badge>
+                                ))}
+                              </div>
+                            ),
+                          },
+                        ]
+                      : []),
+                    {
+                      label: '模型能力',
                       value: (
                         <div className='flex flex-wrap gap-1'>
-                          {model.operations.map((op) => (
-                            <Badge key={op} variant='secondary'>
-                              {op}
+                          {model.capabilities.map((cap) => (
+                            <Badge key={cap} variant='secondary'>
+                              {capabilityLabel(cap)}
                             </Badge>
                           ))}
                         </div>
@@ -120,91 +176,29 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                     },
                   ]}
                 />
-                {model.description && (
-                  <p className='text-sm text-muted-foreground'>
-                    {model.description}
-                  </p>
-                )}
               </SectionCard>
 
               <div className='grid grid-cols-1 items-start gap-6 xl:grid-cols-2'>
                 <ModelPriceMatrix
-                  pricingByOperation={model.pricing_by_operation}
+                  pricing={model.pricing}
+                  orgCurrency={workspace.currency}
+                  currencies={currencies}
+                  isPersonal={workspace.isPersonal}
                 />
+
                 <ModelCostEstimate
-                  key={model.name}
-                  pricingByOperation={model.pricing_by_operation}
+                  pricing={model.pricing}
+                  orgCurrency={workspace.currency}
+                  currencies={currencies}
+                  modelPublicId={model.public_id}
                 />
               </div>
 
-              <SectionCard
-                title='上游端点与实时健康'
-                description='展示当前模型可用的上游供应商端点、实时熔断状态、延迟与吞吐及零数据留存（ZDR）标识。'
-              >
-                <QueryContent query={endpointsQuery}>
-                  {({ endpoints }) =>
-                    endpoints.length === 0 ? (
-                      <p className='text-sm text-muted-foreground'>
-                        暂无在线上游端点。
-                      </p>
-                    ) : (
-                      <div className='grid gap-3 md:grid-cols-2'>
-                        {endpoints.map((ep) => (
-                          <div
-                            key={ep.id}
-                            className='space-y-2 rounded-md border p-3 text-xs'
-                          >
-                            <div className='flex items-center justify-between gap-2'>
-                              <div className='font-medium'>
-                                {ep.channel_name}{' '}
-                                {ep.adapter_name && (
-                                  <span className='font-mono text-muted-foreground'>
-                                    ({ep.adapter_name})
-                                  </span>
-                                )}
-                              </div>
-                              <Badge
-                                variant={
-                                  ep.status === 'CLOSED'
-                                    ? 'secondary'
-                                    : 'destructive'
-                                }
-                              >
-                                {ep.status === 'CLOSED' ? '健康' : ep.status}
-                              </Badge>
-                            </div>
-                            <div className='font-mono text-muted-foreground'>
-                              上游模型：{ep.upstream_model} · 优先级{' '}
-                              {ep.priority} · 权重 {ep.weight}
-                            </div>
-                            <div className='flex flex-wrap gap-1.5'>
-                              {ep.ewma_latency_ms !== null && (
-                                <Badge variant='outline'>
-                                  延迟 {Math.round(ep.ewma_latency_ms)} ms
-                                </Badge>
-                              )}
-                              {ep.ewma_tokens_per_sec !== null && (
-                                <Badge variant='outline'>
-                                  吞吐 {ep.ewma_tokens_per_sec.toFixed(1)} tok/s
-                                </Badge>
-                              )}
-                              {ep.zdr && <Badge variant='secondary'>ZDR</Badge>}
-                              {ep.quantization && (
-                                <Badge variant='outline'>
-                                  {ep.quantization}
-                                </Badge>
-                              )}
-                              {ep.data_collection === 'deny' && (
-                                <Badge variant='secondary'>不收集数据</Badge>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  }
-                </QueryContent>
-              </SectionCard>
+              <ModelEndpointsCard
+                modelPublicId={model.public_id}
+                currency={workspace.currency}
+                enabled={!workspace.loading}
+              />
 
               <SectionCard title='SDK 快速接入代码'>
                 <SdkExamples tabs={sdkTabs} />

@@ -1,331 +1,554 @@
-import { type Protocol, isConversationalOperation } from "@gateway/ai/values";
-import { SSEParser, type ProviderStream, type SSEEvent } from "@gateway/ai";
-import { GatewayError } from "@gateway/contracts";
-import { createStreamChunkReader, createStreamRelay, type StreamWriter } from "../stream-relay.ts";
-import { describeStreamFailure, openProviderStream } from "./provider-stream.ts";
-import { channelResponseHeaders } from "./http.ts";
-import type { AttemptContext } from "../host.ts";
-import { respondClientAborted } from "../outcome.ts";
-import type { WasmPrelude } from "./stream-prelude.ts";
 import {
-  deliveredPlaintext,
-  snapshotPlaintext,
-  resolveConversationUsage,
-  settleInterruptedStream,
-} from "./stream-settlement.ts";
-import { openBufferedStreamAttempt, openRelayedStreamAttempt } from "./stream-attempt.ts";
-import { relayMediaStream } from "./media-stream.ts";
-import { relayConversationStream } from "./conversation-stream.ts";
+  createProviderStream,
+  createTerminalBuffer,
+  encodeGeminiJsonArrayStream,
+  type PreparedUpstreamRequest,
+  type ProviderStream,
+  type SSEEvent,
+} from "@gateway/ai";
+import { isConversationalOperation, ModelError, type Protocol } from "@gateway/ai/values";
+import type { AttemptResult } from "../../types.ts";
+import { createStreamReadGuard } from "./stream-idle-wheel.ts";
+import { createStreamResponsePolicy, PolicyBlockError } from "./stream-policy.ts";
+import { createConversationReadableStream } from "./stream-readable.ts";
+import {
+  baseStreamHeaders,
+  buildBlockedPolicyResponse,
+  concatChunks,
+  EMPTY_BYTES,
+  extractStreamResponseId,
+  handlePreFirstByteError,
+  handleRelayStream,
+  resolveStreamUsage,
+  type HandleStreamInput,
+} from "./stream-relay.ts";
 
-const EMPTY_BODY = new Uint8Array(0);
+export type { HandleStreamInput } from "./stream-relay.ts";
 
-function createBufferedWriter() {
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  return {
-    get length() {
-      return chunks.length;
-    },
-    enqueue(chunk: Uint8Array) {
-      chunks.push(chunk);
-      bytes += chunk.byteLength;
-    },
-    close() {},
-    body(): Uint8Array {
-      if (chunks.length === 0) return EMPTY_BODY;
-      if (chunks.length === 1) return chunks[0]!;
-      return Buffer.concat(chunks, bytes);
-    },
-  };
-}
-
-function relayOptions(
-  context: AttemptContext,
-  stream: Pick<
-    ReturnType<typeof openRelayedStreamAttempt>,
-    "signal" | "cancel" | "clientCancelled" | "abortedFrame" | "end"
-  >,
-): Parameters<typeof createStreamRelay>[1] {
-  const { telemetry, accounting } = context;
-  return {
-    signal: stream.signal,
-    cancel: stream.cancel,
-    fail: async () => {
-      await accounting.finalizeHold("unknown");
-      if (stream.clientCancelled()) telemetry.emitAccessLog(499, "client_aborted");
-      else telemetry.emitAccessLog(502, "upstream_stream_interrupted");
-    },
-    abortedFrame: stream.abortedFrame,
-    finish: stream.end,
-    onBusinessOutput: (chunk, progress) => {
-      if (progress || !accounting.hasBusinessOutput)
-        context.resources.onDelivery(chunk, () => {
-          accounting.noteBusinessOutput();
-          progress?.();
-        });
-    },
-    ...(telemetry.requestTrace && telemetry.trackFirstText
-      ? {
-          onEnqueued: telemetry.requestTrace.observeEnqueued,
-          onFirstTextEnqueued: telemetry.requestTrace.markFirstTextEnqueued,
-        }
-      : {}),
-  };
-}
-
-async function respondToFastBufferedSse(
-  context: AttemptContext,
-  fastSseBody: Uint8Array,
-  headers: Record<string, string>,
-): Promise<Response> {
-  const {
-    request: { operation },
-    resources,
-    telemetry,
-    accounting,
-    pluginSignal,
-    preRequestAudit,
-    describeFailure,
-  } = context;
-  const stream = openBufferedStreamAttempt(context);
-  telemetry.noteClientSse("buffered");
-  const interrupted = () =>
-    stream.durationTimeout() !== undefined ||
-    pluginSignal.aborted ||
-    resources.serverInterrupted(true);
-  const out = createBufferedWriter();
-  let invalidTrailingFrame = false;
-  let translating: SSEEvent | undefined;
-  let providerStream: ProviderStream | undefined;
-  let sawFirstText = false;
-  let prefix: ReturnType<typeof snapshotPlaintext> | undefined;
-  let handedOff = false;
-  function partialResponse(finish: (writer: StreamWriter) => Promise<unknown>) {
-    const body = out.body();
-    const relay = createStreamRelay(
-      async (writer) => {
-        const progress = Promise.withResolvers<void>();
-        const abort = () => progress.resolve();
-        stream.signal.addEventListener("abort", abort, { once: true });
-        try {
-          await writer.enqueue(body, sawFirstText, () => progress.resolve());
-          await progress.promise;
-        } finally {
-          stream.signal.removeEventListener("abort", abort);
-        }
-        await finish(writer);
-      },
-      relayOptions(context, stream),
-    );
-    handedOff = true;
-    return new Response(relay, { status: 200, headers });
-  }
-  const respond = (traced: boolean) => {
-    const body = out.body();
-    if (traced && telemetry.requestTrace && telemetry.trackFirstText) {
-      if (sawFirstText) telemetry.requestTrace.markFirstTextEnqueued();
-      if (body.byteLength > 0) telemetry.requestTrace.observeEnqueued(body);
-    }
-
-    return new Response(body as BodyInit, { status: 200, headers });
-  };
-  const stop = () => {
-    const traced = out.length > 0;
-    out.enqueue(stream.stopFrame(true));
-    return respond(traced);
-  };
-  try {
-    if (pluginSignal.aborted) {
-      await accounting.finalizeHold("unknown");
-      return stop();
-    }
-    const parser = new SSEParser();
-    const translator = (providerStream = openProviderStream(context, operation as Protocol, false));
-    const { events, error: framingError } = parser.read(fastSseBody, true);
-    const terminalChunks: Uint8Array[] = [];
-    for (let i = 0; i < events.length; i++) {
-      const event = events[i]!;
-      if (describeFailure) translating = event;
-      const translated = translator.consume(event, telemetry.waitingForRoutingContent);
-      translating = undefined;
-      if (translated.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
-      if (translated.hasSourceContent) telemetry.observeRoutingContent();
-      if (translated.hasTargetText) sawFirstText = true;
-      if (translated.chunks.length && event.event !== "error") stream.confirmProbe();
-      const isTerminal = translated.terminal || translator.holdTerminal;
-      for (let j = 0; j < translated.chunks.length; j++) {
-        const chunk = translated.chunks[j]!;
-        if (isTerminal) terminalChunks.push(chunk);
-        else {
-          if (translated.hasTargetContent) prefix = snapshotPlaintext(translator.targetOutput);
-          out.enqueue(chunk);
-        }
-      }
-    }
-    if (framingError) {
-      invalidTrailingFrame = translator.terminal;
-      throw framingError;
-    }
-    if (parser.incomplete) {
-      invalidTrailingFrame = translator.terminal;
-      throw new GatewayError(
-        502,
-        "stream_interrupted",
-        "Upstream ended with an incomplete stream frame",
-      );
-    }
-    if (translator.protocolComplete) telemetry.confirmUpstreamTerminal("protocol_complete");
-    translator.assertComplete();
-    const evidence = translator.billingEvidence();
-    const settledUsage = await resolveConversationUsage(
-      context,
-      evidence,
-      translator.observedOutput,
-      true,
-    );
-    if (interrupted()) {
-      await accounting.finalizeHold("unknown");
-      return stop();
-    }
-    if (!settledUsage) {
-      if (prefix && !stream.signal.aborted)
-        return partialResponse((writer) => stream.failMissingUsage(writer, evidence));
-      const traced = out.length > 0;
-      await stream.failMissingUsage(out, evidence);
-      return respond(traced);
-    }
-    const finalized = translator.finalize(
-      settledUsage.pendingUsage ? evidence.usage : settledUsage.usage,
-    );
-    for (let j = 0; j < finalized.length; j++) terminalChunks.push(finalized[j]!);
-    await stream.complete(
-      settledUsage.usage,
-      settledUsage.audit ? [...preRequestAudit, settledUsage.audit] : preRequestAudit,
-      settledUsage.estimatedDimensions,
-      !translator.hasTargetOutput,
-      settledUsage.pendingUsage,
-    );
-    if (stream.clientCancelled() || interrupted()) {
-      await accounting.reviewUnconfirmedDelivery();
-      if (stream.clientCancelled()) return respondClientAborted(telemetry);
-      return stop();
-    }
-    for (let j = 0; j < terminalChunks.length; j++) out.enqueue(terminalChunks[j]!);
-    if (settledUsage.pendingUsage) headers["x-gateway-billing-status"] = "pending";
-    const response = respond(true);
-    if (translator.hasTargetOutput)
-      resources.onDelivery("buffered", () => accounting.noteBusinessOutput());
-    telemetry.emitAccessLog(200, null);
-    return response;
-  } catch (err) {
-    const traced = out.length > 0;
-    const fail = (writer: StreamWriter) =>
-      stream.fail(err, writer, {
-        estimate: () =>
-          accounting.hasBusinessOutput &&
-          prefix !== undefined &&
-          providerStream !== undefined &&
-          !providerStream.failed &&
-          !invalidTrailingFrame &&
-          settleInterruptedStream(
-            context,
-            () => providerStream!.billingEvidence(),
-            deliveredPlaintext(providerStream.targetOutput, prefix),
-          ),
-        describe: () => describeStreamFailure(context, providerStream, translating),
-      });
-    if (prefix && !stream.signal.aborted && !accounting.isSettled) return partialResponse(fail);
-    if (await fail(out)) return new Response(null, { status: 499 });
-    return respond(traced);
-  } finally {
-    if (!handedOff) stream.end();
-  }
-}
-
-export function respondToStream(
-  context: AttemptContext,
-  upstreamBody: ReadableStream<Uint8Array> | null,
-  tracedUpstreamProtocol: Protocol | null,
-  wasmPrelude: WasmPrelude[] | undefined,
-  isWasmStreamProvider: boolean,
-  baseAttemptTimeoutMs: number,
-  fastSseBody?: Uint8Array,
-): Response | Promise<Response> {
-  const {
-    request: { requestId, trace, operation },
-    telemetry,
-    attempt,
-    candidate,
-    prepared,
-  } = context;
-  telemetry.setStage("stream");
-  let headers: Record<string, string>;
-  try {
-    headers = channelResponseHeaders(requestId, trace, candidate.channel, {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache",
-      ...(prepared.droppedFields.length > 0
-        ? { "x-gateway-dropped-fields": prepared.droppedFields.join(",") }
-        : {}),
-    });
-  } catch (error) {
-    attempt.abort(error);
-    void upstreamBody?.cancel(error).catch(() => undefined);
-    throw error;
-  }
-  const isConversation = isConversationalOperation(operation);
-  if (
-    fastSseBody !== undefined &&
-    isConversation &&
-    candidate.route.plugin_pipeline.length === 0 &&
-    !isWasmStreamProvider &&
-    !prepared.streamFraming.binary
-  ) {
-    return respondToFastBufferedSse(context, fastSseBody, headers);
-  }
-  const resolvedUpstreamBody =
-    upstreamBody ?? (fastSseBody !== undefined ? new Response(fastSseBody as BodyInit).body : null);
-  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol, isConversation);
-  telemetry.noteClientSse("relayed");
-  const body = createStreamRelay(
-    async (writer) => {
-      const reader = resolvedUpstreamBody?.getReader();
-      const chunkReader = reader
-        ? createStreamChunkReader(
-            reader,
-            baseAttemptTimeoutMs,
-            () => {
-              if (!stream.signal.aborted) {
-                telemetry.setFailureKind?.("stream_interrupted");
-                telemetry.recordAttemptFailure("upstream_stream_idle_timeout", "timeout");
-              }
-              attempt.abort(new Error("Upstream stream exceeded its idle timeout"));
-            },
-            stream.signal,
-          )
-        : null;
-      try {
-        if (isConversation) {
-          await relayConversationStream(
-            stream,
-            writer,
-            chunkReader,
-            reader,
-            operation,
-            wasmPrelude,
-          );
-        } else {
-          await relayMediaStream(stream, writer, chunkReader);
-        }
-      } finally {
-        chunkReader?.dispose();
-        if (reader) {
-          await reader.cancel().catch(() => undefined);
-          reader.releaseLock();
+function openConversationProviderStream(input: {
+  sourceProtocol: Protocol;
+  targetProtocol: Protocol;
+  usageDialect: PreparedUpstreamRequest["usageDialect"];
+  modelPublicId: string;
+  overrides: PreparedUpstreamRequest["mergedOverrides"];
+  upstreamStatus: number;
+  eagerInputTools: PreparedUpstreamRequest["eagerInputTools"];
+  responsesToolBindings: PreparedUpstreamRequest["responsesToolBindings"];
+  thinkingDisplay: PreparedUpstreamRequest["thinkingDisplay"];
+  includeChatUsage: boolean;
+  estimatedInputTokens: number;
+}): {
+  providerStream: ProviderStream;
+  responseId: { value: string | null };
+} {
+  const responseId = { value: null as string | null };
+  const streamOptions: Parameters<typeof createProviderStream>[0] = {
+    source: input.sourceProtocol,
+    target: input.targetProtocol,
+    usageDialect: input.usageDialect,
+    model: input.modelPublicId,
+    overrides: input.overrides,
+    upstreamStatus: input.upstreamStatus,
+    eagerInputTools: input.eagerInputTools,
+    responsesToolBindings: input.responsesToolBindings,
+    thinkingDisplay: input.thinkingDisplay,
+    includeChatUsage: input.includeChatUsage,
+    estimatedInputTokens: input.estimatedInputTokens,
+    observeResponse: (body) => {
+      if (responseId.value === null) {
+        const extracted = extractStreamResponseId(body);
+        if (extracted !== null) {
+          responseId.value = extracted;
+          delete streamOptions.observeResponse;
         }
       }
     },
-    relayOptions(context, stream),
+  };
+  return {
+    providerStream: createProviderStream(streamOptions),
+    responseId,
+  };
+}
+
+function readIncludeChatUsage(
+  targetProtocol: Protocol,
+  clientBody: Record<string, unknown>,
+): boolean {
+  return (
+    targetProtocol === "chat" &&
+    typeof clientBody.stream_options === "object" &&
+    clientBody.stream_options !== null &&
+    (clientBody.stream_options as Record<string, unknown>).include_usage === true
   );
-  return new Response(body, { status: 200, headers });
+}
+
+async function handleConversationStream(input: HandleStreamInput): Promise<AttemptResult> {
+  const {
+    deps,
+    ctx,
+    accounting,
+    candidate,
+    primaryCandidate,
+    prepared,
+    fastResult,
+    upstreamStatus,
+    attemptStartedAtMs,
+    abortUpstream,
+  } = input;
+  const { decoded } = ctx;
+  const targetProtocol = decoded.operation as Protocol;
+  const sourceProtocol = prepared.upstreamProtocol ?? targetProtocol;
+  const includeChatUsage = readIncludeChatUsage(targetProtocol, decoded.clientBody);
+  const estimatedInputTokens = decoded.estimatedInputTokens;
+  const requestStartedAtMs = decoded.startedAtMs;
+
+  const decoder = prepared.streamFraming.createDecoder();
+  const { providerStream, responseId } = openConversationProviderStream({
+    sourceProtocol,
+    targetProtocol,
+    usageDialect: prepared.usageDialect,
+    modelPublicId: candidate.model.publicId,
+    overrides: prepared.mergedOverrides,
+    upstreamStatus,
+    eagerInputTools: prepared.eagerInputTools,
+    responsesToolBindings: prepared.responsesToolBindings,
+    thinkingDisplay: prepared.thinkingDisplay,
+    includeChatUsage,
+    estimatedInputTokens,
+  });
+  const policy = createStreamResponsePolicy({
+    protocol: targetProtocol,
+    piiGuard: deps.piiGuard,
+    piiMode: deps.config.piiGuardMode,
+    moderationWebhook: deps.moderationWebhook,
+    requestId: ctx.requestId,
+    organizationId: ctx.apiKey.organizationId,
+    modelPublicId: candidate.model.publicId,
+    chatReasoningPath: prepared.mergedOverrides.chatReasoningPath,
+    maxBufferBytes: deps.config.maxBodyBytes,
+  });
+  const policyActive = policy.active;
+  const headers = baseStreamHeaders(ctx, candidate);
+
+  if (fastResult.fast) {
+    try {
+      const { events, error } = decoder.read(fastResult.body, true);
+      if (error) throw error;
+      const outChunks: Uint8Array[] = [];
+      const terminalChunks = createTerminalBuffer();
+      let policyError: PolicyBlockError | null = null;
+      for (let i = 0; i < events.length; i++) {
+        const frame = providerStream.consume(events[i]!, true);
+        const hold = frame.terminal || providerStream.holdTerminal;
+        const chunks = frame.chunks;
+        for (let j = 0; j < chunks.length; j++) {
+          const chunk = chunks[j]!;
+          if (hold) terminalChunks.push(chunk);
+          else if (!policyActive) {
+            outChunks.push(chunk);
+          } else if (!policyError) {
+            try {
+              for (const processed of await policy.consumeChunk(chunk, false)) {
+                outChunks.push(processed);
+              }
+            } catch (err) {
+              if (err instanceof PolicyBlockError) policyError = err;
+              else throw err;
+            }
+          }
+        }
+      }
+      if (decoder.incomplete) {
+        throw new ModelError(
+          502,
+          "stream_interrupted",
+          "Upstream ended with incomplete stream frame",
+        );
+      }
+      providerStream.assertComplete();
+      const usage = resolveStreamUsage({
+        providerStream,
+        estimatedInputTokens,
+        completedCleanly: true,
+        deliveredAnyContent: providerStream.hasTargetOutput,
+      });
+      if (!policyError) {
+        try {
+          const finalized = providerStream.finalize(usage);
+          terminalChunks.push(...finalized);
+          if (!policyActive) {
+            for (const chunk of terminalChunks) outChunks.push(chunk);
+          } else {
+            for (const chunk of terminalChunks) {
+              for (const processed of await policy.consumeChunk(chunk, true)) {
+                outChunks.push(processed);
+              }
+            }
+            for (const flushed of await policy.finalize(ctx.clientSignal)) {
+              outChunks.push(flushed);
+            }
+          }
+        } catch (err) {
+          if (err instanceof PolicyBlockError) policyError = err;
+          else throw err;
+        }
+      }
+
+      const latencyMs = performance.now() - attemptStartedAtMs;
+      const settled = await accounting.settleSuccess({
+        candidate,
+        primaryCandidate,
+        usage,
+        latencyMs,
+        ttftMs: latencyMs,
+        responseId: responseId.value,
+        ...(policyError ? { errorCode: policyError.code } : {}),
+      });
+      const outTokens = Number(usage.output_tokens ?? 0);
+      deps.router.recordKeySuccess(candidate.channelKey.id);
+      deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs, outTokens, latencyMs);
+      deps.metrics.recordTtft(latencyMs);
+
+      const finalStatus = policyError ? policyError.status : 200;
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: finalStatus,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+        retry_kind: null,
+        error_code: policyError ? policyError.code : null,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: finalStatus,
+        durationMs: performance.now() - requestStartedAtMs,
+        ttftMs: latencyMs,
+        errorCode: policyError ? policyError.code : null,
+        errorMessage: policyError ? policyError.message : null,
+        responseId: responseId.value,
+      });
+
+      if (policyError) {
+        return buildBlockedPolicyResponse(ctx, candidate, policyError);
+      }
+      const fastBody = decoded.geminiStreamJsonArray
+        ? encodeGeminiJsonArrayStream(outChunks)
+        : concatChunks(outChunks);
+      return {
+        kind: "response",
+        response: new Response(fastBody as BodyInit, { status: 200, headers }),
+      };
+    } catch (error) {
+      return handlePreFirstByteError({
+        error,
+        ctx,
+        accounting,
+        candidate,
+        attemptStartedAtMs,
+        fallbackMessage: "Upstream stream error",
+      });
+    }
+  }
+
+  const upstreamBody = fastResult.response.body;
+  if (!upstreamBody) {
+    return {
+      kind: "retry",
+      status: 502,
+      code: "empty_upstream_stream",
+      message: "Upstream returned an empty stream body",
+      reason: "stream_error",
+    };
+  }
+
+  const reader = upstreamBody.getReader();
+  const readGuard = createStreamReadGuard({
+    reader,
+    clientSignal: ctx.clientSignal,
+    drainSignal: ctx.drainSignal,
+    abortUpstream,
+  });
+  const initialOutChunks: Uint8Array[] = [];
+  const terminalChunks = createTerminalBuffer();
+  let upstreamDone = false;
+  let sawFirstByte = false;
+  let ttftMs = 0;
+
+  const consumeInitialEventsSync = (events: readonly SSEEvent[]): void => {
+    for (let i = 0; i < events.length; i++) {
+      const frame = providerStream.consume(events[i]!, !sawFirstByte);
+      const hold = frame.terminal || providerStream.holdTerminal;
+      let produced = false;
+      const chunks = frame.chunks;
+      for (let j = 0; j < chunks.length; j++) {
+        const chunk = chunks[j]!;
+        if (hold) {
+          terminalChunks.push(chunk);
+        } else {
+          initialOutChunks.push(chunk);
+          produced = true;
+        }
+      }
+      if (
+        !sawFirstByte &&
+        (produced || frame.hasTargetContent || frame.hasTargetText || chunks.length > 0)
+      ) {
+        sawFirstByte = true;
+        ttftMs = performance.now() - attemptStartedAtMs;
+      }
+    }
+  };
+
+  const consumeInitialEventsAsync = async (events: readonly SSEEvent[]): Promise<void> => {
+    for (let i = 0; i < events.length; i++) {
+      const frame = providerStream.consume(events[i]!, !sawFirstByte);
+      const hold = frame.terminal || providerStream.holdTerminal;
+      let produced = false;
+      const chunks = frame.chunks;
+      for (let j = 0; j < chunks.length; j++) {
+        const chunk = chunks[j]!;
+        if (hold) {
+          terminalChunks.push(chunk);
+        } else {
+          const processed = await policy.consumeChunk(chunk, false);
+          for (let k = 0; k < processed.length; k++) {
+            initialOutChunks.push(processed[k]!);
+            produced = true;
+          }
+        }
+      }
+      if (!sawFirstByte && produced) {
+        sawFirstByte = true;
+        ttftMs = performance.now() - attemptStartedAtMs;
+      }
+    }
+  };
+
+  try {
+    const firstByteDeadlineMs = performance.now() + deps.config.firstContentTimeoutMs;
+    while (!sawFirstByte) {
+      const remainingMs = firstByteDeadlineMs - performance.now();
+      if (remainingMs <= 0) {
+        const timeoutErr = new ModelError(
+          504,
+          "first_content_timeout",
+          "Upstream first content timeout",
+        );
+        abortUpstream?.(timeoutErr);
+        throw timeoutErr;
+      }
+      const readRes = await readGuard.read(Math.max(1, Math.ceil(remainingMs)));
+      if (readRes.done) {
+        upstreamDone = true;
+        const { events, error } = decoder.read(EMPTY_BYTES, true);
+        if (error) throw error;
+        if (policyActive) await consumeInitialEventsAsync(events);
+        else consumeInitialEventsSync(events);
+        break;
+      }
+      const { events, error } = decoder.read(readRes.value, false);
+      if (error) throw error;
+      if (policyActive) await consumeInitialEventsAsync(events);
+      else consumeInitialEventsSync(events);
+    }
+
+    if (upstreamDone) {
+      readGuard.dispose();
+      if (decoder.incomplete) {
+        throw new ModelError(502, "stream_interrupted", "Upstream ended with incomplete frame");
+      }
+      providerStream.assertComplete();
+      const usage = resolveStreamUsage({
+        providerStream,
+        estimatedInputTokens,
+        completedCleanly: true,
+        deliveredAnyContent:
+          providerStream.hasTargetOutput || initialOutChunks.length > 0 || policy.hasPending,
+      });
+      let policyError: PolicyBlockError | null = null;
+      try {
+        const finalized = providerStream.finalize(usage);
+        terminalChunks.push(...finalized);
+        if (!policyActive) {
+          for (const chunk of terminalChunks) {
+            initialOutChunks.push(chunk);
+          }
+        } else {
+          for (const chunk of terminalChunks) {
+            for (const processed of await policy.consumeChunk(chunk, true)) {
+              initialOutChunks.push(processed);
+            }
+          }
+          for (const flushed of await policy.finalize(ctx.clientSignal)) {
+            initialOutChunks.push(flushed);
+          }
+        }
+      } catch (err) {
+        if (err instanceof PolicyBlockError) policyError = err;
+        else throw err;
+      }
+      reader.releaseLock();
+
+      const latencyMs = performance.now() - attemptStartedAtMs;
+      const effectiveTtft = ttftMs > 0 ? ttftMs : latencyMs;
+      const settled = await accounting.settleSuccess({
+        candidate,
+        primaryCandidate,
+        usage,
+        latencyMs,
+        ttftMs: effectiveTtft,
+        responseId: responseId.value,
+        ...(policyError ? { errorCode: policyError.code } : {}),
+      });
+      const outTokens = Number(usage.output_tokens ?? 0);
+      deps.router.recordKeySuccess(candidate.channelKey.id);
+      deps.router.recordChannelSuccess(
+        candidate.route.channelId,
+        effectiveTtft,
+        outTokens,
+        latencyMs,
+      );
+      deps.metrics.recordTtft(effectiveTtft);
+
+      const finalStatus = policyError ? policyError.status : 200;
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: finalStatus,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(effectiveTtft)),
+        retry_kind: null,
+        error_code: policyError ? policyError.code : null,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: finalStatus,
+        durationMs: performance.now() - requestStartedAtMs,
+        ttftMs: effectiveTtft,
+        errorCode: policyError ? policyError.code : null,
+        errorMessage: policyError ? policyError.message : null,
+        responseId: responseId.value,
+      });
+
+      if (policyError) {
+        return buildBlockedPolicyResponse(ctx, candidate, policyError);
+      }
+      const doneBody = decoded.geminiStreamJsonArray
+        ? encodeGeminiJsonArrayStream(initialOutChunks)
+        : concatChunks(initialOutChunks);
+      return {
+        kind: "response",
+        response: new Response(doneBody as BodyInit, {
+          status: 200,
+          headers,
+        }),
+      };
+    }
+  } catch (error) {
+    readGuard.dispose();
+    await reader.cancel().catch(() => undefined);
+    try {
+      reader.releaseLock();
+    } catch {}
+    if (policyActive) {
+      await policy.cancelPending().catch(() => undefined);
+    }
+    if (error instanceof PolicyBlockError && !accounting.isFinalized) {
+      const latencyMs = performance.now() - attemptStartedAtMs;
+      const usage = resolveStreamUsage({
+        providerStream,
+        estimatedInputTokens,
+        completedCleanly: false,
+        deliveredAnyContent: true,
+      });
+      const settled = await accounting.settleSuccess({
+        candidate,
+        primaryCandidate,
+        usage,
+        latencyMs,
+        ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
+        responseId: responseId.value,
+        errorCode: error.code,
+      });
+      deps.router.recordKeySuccess(candidate.channelKey.id);
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: error.status,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(ttftMs > 0 ? ttftMs : latencyMs)),
+        retry_kind: null,
+        error_code: error.code,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: error.status,
+        durationMs: performance.now() - requestStartedAtMs,
+        ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
+        errorCode: error.code,
+        errorMessage: error.message,
+        responseId: responseId.value,
+      });
+      return buildBlockedPolicyResponse(ctx, candidate, error);
+    }
+    return handlePreFirstByteError({
+      error,
+      ctx,
+      accounting,
+      candidate,
+      attemptStartedAtMs,
+      fallbackMessage: "Upstream stream failed before first byte",
+    });
+  }
+
+  readGuard.pause();
+
+  return {
+    kind: "response",
+    response: createConversationReadableStream({
+      deps,
+      accounting,
+      candidate,
+      primaryCandidate,
+      requestId: ctx.requestId,
+      organizationId: ctx.apiKey.organizationId,
+      operation: targetProtocol,
+      estimatedInputTokens,
+      requestStartedAtMs,
+      attemptStartedAtMs,
+      ttftMs,
+      clientSignal: ctx.clientSignal,
+      drainSignal: ctx.drainSignal,
+      handoffStreamLifecycle: ctx.handoffStreamLifecycle,
+      attempts: ctx.attempts,
+      recordRequestLog: ctx.recordRequestLog,
+      reader,
+      readGuard,
+      decoder,
+      providerStream,
+      policy,
+      initialOutChunks,
+      terminalChunks,
+      responseId,
+      headers,
+      geminiStreamJsonArray: decoded.geminiStreamJsonArray === true,
+    }),
+  };
+}
+
+export function handleStreamResponse(input: HandleStreamInput): Promise<AttemptResult> {
+  if (isConversationalOperation(input.ctx.decoded.operation)) {
+    return handleConversationStream(input);
+  }
+  return handleRelayStream(input);
 }

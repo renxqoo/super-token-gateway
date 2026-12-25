@@ -1,223 +1,88 @@
 import { useId, useMemo, useState } from 'react'
+import { useCurrencyRegistry } from '@gateway/console-ui/lib/currency-registry'
+import { formatDateTime } from '@gateway/console-ui/lib/datetime'
+import { type CurrencyCatalog } from '@gateway/console-ui/lib/money'
+import { cn } from '@gateway/console-ui/lib/utils'
+import { usageBucketLayout, type SettlementCurrency } from '@gateway/kernel'
+import { type UsageChartPoint } from '@/api/billing'
 import {
-  dailyUsageBuckets,
-  hourlyUsageBuckets,
-  usageBucketLayout,
-  sumUsageTokenCounts,
-  totalUsageTokens,
-} from '@gateway/kernel'
-import { type UsageTimeseriesPoint } from '@/api/billing'
-import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal } from '@/lib/money'
-import { cn } from '@/lib/utils'
-
-type ChartMetric = 'spend' | 'requests' | 'tokens'
-
-const labels: Record<ChartMetric, string> = {
-  spend: '消费金额',
-  requests: '请求数',
-  tokens: 'Token 用量',
-}
-
-function pointMetric(point: UsageTimeseriesPoint, metric: ChartMetric) {
-  if (metric === 'requests') return point.request_count
-  if (metric === 'tokens') return Number(totalUsageTokens(point))
-  const value = Number(point.customer_decimal)
-  return Number.isFinite(value) ? value : 0
-}
-
-function formatValue(
-  point: UsageTimeseriesPoint,
-  metric: ChartMetric,
-  currency: string
-) {
-  if (metric === 'spend')
-    return atomsToDecimal(point.customer_atoms) + ' ' + currency
-  if (metric === 'tokens')
-    return totalUsageTokens(point).toLocaleString('zh-CN')
-  return point.request_count.toLocaleString('zh-CN')
-}
-
-function combineUsage(
-  left: UsageTimeseriesPoint,
-  right: UsageTimeseriesPoint
-): UsageTimeseriesPoint {
-  const customer_atoms = (
-    BigInt(left.customer_atoms) + BigInt(right.customer_atoms)
-  ).toString()
-  return {
-    ...left,
-    ...sumUsageTokenCounts(left, right),
-    customer_atoms,
-    customer_decimal: atomsToDecimal(customer_atoms),
-    request_count: left.request_count + right.request_count,
-  }
-}
-
-function formatAxisTick(value: number, metric: ChartMetric) {
-  if (value === 0) return '0'
-  if (metric === 'spend') {
-    if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
-    if (value >= 10) return value.toFixed(1)
-    if (value >= 1) return value.toFixed(2)
-    return Number(value.toPrecision(2)).toString()
-  }
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
-  return String(Math.round(value))
-}
-
-function niceAxisMax(rawMax: number, metric: ChartMetric) {
-  if (rawMax <= 0) return metric === 'spend' ? 1 : 4
-  const exp = Math.floor(Math.log10(rawMax))
-  const mag = 10 ** exp
-  const norm = rawMax / mag
-  const step =
-    norm <= 1
-      ? 1
-      : norm <= 1.2
-        ? 1.2
-        : norm <= 2
-          ? 2
-          : norm <= 4
-            ? 4
-            : norm <= 8
-              ? 8
-              : 10
-  return step * mag
-}
-
-function buildMonotonePath(
-  coords: Array<{ x: number; y: number }>,
-  yFloor: number
-) {
-  if (coords.length === 0) return ''
-  if (coords.length === 1)
-    return `M ${coords[0]!.x.toFixed(2)} ${coords[0]!.y.toFixed(2)}`
-  const n = coords.length
-  const dx: number[] = []
-  const dy: number[] = []
-  const slopes: number[] = []
-  for (let i = 0; i < n - 1; i++) {
-    const dxi = coords[i + 1]!.x - coords[i]!.x
-    const dyi = coords[i + 1]!.y - coords[i]!.y
-    dx.push(dxi)
-    dy.push(dyi)
-    slopes.push(dxi === 0 ? 0 : dyi / dxi)
-  }
-  const tangents = new Array<number>(n).fill(0)
-  tangents[0] = slopes[0] ?? 0
-  tangents[n - 1] = slopes[n - 2] ?? 0
-  for (let i = 1; i < n - 1; i++) {
-    const prev = slopes[i - 1]!
-    const next = slopes[i]!
-    if (prev * next <= 0) {
-      tangents[i] = 0
-    } else {
-      tangents[i] = (prev + next) / 2
-    }
-  }
-  for (let i = 0; i < n - 1; i++) {
-    const m = slopes[i]!
-    if (m === 0) {
-      tangents[i] = 0
-      tangents[i + 1] = 0
-    } else {
-      const a = tangents[i]! / m
-      const b = tangents[i + 1]! / m
-      const h = Math.hypot(a, b)
-      if (h > 3) {
-        const scale = 3 / h
-        tangents[i] = scale * a * m
-        tangents[i + 1] = scale * b * m
-      }
-    }
-  }
-  let d = `M ${coords[0]!.x.toFixed(2)} ${coords[0]!.y.toFixed(2)}`
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = coords[i]!
-    const p1 = coords[i + 1]!
-    const step = dx[i]! / 3
-    const cp1y = Math.min(yFloor, p0.y + tangents[i]! * step)
-    const cp2y = Math.min(yFloor, p1.y - tangents[i + 1]! * step)
-    d += ` C ${(p0.x + step).toFixed(2)} ${cp1y.toFixed(2)}, ${(p1.x - step).toFixed(2)} ${cp2y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`
-  }
-  return d
-}
-
-function emptyPoint(bucket: string): UsageTimeseriesPoint {
-  return {
-    bucket,
-    request_count: 0,
-    input_tokens: 0,
-    output_tokens: 0,
-    cached_input_tokens: 0,
-    reasoning_tokens: 0,
-    customer_atoms: '0',
-    customer_decimal: '0',
-  }
-}
-
-function buildContinuousSeries(
-  items: UsageTimeseriesPoint[],
-  granularity: 'day' | 'hour'
-): { points: UsageTimeseriesPoint[]; singleLocalDay: boolean } {
-  const { buckets, singleLocalDay } =
-    granularity === 'hour'
-      ? hourlyUsageBuckets(items)
-      : { buckets: dailyUsageBuckets(items), singleLocalDay: false }
-  if (buckets.length === 0) return { points: items, singleLocalDay }
-  const points = buckets.map(({ bucket, entries }) => {
-    const first = entries[0]
-    if (!first) return emptyPoint(bucket)
-    return entries.slice(1).reduce(combineUsage, { ...first, bucket })
-  })
-  return { points, singleLocalDay }
-}
-
-function shortLabel(
-  bucket: string,
-  granularity: 'day' | 'hour',
-  singleLocalDay: boolean
-) {
-  if (granularity === 'day') return bucket.slice(5, 10)
-  const local = formatDateTime(bucket)
-  return singleLocalDay ? local.slice(11, 16) : local.slice(5, 16)
-}
+  buildContinuousSeries,
+  buildMonotonePath,
+  chartMetricLabels,
+  combineUsage,
+  emptyChartPoint,
+  formatAxisTick,
+  formatChartValue,
+  niceAxisMax,
+  pointMetric,
+  shortChartLabel,
+  type ChartMetric,
+} from './usage-chart-series'
 
 export function UsageChart({
   items,
   currency,
   granularity,
+  currencies,
+  fromDay,
+  toDay,
 }: {
-  items: UsageTimeseriesPoint[]
-  currency: string
+  items: UsageChartPoint[]
+  currency: SettlementCurrency
   granularity: 'day' | 'hour'
+  currencies?: CurrencyCatalog
+  fromDay?: string
+  toDay?: string
 }) {
+  const storeByCode = useCurrencyRegistry()
+  const catalog = currencies ?? storeByCode
   const [metric, setMetric] = useState<ChartMetric>('spend')
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const gradientId = useId().replace(/:/g, '')
 
   const { points, singleLocalDay } = useMemo(
-    () => buildContinuousSeries(items, granularity),
-    [items, granularity]
+    () =>
+      buildContinuousSeries(
+        items,
+        granularity,
+        currency,
+        catalog,
+        fromDay,
+        toDay
+      ),
+    [items, granularity, currency, catalog, fromDay, toDay]
   )
 
   if (items.length === 0) {
     return (
-      <p className='py-8 text-center text-sm text-muted-foreground'>
-        当前时间范围内暂无调用数据。
-      </p>
+      <div className='space-y-1 py-8 text-center'>
+        <p className='text-sm text-[var(--text-muted)]'>
+          当前时间范围内暂无调用数据。
+        </p>
+        {granularity === 'day' && (
+          <p className='text-[11px] text-[var(--text-muted)]'>
+            {fromDay && toDay
+              ? `${fromDay} 至 ${toDay} · 按 UTC 自然日统计`
+              : '按 UTC 自然日统计'}
+          </p>
+        )}
+      </div>
     )
   }
 
-  const values = points.map((point) => pointMetric(point, metric))
+  const values = points.map((point) =>
+    pointMetric(point, metric, currency, catalog)
+  )
   const rawMax = Math.max(...values, 0)
   const yMax = niceAxisMax(rawMax, metric)
-  const total = formatValue(
-    items.reduce(combineUsage, emptyPoint('')),
+  const total = formatChartValue(
+    items.reduce(
+      (acc, next) => combineUsage(acc, next, currency, catalog),
+      emptyChartPoint('')
+    ),
     metric,
-    currency
+    currency,
+    catalog
   )
 
   const svgWidth = 1080
@@ -258,12 +123,21 @@ export function UsageChart({
   return (
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='text-xs text-muted-foreground'>
-          区间合计（{labels[metric]}）：
-          <strong className='font-mono text-sm text-foreground'>{total}</strong>
+        <div className='flex flex-wrap items-center gap-2'>
+          <div className='text-xs text-[var(--text-muted)]'>
+            区间合计（{chartMetricLabels[metric]}）：
+            <strong className='font-mono-tabular text-sm text-[var(--text-primary)]'>
+              {total}
+            </strong>
+          </div>
+          {granularity === 'day' && (
+            <span className='rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]'>
+              按 UTC 自然日统计
+            </span>
+          )}
         </div>
         <div
-          className='inline-flex items-center rounded-lg bg-muted p-0.5'
+          className='inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5'
           role='group'
           aria-label='图表指标'
         >
@@ -273,13 +147,13 @@ export function UsageChart({
               type='button'
               onClick={() => setMetric(item)}
               className={cn(
-                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                'rounded-md border border-transparent px-2.5 py-1 text-xs font-medium transition-colors',
                 metric === item
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
+                  ? 'border-[var(--tab-active-border)] bg-[var(--tab-active-bg)] font-semibold text-[var(--tab-active-text)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               )}
             >
-              {labels[item]}
+              {chartMetricLabels[item]}
             </button>
           ))}
         </div>
@@ -291,20 +165,27 @@ export function UsageChart({
       >
         {hovered && (
           <div
-            className='pointer-events-none absolute top-2 z-10 rounded-lg border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-xs'
+            className='pointer-events-none absolute top-2 z-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 text-xs text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop-blur-xs'
             style={{
               left: `${Math.min(72, Math.max(8, (hovered.x / svgWidth) * 100 - 10))}%`,
             }}
           >
-            <div className='font-medium text-foreground'>
-              {granularity === 'hour'
-                ? formatDateTime(hovered.point.bucket, true)
-                : hovered.point.bucket}
+            <div className='flex items-center gap-1.5 font-medium text-[var(--text-primary)]'>
+              <span>
+                {granularity === 'hour'
+                  ? formatDateTime(hovered.point.bucket, true)
+                  : hovered.point.bucket}
+              </span>
+              {granularity === 'day' && (
+                <span className='rounded bg-[var(--bg-surface-muted)] px-1 text-[10px] font-normal text-[var(--text-muted)]'>
+                  UTC
+                </span>
+              )}
             </div>
-            <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
-              {formatValue(hovered.point, metric, currency)}
+            <div className='font-mono-tabular mt-0.5 text-sm font-semibold text-[var(--chart-series-1)]'>
+              {formatChartValue(hovered.point, metric, currency, catalog)}
             </div>
-            <div className='mt-1 text-[11px] text-muted-foreground'>
+            <div className='mt-1 text-[11px] text-[var(--text-muted)]'>
               请求 {hovered.point.request_count} · 输入{' '}
               {BigInt(hovered.point.input_tokens).toLocaleString('zh-CN')} ·
               输出 {BigInt(hovered.point.output_tokens).toLocaleString('zh-CN')}
@@ -319,7 +200,7 @@ export function UsageChart({
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           className='h-60 w-full min-w-[520px] select-none'
           role='img'
-          aria-label={`${labels[metric]}趋势图`}
+          aria-label={`${chartMetricLabels[metric]}趋势图`}
         >
           <defs>
             <linearGradient
@@ -345,7 +226,9 @@ export function UsageChart({
                 x2={svgWidth - plotRight}
                 y1={tick.y}
                 y2={tick.y}
-                className={idx === 0 ? 'stroke-border' : 'stroke-border/60'}
+                stroke={
+                  idx === 0 ? 'var(--chart-grid-strong)' : 'var(--chart-grid)'
+                }
                 strokeDasharray={idx === 0 ? undefined : '3 3'}
                 strokeWidth={1}
               />
@@ -353,7 +236,8 @@ export function UsageChart({
                 x={plotLeft - 8}
                 y={tick.y + 4}
                 textAnchor='end'
-                className='fill-muted-foreground font-mono text-[11px]'
+                fill='var(--chart-axis-text)'
+                className='font-mono text-[11px]'
               >
                 {formatAxisTick(tick.value, metric)}
               </text>
@@ -405,7 +289,7 @@ export function UsageChart({
                     cx={item.x}
                     cy={item.y}
                     r={isHovered ? 4.5 : item.value > 0 ? 3.5 : 2.25}
-                    fill={isHovered ? 'var(--chart-1)' : 'var(--background)'}
+                    fill={isHovered ? 'var(--chart-1)' : 'var(--bg-surface)'}
                     stroke='var(--chart-1)'
                     strokeWidth={2}
                   />
@@ -421,9 +305,14 @@ export function UsageChart({
                           ? 'end'
                           : 'middle'
                     }
-                    className='fill-muted-foreground font-mono text-[11px]'
+                    fill='var(--chart-axis-text)'
+                    className='font-mono text-[11px]'
                   >
-                    {shortLabel(item.point.bucket, granularity, singleLocalDay)}
+                    {shortChartLabel(
+                      item.point.bucket,
+                      granularity,
+                      singleLocalDay
+                    )}
                   </text>
                 )}
                 <rect

@@ -1,12 +1,10 @@
-/// <reference types="vitest/config" />
 import path from 'path'
-import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import { playwright } from '@vitest/browser-playwright'
+import { defineConfig } from 'vitest/config'
 
-// https://vite.dev/config/
 export default defineConfig({
   plugins: [
     tanstackRouter({
@@ -17,6 +15,12 @@ export default defineConfig({
     tailwindcss(),
   ],
   server: {
+    headers: {
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    },
     proxy: {
       '/admin': {
         target: 'http://127.0.0.1:8093',
@@ -27,6 +31,47 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
+    },
+    dedupe: [
+      'react',
+      'react-dom',
+      '@tanstack/react-query',
+      '@tanstack/react-router',
+    ],
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-tanstack',
+              test: /node_modules[\\/]@tanstack[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-radix',
+              test: /node_modules[\\/]@radix-ui[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-icons',
+              test: /node_modules[\\/]lucide-react[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'vendor-forms',
+              test: /node_modules[\\/](?:zod|react-hook-form|@hookform|axios|zustand|date-fns)[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
     },
   },
   optimizeDeps: {
@@ -43,10 +88,7 @@ export default defineConfig({
       instances: [{ browser: 'chromium' }],
     },
     coverage: {
-      // include: ['src/**/*.{js,jsx,ts,tsx}'], // Uncomment to expand the report to all src/**/* so untested modules appear as 0% coverage.
       exclude: [
-        'src/components/ui/**',
-        'src/assets/**',
         'src/tanstack-table.d.ts',
         'src/routeTree.gen.ts',
         'src/test-utils/**',

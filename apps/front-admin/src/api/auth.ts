@@ -1,25 +1,79 @@
-import { type AdminUser } from '@/stores/auth-store'
+import {
+  useAuthStore,
+  type AdminSession,
+  type AdminSessionInfo,
+  type AdminUser,
+} from '@/stores/auth-store'
 import { http } from './client'
-import { type SessionResponse } from './http'
+import { segment } from './shared'
 
-type BootstrapInput = {
-  email: string
-  password: string
-  display_name: string
-  bootstrap_token: string
+export type AuthSessionResponse = {
+  user: AdminUser
+  session: AdminSessionInfo
 }
 
-type RegistrationToken = { registration_token: string; expires_at: string }
+export type UpdateMeInput = {
+  name?: string
+  current_password?: string
+  new_password?: string
+  revoke_other_sessions?: boolean
+}
+
+export type UpdateMeResponse = {
+  user: AdminUser
+  session: AdminSessionInfo
+  password_updated: boolean
+  revoked_other_sessions: number
+}
+
+export type ActiveSessionItem = {
+  id: string
+  audience: 'client' | 'admin'
+  ip: string | null
+  user_agent: string | null
+  current: boolean
+  expires_at: string
+  created_at: string
+}
+
+let inflightSessionProbe: Promise<AdminSession | null> | null = null
 
 export const authApi = {
   login: (body: { email: string; password: string }) =>
-    http.post<SessionResponse>('/auth/login', body),
+    http.post<AuthSessionResponse>('/auth/login', body),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
-  me: () => http.get<{ user: AdminUser }>('/auth/me'),
-  bootstrap: (body: BootstrapInput) =>
-    http.post<SessionResponse>('/auth/bootstrap', body),
-  changePassword: (body: { current_password: string; new_password: string }) =>
-    http.post<{ ok: boolean }>('/auth/change-password', body),
-  createRegistrationToken: (body: { email: string }) =>
-    http.post<RegistrationToken>('/auth/registration-token', body),
+  me: () => http.get<AuthSessionResponse>('/auth/me'),
+  updateMe: (body: UpdateMeInput) =>
+    http.patch<UpdateMeResponse>('/auth/me', body),
+  listSessions: () =>
+    http.get<{ items: ActiveSessionItem[] }>('/auth/sessions'),
+  revokeSession: (sessionId: string) =>
+    http.delete<{ revoked: boolean; session_id: string }>(
+      `/auth/sessions/${segment(sessionId)}`
+    ),
+  ensureSession: async (): Promise<AdminSession | null> => {
+    const state = useAuthStore.getState()
+    if (state.session) return state.session
+    if (state.hydrated) return null
+    if (!inflightSessionProbe) {
+      inflightSessionProbe = http
+        .get<AuthSessionResponse>('/auth/me')
+        .then((data) => {
+          const next: AdminSession = {
+            user: data.user,
+            session: data.session,
+          }
+          useAuthStore.getState().setSession(next)
+          return next
+        })
+        .catch(() => {
+          useAuthStore.getState().clear()
+          return null
+        })
+        .finally(() => {
+          inflightSessionProbe = null
+        })
+    }
+    return inflightSessionProbe
+  },
 }

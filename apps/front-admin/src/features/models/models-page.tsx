@@ -1,230 +1,284 @@
-import { useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
-import { type ColumnDef } from '@tanstack/react-table'
-import { catalogApi } from '@/api'
-import { Plus } from 'lucide-react'
-import { type AdaptiveRouting, type CatalogModel } from '@/api/catalog'
-import { billingUnitLabel } from '@/lib/money'
-import { ratesToRows } from '@/lib/pricing'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { CopyableText } from '@/components/display/copyable-text'
-import { StatusBadge } from '@/components/display/status-badge'
-import { SyncBadge } from '@/components/display/sync-badge'
-import { TagList } from '@/components/display/tag-list'
-import { PageLayout } from '@/components/page/page-layout'
-import {
-  ResourceTable,
-  RowActions,
-  type FilterField,
-} from '@/components/resource-table'
-import { optionLabel, routingStrategyOptions } from '@/features/shared/options'
-import { ModelDialog } from './model-dialog'
-
-const filters: FilterField[] = [
-  { key: 'search', label: '关键词（名称/模型/品牌）' },
-  {
-    key: 'is_public',
-    label: '市场公开',
-    options: [
-      { value: 'true', label: '公开' },
-      { value: 'false', label: '隐藏' },
-    ],
-  },
-  {
-    key: 'enabled',
-    label: '启用状态',
-    options: [
-      { value: 'true', label: '启用' },
-      { value: 'false', label: '停用' },
-    ],
-  },
-]
-
-function formatTokenBound(value: number | null) {
-  if (value === null) return '—'
-  if (value >= 1_000_000)
-    return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`
-  if (value >= 1_000) return `${Math.round(value / 1_000)}K`
-  return String(value)
-}
-
-function adaptiveLabel(value: AdaptiveRouting) {
-  if (value === false) return '已关闭'
-  if (!value) return '平台默认'
-  return value.mode === 'active' ? '已启用' : '仅观察'
-}
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearch } from '@tanstack/react-router'
+import { catalogApi, channelsApi } from '@/api'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
+import { Badge } from '@gateway/console-ui/ui/badge'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Plus, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+import { type AdminModel, type ModelRoute } from '@/api/catalog'
+import { describeError } from '@/lib/api-error'
+import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
+import { ModelFormDialog, RouteFormDialog } from './model-dialogs'
+import { ModelOnboardingSheet } from './model-onboarding-sheet'
+import { ModelRoutesTab } from './model-routes-tab'
+import { ModelsCatalogTab } from './models-catalog-tab'
 
 export function ModelsPage() {
-  const navigate = useNavigate()
-  const [creating, setCreating] = useState(false)
-  const [editing, setEditing] = useState<CatalogModel | null>(null)
+  const queryClient = useQueryClient()
+  const rawSearch = useSearch({ strict: false }) as { tab?: string; q?: string }
+  const isRoutesTab = rawSearch.tab === 'routes'
+  const urlQuery = rawSearch.q ?? ''
 
-  const columns: ColumnDef<CatalogModel>[] = [
-    { accessorKey: 'displayName', header: '显示名称' },
-    {
-      accessorKey: 'name',
-      header: '模型名称',
-      cell: ({ row }) => (
-        <CopyableText value={row.original.name} label={row.original.name} />
-      ),
+  const [syncedUrlQuery, setSyncedUrlQuery] = useState(urlQuery)
+  const [modelSearch, setModelSearch] = useState(urlQuery)
+  if (urlQuery !== syncedUrlQuery) {
+    setSyncedUrlQuery(urlQuery)
+    setModelSearch(urlQuery)
+  }
+  const [familyFilter, setFamilyFilter] = useState('ALL')
+  const [routeModelFilter, setRouteModelFilter] = useState('all')
+  const [routeChannelFilter, setRouteChannelFilter] = useState('all')
+
+  const [modelDialogOpen, setModelDialogOpen] = useState(false)
+  const [editingModel, setEditingModel] = useState<AdminModel | null>(null)
+  const [deletingModel, setDeletingModel] = useState<AdminModel | null>(null)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
+
+  const [routeDialogOpen, setRouteDialogOpen] = useState(false)
+  const [editingRoute, setEditingRoute] = useState<ModelRoute | null>(null)
+  const [deletingRoute, setDeletingRoute] = useState<ModelRoute | null>(null)
+
+  const modelsQuery = useQuery({
+    queryKey: ['admin-models'],
+    queryFn: () => catalogApi.listModels(),
+  })
+  const channelsQuery = useQuery({
+    queryKey: ['admin-channels'],
+    queryFn: () => channelsApi.list(),
+  })
+  const routesQuery = useQuery({
+    queryKey: ['admin-routes', routeModelFilter, routeChannelFilter],
+    queryFn: () =>
+      catalogApi.listRoutes({
+        ...(routeModelFilter !== 'all' ? { model_id: routeModelFilter } : {}),
+        ...(routeChannelFilter !== 'all'
+          ? { channel_id: routeChannelFilter }
+          : {}),
+      }),
+  })
+
+  const models = useMemo(
+    () => modelsQuery.data?.items ?? [],
+    [modelsQuery.data?.items]
+  )
+  const channels = useMemo(
+    () => channelsQuery.data?.items ?? [],
+    [channelsQuery.data?.items]
+  )
+  const routesCount = routesQuery.data?.items.length ?? 0
+
+  const modelMap = useMemo(
+    () => new Map(models.map((item) => [item.id, item])),
+    [models]
+  )
+  const channelMap = useMemo(
+    () => new Map(channels.map((item) => [item.id, item])),
+    [channels]
+  )
+
+  const deleteModelMutation = useMutation({
+    mutationFn: (id: string) => catalogApi.deleteModel(id),
+    onSuccess: () => {
+      toast.success('模型已删除')
+      setDeletingModel(null)
+      void queryClient.invalidateQueries({ queryKey: ['admin-models'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-routes'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-versions'],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-overrides'],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-channel-health-summary'],
+      })
     },
-    { accessorKey: 'providerBrand', header: '品牌' },
-    {
-      id: 'specs',
-      header: '上下文 / 输出',
-      cell: ({ row }) =>
-        `${formatTokenBound(row.original.contextLength)} / ${formatTokenBound(row.original.maxOutputTokens)}`,
+    onError: (err) => toast.error(describeError(err).message),
+  })
+
+  const toggleRouteMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      catalogApi.updateRoute(id, { enabled }),
+    onSuccess: () => {
+      toast.success('路由状态已更新')
+      void queryClient.invalidateQueries({ queryKey: ['admin-routes'] })
     },
-    {
-      id: 'listPrice',
-      header: '市场展示价',
-      cell: ({ row }) => {
-        const rows = row.original.marketPrice?.rates
-          ? ratesToRows(row.original.marketPrice.rates)
-          : []
-        const unit = billingUnitLabel(row.original.marketPrice?.currency ?? '')
-        if (rows.length === 0)
-          return (
-            <span className='text-xs text-muted-foreground'>
-              {row.original.marketPriceTemplateName ?? '—'}
-            </span>
-          )
-        return (
-          <div className='space-y-0.5 text-xs tabular-nums'>
-            {row.original.marketPriceTemplateName && (
-              <div className='font-medium'>
-                {row.original.marketPriceTemplateName}
-              </div>
-            )}
-            {rows.slice(0, 2).map((item) => (
-              <div key={item.dimension} className='text-muted-foreground'>
-                {item.dimension}：{item.price} {unit} / {item.per}
-              </div>
-            ))}
-          </div>
-        )
-      },
+    onError: (err) => toast.error(describeError(err).message),
+  })
+
+  const deleteRouteMutation = useMutation({
+    mutationFn: (id: string) => catalogApi.deleteRoute(id),
+    onSuccess: () => {
+      toast.success('路由已删除')
+      setDeletingRoute(null)
+      void queryClient.invalidateQueries({ queryKey: ['admin-routes'] })
     },
-    {
-      accessorKey: 'operations',
-      header: '操作类型',
-      cell: ({ row }) => <TagList values={row.original.operations} />,
-    },
-    {
-      accessorKey: 'routingStrategy',
-      header: '路由策略',
-      cell: ({ row }) =>
-        optionLabel(routingStrategyOptions, row.original.routingStrategy),
-    },
-    {
-      accessorKey: 'adaptiveRouting',
-      header: '自适应路由',
-      cell: ({ row }) => adaptiveLabel(row.original.adaptiveRouting),
-    },
-    {
-      accessorKey: 'enabled',
-      header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge domain='enabled' value={row.original.enabled} />
-      ),
-    },
-    {
-      accessorKey: 'enabledRouteCount',
-      header: '路由配置',
-      cell: ({ row }) =>
-        !row.original.enabled ? (
-          '模型已停用'
-        ) : row.original.enabledRouteCount === 0 ? (
-          <Link
-            to='/models'
-            search={{ tab: 'routes', model_name: row.original.name } as never}
-            className='underline'
-          >
-            待接入 · 配置路由
-          </Link>
-        ) : row.original.enabledRouteCount === undefined ? (
-          '—'
-        ) : (
-          <Link
-            to='/models'
-            search={{ tab: 'routes', model_name: row.original.name } as never}
-            className='text-primary underline-offset-4 hover:underline'
-          >
-            {row.original.enabledRouteCount} 条启用路由
-          </Link>
-        ),
-    },
-    {
-      accessorKey: 'isPublic',
-      header: '市场',
-      cell: ({ row }) =>
-        row.original.isPublic
-          ? row.original.enabledRouteCount === 0
-            ? '待路由就绪后公开'
-            : '公开'
-          : '隐藏',
-    },
-    {
-      accessorKey: 'syncStatus',
-      header: '同步',
-      cell: ({ row }) => (
-        <div className='space-y-1'>
-          <SyncBadge row={row.original} />
-          {row.original.pendingReleaseId && (
-            <Badge variant='outline'>发布中</Badge>
-          )}
-        </div>
-      ),
-    },
-    {
-      id: 'actions',
-      cell: ({ row }) => {
-        const model = row.original
-        return (
-          <RowActions
-            actions={[
-              {
-                label: '编辑',
-                disabled: !!model.pendingReleaseId,
-                onSelect: () => setEditing(model),
-              },
-              {
-                label: '调整流量',
-                onSelect: () =>
-                  void navigate({
-                    to: '/models',
-                    search: { tab: 'releases', model: model.name } as never,
-                  }),
-              },
-            ]}
-          />
-        )
-      },
-    },
-  ]
+    onError: (err) => toast.error(describeError(err).message),
+  })
 
   return (
-    <PageLayout
-      title='模型'
-      description='管理模型信息、市场展示价和路由策略。'
-      actions={
-        <Button onClick={() => setCreating(true)}>
-          <Plus /> 新建模型
-        </Button>
-      }
-    >
-      <ResourceTable
-        resource='models'
-        fetchPage={catalogApi.listModels}
-        columns={columns}
-        filters={filters}
-        getRowId={(model) => model.name}
+    <>
+      <TabbedPageLayout
+        title='模型与路由'
+        description='管理对外公开模型目录、操作白名单、上下文窗口与上游渠道多路路由。'
+        defaultTab='models'
+        actions={
+          <>
+            <Button
+              type='button'
+              variant={onboardingOpen ? 'soft' : 'outline'}
+              disabled={channels.length === 0}
+              onClick={() => setOnboardingOpen(true)}
+            >
+              <Sparkles className='size-4 text-[var(--brand-text)]' />
+              一键发现批量上架
+            </Button>
+            {isRoutesTab ? (
+              <Button
+                disabled={models.length === 0 || channels.length === 0}
+                onClick={() => {
+                  setEditingRoute(null)
+                  setRouteDialogOpen(true)
+                }}
+              >
+                <Plus className='size-4' /> 新建路由
+              </Button>
+            ) : (
+              <Button
+                onClick={() => {
+                  setEditingModel(null)
+                  setModelDialogOpen(true)
+                }}
+              >
+                <Plus className='size-4' /> 新建模型
+              </Button>
+            )}
+          </>
+        }
+        tabs={[
+          {
+            value: 'models',
+            label: '模型目录',
+            badge: (
+              <Badge
+                variant={!isRoutesTab ? 'brand' : 'secondary'}
+                className='font-mono-tabular px-1.5 py-0 text-[11px]'
+              >
+                {models.length}
+              </Badge>
+            ),
+            content: (
+              <ModelsCatalogTab
+                modelsQuery={modelsQuery}
+                familyFilter={familyFilter}
+                onFamilyFilterChange={setFamilyFilter}
+                modelSearch={modelSearch}
+                onModelSearchChange={setModelSearch}
+                editingModelId={
+                  modelDialogOpen ? (editingModel?.id ?? null) : null
+                }
+                onEditModel={(item) => {
+                  setEditingModel(item)
+                  setModelDialogOpen(true)
+                }}
+                onDeleteModel={setDeletingModel}
+              />
+            ),
+          },
+          {
+            value: 'routes',
+            label: '模型路由',
+            badge: (
+              <Badge
+                variant={isRoutesTab ? 'brand' : 'secondary'}
+                className='font-mono-tabular px-1.5 py-0 text-[11px]'
+              >
+                {routesCount}
+              </Badge>
+            ),
+            content: (
+              <ModelRoutesTab
+                routesQuery={routesQuery}
+                models={models}
+                channels={channels}
+                modelMap={modelMap}
+                channelMap={channelMap}
+                routeModelFilter={routeModelFilter}
+                onRouteModelFilterChange={setRouteModelFilter}
+                routeChannelFilter={routeChannelFilter}
+                onRouteChannelFilterChange={setRouteChannelFilter}
+                togglePending={toggleRouteMutation.isPending}
+                onToggleRoute={(id, enabled) =>
+                  toggleRouteMutation.mutate({ id, enabled })
+                }
+                onEditRoute={(route) => {
+                  setEditingRoute(route)
+                  setRouteDialogOpen(true)
+                }}
+                onDeleteRoute={setDeletingRoute}
+              />
+            ),
+          },
+        ]}
       />
-      {creating && <ModelDialog onClose={() => setCreating(false)} />}
-      {editing && (
-        <ModelDialog model={editing} onClose={() => setEditing(null)} />
+
+      {onboardingOpen && (
+        <ModelOnboardingSheet
+          open={onboardingOpen}
+          onClose={() => setOnboardingOpen(false)}
+          channels={channels}
+        />
       )}
-    </PageLayout>
+
+      {modelDialogOpen && (
+        <ModelFormDialog
+          key={editingModel?.id ?? 'new'}
+          open={modelDialogOpen}
+          onClose={() => setModelDialogOpen(false)}
+          model={editingModel}
+        />
+      )}
+
+      {routeDialogOpen && (
+        <RouteFormDialog
+          key={editingRoute?.id ?? 'new'}
+          open={routeDialogOpen}
+          onClose={() => setRouteDialogOpen(false)}
+          route={editingRoute}
+          models={models}
+          channels={channels}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deletingModel)}
+        onOpenChange={(open) => !open && setDeletingModel(null)}
+        title='删除模型'
+        desc={`确定删除模型「${deletingModel?.public_id ?? ''}」？关联的路由与定价版本也将受影响。`}
+        cancelBtnText='取消'
+        confirmText='确认删除'
+        destructive
+        isLoading={deleteModelMutation.isPending}
+        handleConfirm={() =>
+          deletingModel && deleteModelMutation.mutate(deletingModel.id)
+        }
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingRoute)}
+        onOpenChange={(open) => !open && setDeletingRoute(null)}
+        title='删除模型路由'
+        desc={`确定删除指向「${deletingRoute?.upstream_model_id ?? ''}」的路由？`}
+        cancelBtnText='取消'
+        confirmText='确认删除'
+        destructive
+        isLoading={deleteRouteMutation.isPending}
+        handleConfirm={() =>
+          deletingRoute && deleteRouteMutation.mutate(deletingRoute.id)
+        }
+      />
+    </>
   )
 }

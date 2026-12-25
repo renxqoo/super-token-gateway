@@ -1,164 +1,254 @@
-import { GatewayError } from "@gateway/contracts";
-import { Hono } from "hono";
+import { runUsageMonitorEvaluation } from "@gateway/billing";
+import {
+  GatewayError,
+  positiveAtomsSchema,
+  updateUsageMonitorFindingInputSchema,
+  usageMonitorFindingsQuerySchema,
+  type UsageMonitorFindingView,
+} from "@gateway/contracts";
+import type { Hono } from "hono";
 import { z } from "zod";
-import { recordAuditLog } from "../auth.ts";
-import { createConsoleDrizzle } from "../db/schema.ts";
-import { parseUsageMonitorPolicy } from "../usage-monitor/policy.ts";
-import { lockUsageMonitorWrites, suspendUsageTrends } from "../usage-monitor/store.ts";
-import { parseJsonBody, parseUuid, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import {
+  getClientIp,
+  parseJsonBody,
+  parseJsonField,
+  parseOptionalJsonBody,
+  parseQuery,
+  requireUuid,
+  sliceCursorPage,
+  TS_ISO_FMT,
+  TS_ISO_US_FMT,
+  writeAuditLog,
+} from "../http.ts";
+import { createSessionMiddleware } from "../security.ts";
+import { registerAdminOrgAllocationRoutes } from "./admin-org-allocations.ts";
 
-const disposition = z.enum(["OPEN", "ACKNOWLEDGED", "RESOLVED"]);
-const listingQuery = z
-  .strictObject({
-    limit: z.coerce.number().int().min(1).max(100).default(50),
-    disposition: disposition.optional(),
-    channel_id: z.uuid().optional(),
-    before_window: z.iso.datetime({ offset: true }).optional(),
-    before_id: z.uuid().optional(),
+const usageMonitorReplaySchema = z
+  .object({
+    now_ms: z.number().int().positive().optional(),
+    lookback_minutes: z.number().int().min(1).max(1_440).optional(),
+    error_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
+    spend_spike_multiplier: z.number().min(1).max(1_000).optional(),
+    spend_spike_min_atoms: positiveAtomsSchema.optional(),
+    high_reject_rate_bps: z.number().int().min(100).max(10_000).optional(),
+    high_reject_min_requests: z.number().int().min(1).max(1_000_000).optional(),
+    ip_block_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
   })
-  .refine((query) => (query.before_window === undefined) === (query.before_id === undefined));
+  .strict();
 
-const dispositionChange = z.strictObject({
-  revision: z.int().min(1).max(2_147_483_647),
-  disposition: z.enum(["ACKNOWLEDGED", "RESOLVED"]),
-  reason: z.string().trim().min(1).max(512),
-});
-
-const replayRequest = z
-  .strictObject({
-    policy_version: z.string().regex(/^[0-9a-f]{64}$/),
-    from: z.iso.datetime({ offset: true }),
-    to: z.iso.datetime({ offset: true }),
-  })
-  .refine(
-    ({ from, to }) =>
-      Date.parse(to) > Date.parse(from) && Date.parse(to) - Date.parse(from) <= 86_400_000,
-  );
-
-type FindingRow = {
-  id: string;
-  window_start: Date;
-  revision: number;
-  disposition: z.infer<typeof disposition>;
+type RawFindingRow = Omit<UsageMonitorFindingView, "metrics"> & {
+  metrics: Record<string, unknown> | string;
+  organization_name?: string | null | undefined;
+  organization_slug?: string | null | undefined;
+  organization_currency?: string | null | undefined;
+  organization_is_internal?: boolean | null | undefined;
+  api_key_name?: string | null | undefined;
+  api_key_prefix?: string | null | undefined;
+  cursor_created_at?: string | undefined;
 };
 
-const replayLimit = 288;
+function mapFindingRow(row: RawFindingRow) {
+  return {
+    id: row.id,
+    organization_id: row.organization_id,
+    ...(row.organization_name !== undefined ? { organization_name: row.organization_name } : {}),
+    ...(row.organization_slug !== undefined ? { organization_slug: row.organization_slug } : {}),
+    ...(row.organization_currency !== undefined
+      ? { organization_currency: row.organization_currency }
+      : {}),
+    ...(row.organization_is_internal !== undefined
+      ? { organization_is_internal: Boolean(row.organization_is_internal) }
+      : {}),
+    api_key_id: row.api_key_id,
+    ...(row.api_key_name !== undefined ? { api_key_name: row.api_key_name } : {}),
+    ...(row.api_key_prefix !== undefined ? { api_key_prefix: row.api_key_prefix } : {}),
+    rule_code: row.rule_code,
+    severity: row.severity,
+    status: row.status,
+    window_start: row.window_start,
+    window_end: row.window_end,
+    metrics: parseJsonField<Record<string, unknown>>(row.metrics, {}),
+    resolved_by_user_id: row.resolved_by_user_id,
+    resolved_at: row.resolved_at,
+    created_at: row.created_at,
+  };
+}
 
-export function createAdminUsageMonitorRoutes(deps: ConsoleDeps) {
-  const app = new Hono<ConsoleEnv>();
+export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
+  registerAdminOrgAllocationRoutes(app, deps);
 
-  app.get("/usage-monitor/findings", async (c) => {
-    const valid = listingQuery.safeParse(c.req.query());
-    if (!valid.success) throw new GatewayError(400, "validation_error", "Invalid findings query");
-    const { limit, before_window, before_id, disposition: state, channel_id } = valid.data;
-    const rows = await deps.db<FindingRow[]>`
-      SELECT id, policy_version, window_start, rule_key, channel_id, model, operation,
-        currency, evidence, matched, disposition, revision, created_at, observed_at
-      FROM public.usage_monitor_findings
-      WHERE (${state ?? null}::text IS NULL OR disposition = ${state ?? null})
-        AND (${channel_id ?? null}::uuid IS NULL OR channel_id = ${channel_id ?? null}::uuid)
-        AND (${before_window ?? null}::timestamptz IS NULL
-          OR (window_start, id) < (${before_window ?? null}::timestamptz, ${before_id ?? null}::uuid))
-      ORDER BY window_start DESC, id DESC LIMIT ${limit + 1}
-    `;
-    const data = rows.slice(0, limit);
-    const last = rows.length > limit ? data.at(-1) : undefined;
-    return c.json(
-      {
-        data,
-        next_cursor: last
-          ? { before_window: last.window_start.toISOString(), before_id: last.id }
-          : null,
-      },
-      200,
-      { "cache-control": "no-store" },
+  app.get("/admin/v1/usage-monitor/findings", requireAdmin, async (c) => {
+    const query = parseQuery(c, usageMonitorFindingsQuerySchema);
+    const includeInternal = query.include_internal === true;
+    const [rows, [countRow]] = await Promise.all([
+      deps.db<RawFindingRow[]>`
+        SELECT
+          f.id,
+          f.organization_id,
+          o.name AS organization_name,
+          o.slug AS organization_slug,
+          o.settlement_currency AS organization_currency,
+          coalesce(o.is_internal, false) AS organization_is_internal,
+          f.api_key_id,
+          k.name AS api_key_name,
+          k.key_prefix AS api_key_prefix,
+          f.rule_code,
+          f.severity,
+          f.status,
+          to_char(f.window_start AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_start,
+          to_char(f.window_end AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_end,
+          f.metrics,
+          f.resolved_by_user_id,
+          to_char(f.resolved_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS resolved_at,
+          to_char(f.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+          to_char(f.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
+        FROM public.usage_monitor_findings f
+        LEFT JOIN public.organizations o ON o.id = f.organization_id
+        LEFT JOIN public.api_keys k ON k.id = f.api_key_id
+        WHERE (${query.organization_id ?? null}::uuid IS NULL OR f.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
+          AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
+          AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
+          AND (
+            ${query.before_created_at ?? null}::timestamptz IS NULL
+            OR (f.created_at, f.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+          )
+        ORDER BY f.created_at DESC, f.id DESC
+        LIMIT ${query.limit + 1}
+      `,
+      deps.db<{ total: string }[]>`
+        SELECT count(*)::text AS total
+        FROM public.usage_monitor_findings f
+        LEFT JOIN public.organizations o ON o.id = f.organization_id
+        WHERE (${query.organization_id ?? null}::uuid IS NULL OR f.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
+          AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
+          AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
+      `,
+    ]);
+    const page = sliceCursorPage(
+      rows,
+      query.limit,
+      (last) => ({
+        before_created_at: last.cursor_created_at ?? last.created_at,
+        before_id: last.id,
+      }),
+      mapFindingRow,
     );
+    return c.json({
+      items: page.items,
+      next_cursor: page.nextCursor,
+      total: Number(countRow?.total ?? "0"),
+    });
   });
 
-  app.patch("/usage-monitor/findings/:id", async (c) => {
-    const id = parseUuid(c.req.param("id"), "id");
-    const body = await parseJsonBody(c, dispositionChange);
-    const actor = c.get("user");
-    const result = await deps.db.begin(async (tx) => {
-      const [row] = await tx<FindingRow[]>`
-        SELECT id, disposition, revision FROM public.usage_monitor_findings
-        WHERE id = ${id} FOR UPDATE
-      `;
-      if (!row) throw new GatewayError(404, "not_found", "Usage finding not found");
-      const previous = body.disposition === "ACKNOWLEDGED" ? "OPEN" : "ACKNOWLEDGED";
-      if (row.revision !== body.revision || row.disposition !== previous) {
-        throw new GatewayError(
-          409,
-          "conflict",
-          "Usage finding changed or disposition is not allowed",
-        );
+  app.patch("/admin/v1/usage-monitor/findings/:findingId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const findingId = requireUuid(c.req.param("findingId"), "findingId");
+    const input = await parseJsonBody(c, updateUsageMonitorFindingInputSchema);
+    const ip = getClientIp(c);
+
+    const finding = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [row] =
+        input.status === "RESOLVED"
+          ? await tx<RawFindingRow[]>`
+              UPDATE public.usage_monitor_findings
+              SET status = 'RESOLVED', resolved_by_user_id = ${auth.user.id}::uuid, resolved_at = now()
+              WHERE id = ${findingId}::uuid
+              RETURNING
+                id,
+                organization_id,
+                api_key_id,
+                rule_code,
+                severity,
+                status,
+                to_char(window_start AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_start,
+                to_char(window_end AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_end,
+                metrics,
+                resolved_by_user_id,
+                to_char(resolved_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS resolved_at,
+                to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+            `
+          : await tx<RawFindingRow[]>`
+              UPDATE public.usage_monitor_findings
+              SET status = 'ACKNOWLEDGED', resolved_by_user_id = NULL, resolved_at = NULL
+              WHERE id = ${findingId}::uuid
+              RETURNING
+                id,
+                organization_id,
+                api_key_id,
+                rule_code,
+                severity,
+                status,
+                to_char(window_start AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_start,
+                to_char(window_end AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_end,
+                metrics,
+                resolved_by_user_id,
+                to_char(resolved_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS resolved_at,
+                to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+            `;
+      if (!row) {
+        throw new GatewayError(404, "finding_not_found", "Usage monitor finding not found");
       }
-      const [updated] = await tx<FindingRow[]>`
-        UPDATE public.usage_monitor_findings
-        SET disposition = ${body.disposition}, revision = revision + 1
-        WHERE id = ${id} RETURNING id, disposition, revision
-      `;
-      await recordAuditLog(createConsoleDrizzle(tx), {
-        actor,
-        action: "admin.usage_monitor.disposition",
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: row.organization_id,
+        action: "usage_monitor_finding.update",
         targetType: "usage_monitor_finding",
-        targetId: id,
-        metadata: {
-          from: previous,
-          to: body.disposition,
-          reviewed_revision: body.revision,
-          reason: body.reason,
-        },
+        targetId: findingId,
+        payload: { status: input.status, rule_code: row.rule_code },
+        ip,
       });
-      return updated!;
+      return mapFindingRow(row);
     });
-    return c.json(result);
+    return c.json({ finding });
   });
 
-  app.post("/usage-monitor/replay", async (c) => {
-    if (!deps.config.usageMonitor) {
-      throw new GatewayError(409, "conflict", "Usage monitoring is disabled");
-    }
-    const body = await parseJsonBody(c, replayRequest);
-    const actor = c.get("user");
-    const scheduled = await deps.db.begin(async (tx) => {
-      await lockUsageMonitorWrites(tx);
-      const windows = await tx<{ window_start: string; policy: unknown }[]>`
-        SELECT window_start::text, policy FROM public.usage_monitor_windows
-        WHERE policy_version = ${body.policy_version} AND window_start >= ${body.from}::timestamptz
-          AND window_start < ${body.to}::timestamptz AND finalized_at IS NOT NULL
-          AND (NOT replay_requested OR (lease_token IS NOT NULL AND NOT lease_superseded))
-        ORDER BY window_start LIMIT ${replayLimit + 1} FOR UPDATE
-      `;
-      if (windows.length > replayLimit)
-        throw new GatewayError(422, "replay_limit", "Reduce replay range");
-      const first = windows[0];
-      if (!first) return 0;
-      const starts = windows.map((row) => row.window_start);
-      await tx`
-        UPDATE public.usage_monitor_windows
-        SET replay_requested = true, trend_refresh = false, next_attempt_at = statement_timestamp(),
-          lease_superseded = lease_token IS NOT NULL
-        WHERE policy_version = ${body.policy_version}
-          AND window_start = ANY(${starts}::timestamptz[])
-      `;
-      await suspendUsageTrends(
-        tx,
-        body.policy_version,
-        starts,
-        parseUsageMonitorPolicy(first.policy),
-      );
-      await recordAuditLog(createConsoleDrizzle(tx), {
-        actor,
-        action: "admin.usage_monitor.replay",
-        targetType: "usage_monitor_policy",
-        targetId: body.policy_version,
-        metadata: { from: body.from, to: body.to, scheduled: windows.length },
-      });
-      return windows.length;
+  app.post("/admin/v1/usage-monitor/replay", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseOptionalJsonBody(c, usageMonitorReplaySchema, {});
+    const summary = await runUsageMonitorEvaluation(deps.db, {
+      nowMs: input.now_ms,
+      lookbackMinutes: input.lookback_minutes,
+      errorBurstThreshold: input.error_burst_threshold,
+      spendSpikeMultiplier: input.spend_spike_multiplier,
+      spendSpikeMinAtoms: input.spend_spike_min_atoms
+        ? BigInt(input.spend_spike_min_atoms)
+        : undefined,
+      highRejectRateBps: input.high_reject_rate_bps,
+      highRejectMinRequests: input.high_reject_min_requests,
+      ipBlockBurstThreshold: input.ip_block_burst_threshold,
     });
-    return c.json({ scheduled }, 202);
+    const windowsEvaluated = summary.windowsEvaluated ?? 1;
+    await writeAuditLog(deps.db, {
+      actorUserId: auth.user.id,
+      action: "usage_monitor.replay",
+      targetType: "usage_monitor",
+      targetId: "global",
+      payload: {
+        window_start: summary.windowStart,
+        window_end: summary.windowEnd,
+        lookback_minutes: input.lookback_minutes ?? 1,
+        windows_evaluated: windowsEvaluated,
+        findings_created: summary.findingsCreated,
+      },
+      ip: getClientIp(c),
+    });
+    return c.json({
+      summary: {
+        window_start: summary.windowStart,
+        window_end: summary.windowEnd,
+        windows_evaluated: windowsEvaluated,
+        findings_created: summary.findingsCreated,
+        error_burst_findings: summary.errorBurstFindings,
+        spend_spike_findings: summary.spendSpikeFindings,
+        high_reject_rate_findings: summary.highRejectRateFindings,
+        ip_block_burst_findings: summary.ipBlockBurstFindings,
+      },
+    });
   });
-
-  return app;
 }

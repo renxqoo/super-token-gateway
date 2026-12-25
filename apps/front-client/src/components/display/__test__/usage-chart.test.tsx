@@ -53,7 +53,7 @@ it('symptom: the usage trend counts reasoning twice in total Tokens', async () =
           output_tokens: 5,
           cached_input_tokens: 3,
           reasoning_tokens: 2,
-          customer_atoms: '2000000000000000000',
+          customer_atoms: '2000000000',
           customer_decimal: '2',
         },
       ]}
@@ -67,6 +67,7 @@ it('symptom: the usage trend counts reasoning twice in total Tokens', async () =
     .element(screen.getByRole('img', { name: 'Token 用量趋势图' }))
     .toBeVisible()
 })
+
 it.each([
   {
     day: '2026-03-08',
@@ -161,7 +162,7 @@ it('symptom: the hourly chart omits returned usage outside its plotted window fr
 it.each(['1', '17'])(
   'symptom: a net spend of %s atoms disappears when a charge and refund nearly cancel',
   async (net) => {
-    const charge = 10n ** 37n
+    const charge = 10n ** 28n
     const items = [charge, BigInt(net) - charge].map((atoms, index) => ({
       bucket: '2026-12-0' + (index + 1),
       request_count: 1,
@@ -170,17 +171,14 @@ it.each(['1', '17'])(
       output_tokens: 0,
       reasoning_tokens: 0,
       customer_atoms: atoms.toString(),
-      customer_decimal:
-        index === 0
-          ? '10000000000000000000'
-          : '-9999999999999999999.' + (10n ** 18n - BigInt(net)).toString(),
+      customer_decimal: '0',
     }))
     const screen = await render(
       <UsageChart currency='USD' granularity='day' items={items} />
     )
     await expect
       .element(screen.getByText(/区间合计/))
-      .toHaveTextContent('0.' + net.padStart(18, '0') + ' USD')
+      .toHaveTextContent('$0.' + net.padStart(9, '0'))
   }
 )
 
@@ -190,7 +188,7 @@ it.each([
 ])('counts %s cache-write tokens exactly once', async (writes, total) => {
   const screen = await render(
     <UsageChart
-      currency='USD'
+      currency='POINTS'
       granularity='day'
       items={[
         {
@@ -211,4 +209,36 @@ it.each([
   await expect
     .element(screen.getByText(/区间合计/))
     .toHaveTextContent('区间合计（Token 用量）：' + total)
+})
+
+it('aligns daily chart across the full selected UTC window when fromDay and toDay are provided', async () => {
+  const screen = await render(
+    <UsageChart
+      currency='USD'
+      granularity='day'
+      fromDay='2026-11-22'
+      toDay='2026-12-21'
+      items={[
+        {
+          bucket: '2026-12-20',
+          request_count: 5,
+          input_tokens: 100,
+          output_tokens: 50,
+          cached_input_tokens: 0,
+          reasoning_tokens: 0,
+          customer_atoms: '1000000000',
+          customer_decimal: '1',
+        },
+      ]}
+    />
+  )
+  await expect.element(screen.getByText('按 UTC 自然日统计')).toBeVisible()
+  const chart = screen.getByRole('img', { name: '消费金额趋势图' })
+  const buckets = [...chart.element().querySelectorAll('rect')]
+  expect(buckets).toHaveLength(30)
+  await userEvent.hover(buckets[0]!)
+  await expect
+    .element(screen.getByText('2026-11-22', { exact: true }))
+    .toBeVisible()
+  await expect.element(screen.getByText('UTC', { exact: true })).toBeVisible()
 })

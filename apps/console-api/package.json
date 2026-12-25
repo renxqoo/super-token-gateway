@@ -6,12 +6,15 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@gateway/contracts": "workspace:*",
-    "@gateway/kernel": "workspace:*",
     "@gateway/ai": "workspace:*",
-    "@gateway/plugin-engine": "workspace:*",
-    "drizzle-orm": "0.45.4",
-    "hono": "4.13.17",
+    "@gateway/billing": "workspace:*",
+    "@gateway/contracts": "workspace:*",
+    "@gateway/db": "workspace:*",
+    "@gateway/kernel": "workspace:*",
+    "@gateway/payments": "workspace:*",
+    "@gateway/providers": "workspace:*",
+    "@gateway/runtime": "workspace:*",
+    "hono": "5.0.4",
     "zod": "4.6.7"
   }
 }

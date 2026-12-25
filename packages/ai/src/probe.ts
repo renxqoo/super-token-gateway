@@ -2,16 +2,12 @@ import { isMultipartOperation, type PreparedUpstreamRequest } from "./payload.ts
 import { isPlainObject, ModelError } from "./values/errors.ts";
 import { parseProviderJson } from "./protocol/json.ts";
 import { hasGeneratedResponseOutput } from "./protocol/review-response.ts";
-import {
-  classifyUpstreamErrorSubcode,
-  hasSseSubstantiveContent,
-  type SSEEvent,
-} from "./protocol/sse.ts";
+import { classifyUpstreamErrorSubcode, type SSEEvent } from "./protocol/sse.ts";
 import { countImageArtifacts } from "./provider/media.ts";
 import { createProviderRelayStream } from "./provider/relay-stream.ts";
 import { isProviderFailureResponse } from "./protocol/response.ts";
 import { createProviderStream } from "./provider/stream.ts";
-import { evaluateErrorRules, wasmProviderError } from "./provider/declarative.ts";
+import { evaluateErrorRules } from "./provider/declarative.ts";
 import { assertSafeRelativePath } from "./provider/guards.ts";
 import { isBinaryStreamContentType } from "./provider/stream-framing.ts";
 import { extractUpstreamTaskId, interpretAsyncTaskPoll } from "./provider/async-tasks.ts";
@@ -25,11 +21,7 @@ import type { Operation } from "./values/vocabulary.ts";
 import type { ProviderAdapterOverrides } from "./provider/config.ts";
 import { providerProbeSample } from "./provider/request.ts";
 import type { MergedProviderOverrides } from "./provider/request-config.ts";
-import {
-  hasWasmProviderHook,
-  type ResolvedProvider,
-  type WasmProviderHooks,
-} from "./provider/resolved.ts";
+import type { ResolvedProvider } from "./provider/resolved.ts";
 import {
   assertProviderDestination,
   compileProviderBinding,
@@ -80,10 +72,7 @@ export function resolveModelListProbe(
   resolved: ResolvedProvider,
   channel: ProviderAdapterOverrides | undefined,
 ) {
-  return (
-    channel?.model_list_probe ??
-    (resolved.kind === "DECLARATIVE" ? resolved.config.model_list_probe : undefined)
-  );
+  return channel?.model_list_probe ?? resolved.config.model_list_probe;
 }
 
 export async function planChannelProbe(
@@ -102,7 +91,7 @@ export async function planChannelProbe(
   });
   const auth = resolved.config.auth;
   const errorRules = binding.overrides.error_rules;
-  if (upstreamModel && resolved.kind === "DECLARATIVE") {
+  if (upstreamModel) {
     const operation = requestedOperation ?? plannedProtocol(binding, "chat", false) ?? "chat";
     if (
       isConversationalOperation(operation) &&
@@ -350,7 +339,6 @@ export async function planInferenceProbe(
   operation: Operation,
   signal: AbortSignal,
   options: {
-    wasmHooks?: WasmProviderHooks | undefined;
     stream?: boolean | undefined;
     sample?: Record<string, unknown> | undefined;
   } = {},
@@ -380,7 +368,6 @@ export async function planInferenceProbe(
     operation,
     isStream: streamed,
     signal,
-    ...(options.wasmHooks ? { wasmHooks: options.wasmHooks } : {}),
     clientBody:
       streamed && !isConversationalOperation(operation)
         ? { ...sample, ...(operation === "speech" ? { stream_format: "sse" } : { stream: true }) }
@@ -420,48 +407,20 @@ export async function planInferenceProbe(
         if (!isConversationalOperation(operation))
           return confirmsRelayStream(operation, prepared, binding, sample, status, signal, events);
         const source = prepared.upstreamProtocol ?? operation;
-        const plugin = Boolean(
-          options.wasmHooks && hasWasmProviderHook(binding.resolved, "adapt_stream_event"),
-        );
         const translator = createProviderStream({
-          source: plugin ? operation : source,
+          source,
           target: operation,
           model,
           upstreamStatus: status,
           usageDialect: prepared.usageDialect,
           overrides: prepared.mergedOverrides,
-          pluginUsage: plugin,
           includeChatUsage: false,
         });
-        let state = "";
         let receivedContent = false;
         for (const event of events) {
           signal.throwIfAborted();
-          if (!plugin) {
-            const frame = translator.consume(event, true);
-            receivedContent ||= frame.hasNewOutput === true;
-            continue;
-          }
-          const output = await options.wasmHooks!.adaptStreamEvent(
-            {
-              operation,
-              upstream_model: model,
-              client_protocol: operation,
-              event: event.event,
-              data: event.data,
-              state,
-            },
-            { signal },
-          );
-          if (wasmProviderError(output)) return false;
-          state = output.state ?? state;
-          for (const chunk of output.chunks ?? []) {
-            const frame = translator.consumePluginChunk(chunk, true);
-            receivedContent ||=
-              frame.hasNewOutput === true ||
-              hasSseSubstantiveContent({ ...event, data: JSON.stringify(chunk) }, operation);
-          }
-          translator.reportPluginUsage(output.usage, output.done === true);
+          const frame = translator.consume(event, true);
+          receivedContent ||= frame.hasNewOutput === true;
         }
         translator.assertComplete();
         translator.billingEvidence();
@@ -471,20 +430,15 @@ export async function planInferenceProbe(
     async confirmsService(response, status = 200, responseHeaders) {
       if (!isPlainObject(response)) return false;
       try {
-        const inspected = await inspectProviderUnaryResponse(
-          prepared,
-          operation,
-          model,
-          { status, headers: responseHeaders, body: response },
-          () => ({ signal }),
-        );
+        const inspected = inspectProviderUnaryResponse(prepared, {
+          status,
+          headers: responseHeaders,
+          body: response,
+        });
         const source = prepared.upstreamProtocol ?? operation;
         if (inspected.error || isProviderFailureResponse(response, source)) return false;
-        const unary = createProviderUnaryBody(prepared, response, sample, inspected.wasm);
-        if (
-          unary.adaptedBody !== response &&
-          isProviderFailureResponse(unary.adaptedBody, inspected.wasm?.body ? operation : source)
-        )
+        const unary = createProviderUnaryBody(prepared, response, sample);
+        if (unary.adaptedBody !== response && isProviderFailureResponse(unary.adaptedBody, source))
           return false;
         const usage = unary.readUsage();
         const { body: rendered, binaryResponse } = unary.render(operation, model, usage);

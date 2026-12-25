@@ -4,9 +4,9 @@ import {
   Link,
   Outlet,
 } from '@tanstack/react-router'
-import { Button } from '@/components/ui/button'
-import { Toaster } from '@/components/ui/sonner'
-import { NavigationProgress } from '@/components/navigation-progress'
+import { NavigationProgress } from '@gateway/console-ui/chrome/navigation-progress'
+import { Button } from '@gateway/console-ui/ui/button'
+import { Toaster } from '@gateway/console-ui/ui/sonner'
 
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient

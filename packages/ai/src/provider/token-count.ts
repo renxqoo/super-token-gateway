@@ -22,28 +22,26 @@ function knownGenerationPaths(binding: ProviderBinding): ReadonlySet<string> {
   const previous = generationPaths.get(binding);
   if (previous) return previous;
   const paths = new Set<string>();
-  if (binding.resolved.kind === "DECLARATIVE") {
-    const endpoints = binding.resolved.config.endpoints;
-    for (const operation of operations) {
-      const template = endpoints[operation] ?? endpoints.default;
-      for (const isStream of [false, true]) {
-        const options = {
-          config: binding.resolved.config,
-          operation,
-          isStream,
-          upstreamModel: binding.upstreamModel,
-        };
-        for (const path of [
-          resolveEndpointPath(template, options),
-          resolveEndpointPath(undefined, {
-            ...options,
-            ...(binding.overrides.path_override && {
-              pathOverride: binding.overrides.path_override,
-            }),
+  const endpoints = binding.resolved.config.endpoints;
+  for (const operation of operations) {
+    const template = endpoints[operation] ?? endpoints.default;
+    for (const isStream of [false, true]) {
+      const options = {
+        config: binding.resolved.config,
+        operation,
+        isStream,
+        upstreamModel: binding.upstreamModel,
+      };
+      for (const path of [
+        resolveEndpointPath(template, options),
+        resolveEndpointPath(undefined, {
+          ...options,
+          ...(binding.overrides.path_override && {
+            pathOverride: binding.overrides.path_override,
           }),
-        ]) {
-          if (path) paths.add(comparablePath(joinBase(binding.baseUrl, path).pathname));
-        }
+        }),
+      ]) {
+        if (path) paths.add(comparablePath(joinBase(binding.baseUrl, path).pathname));
       }
     }
   }
@@ -63,7 +61,7 @@ export function planProviderTokenCount(
   const config = binding.overrides.tokenCount?.[protocol ?? operation];
   if (!config) return undefined;
   const path = resolveEndpointPath(config, {
-    ...(binding.resolved.kind === "DECLARATIVE" && { config: binding.resolved.config }),
+    config: binding.resolved.config,
     operation,
     upstreamModel: binding.upstreamModel,
     isStream: false,
@@ -78,9 +76,17 @@ export function planProviderTokenCount(
   )
     return undefined;
   const inputTokensPath = assertSafeFieldPath(config.input_tokens_path);
+  const requestHeaders: Record<string, string> & {
+    accept: string;
+    "content-type": string;
+  } = {
+    ...headers,
+    accept: "application/json",
+    "content-type": "application/json",
+  };
   return {
     url,
-    headers: { ...headers, accept: "application/json", "content-type": "application/json" },
+    headers: requestHeaders,
     body: stringifyExact(applyBodyTransforms(payload, config.request_transforms ?? [])),
     timeoutMs: config.timeout_ms ?? 250,
     inputTokensPath,

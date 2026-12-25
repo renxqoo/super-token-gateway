@@ -1,13 +1,6 @@
-export {
-  isPlainObject,
-  ModelError,
-  object,
-  optionalObject,
-  providerObject,
-  sanitizeHttpErrorStatus,
-  text,
-} from "./errors.ts";
+export { ModelError, object, optionalObject, providerObject, text } from "./errors.ts";
 export { cacheWritePartitionMatches, count, normalizedNumber } from "./numbers.ts";
+export { assertSafeRelativePath } from "./paths.ts";
 export {
   type AttrValue,
   type AuthSchemeConfig,
@@ -22,8 +15,8 @@ export {
   isConversationalOperation,
   isImageOperation,
   type ModelCapability,
-  modalitiesForOperations,
   modelCapabilities,
+  normalizeModelCapabilities,
   type Operation,
   operations,
   playgroundOperations,
@@ -33,11 +26,10 @@ export {
   protocols,
   providerHealthScopes,
   providerRetryKinds,
+  type RequestPolicy,
   streamFramings,
   type Usage,
   usageAliasTargets,
   usageDialects,
-  type WasmProviderHook,
-  wasmProviderHooks,
   wireDialects,
 } from "./vocabulary.ts";

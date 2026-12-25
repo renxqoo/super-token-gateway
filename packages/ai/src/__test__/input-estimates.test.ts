@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Protocol } from "../values/vocabulary.ts";
-import { estimateRequestTokens, estimateTextInputForProtocol, stringifyExact } from "../index.ts";
+import { estimateTextInputForProtocol } from "../input-estimate.ts";
+import { estimateRequestTokens, stringifyExact } from "../index.ts";
 
 const SEED = 20261206;
 const alphabet = ["a", "Z", " ", "。", "中", "한", "か", "€", "😀", "\n"];

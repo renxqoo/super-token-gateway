@@ -1,0 +1,14 @@
+{
+  "name": "@gateway/db",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema/index.ts"
+  },
+  "dependencies": {
+    "@gateway/kernel": "workspace:*",
+    "@gateway/contracts": "workspace:*",
+    "drizzle-orm": "0.45.4"
+  }
+}

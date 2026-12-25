@@ -1,12 +1,23 @@
 import { expect, test } from "bun:test";
-import { createConsoleRuntime, loadConsoleConfigFromEnv } from "@gateway/console-api";
+import { createConsoleApps, loadConsoleConfig } from "@gateway/console-api";
 
 const placeholder = "00000000-0000-4000-8000-000000000000";
 const clientPrefix = "/api/v1";
 
-type ApiModule = Record<string, (...args: unknown[]) => Promise<unknown>>;
+const NON_XHR_CLIENT_ENDPOINTS = [
+  "POST /api/v1/webhooks/payments/:param",
+  "GET /api/v1/webhooks/payments/epay",
+  "GET /api/v1/auth/oauth/:param/start",
+  "GET /api/v1/auth/oauth/:param/callback",
+] as const;
+
+type ApiFn = (...args: unknown[]) => unknown;
+type ApiModule = Record<string, ApiFn>;
 type SessionStore = {
-  getState(): { setSession(session: Record<string, unknown>): void };
+  getState(): {
+    setSession(session: Record<string, unknown>): void;
+    reset(): void;
+  };
 };
 
 async function importFrontend<T>(path: string) {
@@ -14,24 +25,25 @@ async function importFrontend<T>(path: string) {
   return (await import(url.href)) as T;
 }
 
-function clientEndpoints() {
-  const { clientApp } = createConsoleRuntime({
-    config: loadConsoleConfigFromEnv({
-      CONSOLE_DATABASE_URL: "postgres://localhost/console_route_listing",
-      OUTBOX_WEBHOOK_TOKEN: "route-listing-webhook-token-000000000000",
-      GATEWAY_CATALOG_TOKEN: "catalog",
-      GATEWAY_SECURITY_TOKEN: "security",
-      GATEWAY_FINANCE_TOKEN: "finance",
-      GATEWAY_AUDITOR_TOKEN: "auditor",
-      GATEWAY_OPS_TOKEN: "ops",
-      GATEWAY_EVENTS_TOKEN: "events",
+async function clientEndpoints() {
+  const instance = createConsoleApps({
+    config: loadConsoleConfig({
+      DATABASE_URL: "postgres://127.0.0.1:5432/console_route_listing",
+      KEY_PEPPER: "route-listing-pepper-000000000000000000000000",
+      ENCRYPTION_KEY: `v1:${"22".repeat(32)}`,
+      CLIENT_ORIGIN: "http://127.0.0.1:8092",
+      ADMIN_ORIGIN: "http://127.0.0.1:8093",
     }),
   });
-  return new Set(
-    clientApp.routes
-      .filter(({ method, path }) => method !== "ALL" && path.startsWith(clientPrefix))
-      .map(({ method, path }) => `${method} ${path.replaceAll(/:\w+(?:\{[^}]+\})?/g, ":param")}`),
-  );
+  try {
+    return new Set(
+      instance.clientApp.routes
+        .filter(({ method, path }) => method !== "ALL" && path.startsWith(clientPrefix))
+        .map(({ method, path }) => `${method} ${path.replaceAll(/:\w+(?:\{[^}]+\})?/g, ":param")}`),
+    );
+  } finally {
+    await instance.close();
+  }
 }
 
 async function frontendEndpoints() {
@@ -54,15 +66,23 @@ async function frontendEndpoints() {
       "stores/auth-store.ts",
     );
     useAuthStore.getState().setSession({
-      loginId: placeholder,
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
       user: {
         id: placeholder,
         email: "dev@example.test",
-        display_name: "Dev",
-        is_platform_admin: false,
+        email_verified: true,
+        name: "Dev",
+        avatar_url: null,
+        role: "USER",
+        disabled: false,
+        created_at: "2026-01-01T00:00:00.000Z",
       },
+      session: {
+        id: placeholder,
+        audience: "client",
+        expires_at: "2026-01-08T00:00:00.000Z",
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      oauthAccounts: [],
     });
     const modules = await importFrontend<Record<string, ApiModule>>("api/index.ts");
     for (const api of Object.values(modules)) {
@@ -74,10 +94,15 @@ async function frontendEndpoints() {
                 { protocol: "chat", model: "fixture", stream: false, body: {} },
                 new AbortController().signal,
               ]
-            : [placeholder, placeholder, placeholder];
-        await call(...args).catch(() => undefined);
+            : name === "oauthStartUrl"
+              ? ["github"]
+              : [placeholder, placeholder, placeholder];
+        try {
+          await Promise.resolve(call(...args));
+        } catch {}
       }
     }
+    useAuthStore.getState().reset();
   } finally {
     if (previousOrigin === undefined) delete process.env.VITE_CLIENT_API_ORIGIN;
     else process.env.VITE_CLIENT_API_ORIGIN = previousOrigin;
@@ -87,8 +112,10 @@ async function frontendEndpoints() {
 }
 
 test("the client frontend calls every Console client endpoint and no unknown endpoint", async () => {
-  const backend = clientEndpoints();
-  backend.delete("POST /api/v1/integrations/upstream-reconciliation/:param");
+  const backend = await clientEndpoints();
+  for (const excluded of NON_XHR_CLIENT_ENDPOINTS) {
+    expect(backend.delete(excluded), `expected backend route ${excluded}`).toBe(true);
+  }
   const frontend = await frontendEndpoints();
 
   expect(backend.size).toBeGreaterThan(0);

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { decodeResponse, encodeResponse } from "../response.ts";
-import { SSEParser, StreamTranslator, stringifyExact } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
+import { stringifyExact } from "../../index.ts";
 
 function parseTranslatedSse(chunks: Uint8Array[]) {
   const parser = new SSEParser();

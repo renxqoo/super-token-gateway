@@ -7,7 +7,70 @@ export type DialLimits = {
   maxQueueBytes?: number;
 };
 
+export type HttpPoolOptions = {
+  dial?: DialLimits | undefined;
+  maxQueued?: number | undefined;
+  maxQueueBytes?: number | undefined;
+  maxIdle?: number | undefined;
+  dialConcurrency?: number | undefined;
+  dialRatePerSec?: number | undefined;
+  dialMaxQueued?: number | undefined;
+};
+
 export const DEFAULT_DIAL_QUEUE_WAIT_MS = 10_000;
+
+export function resolveHttpPoolConfig(maxConnections: number, options?: HttpPoolOptions) {
+  if (!Number.isSafeInteger(maxConnections) || maxConnections < 1 || maxConnections > 65535) {
+    throw new RangeError("Invalid upstream connection capacity");
+  }
+  const highConcurrency = maxConnections > 1024;
+  const maxIdle =
+    options?.maxIdle ??
+    (highConcurrency
+      ? Math.min(maxConnections, Math.max(512, Math.floor(maxConnections / 2)))
+      : Math.min(4096, Math.max(1, Math.floor(maxConnections / 2))));
+  const maxQueued =
+    options?.maxQueued ?? (highConcurrency ? Math.max(1024, maxConnections) : maxConnections);
+  const maxQueueBytes =
+    options?.maxQueueBytes ??
+    options?.dial?.maxQueueBytes ??
+    (highConcurrency
+      ? Math.max(64 * 1024 * 1024, Math.min(512 * 1024 * 1024, maxConnections * 16 * 1024))
+      : 64 * 1024 * 1024);
+  const dialMaxQueued =
+    options?.dialMaxQueued ??
+    options?.maxQueued ??
+    (highConcurrency ? Math.max(1024, maxConnections) : maxConnections);
+  if (
+    !Number.isSafeInteger(maxIdle) ||
+    maxIdle < 0 ||
+    maxIdle > 65535 ||
+    !Number.isSafeInteger(maxQueued) ||
+    maxQueued < 1 ||
+    !Number.isSafeInteger(maxQueueBytes) ||
+    maxQueueBytes < 1
+  ) {
+    throw new RangeError("Invalid upstream connection capacity");
+  }
+  const dialLimits: DialLimits = {
+    ...options?.dial,
+    concurrency:
+      options?.dialConcurrency ?? options?.dial?.concurrency ?? (highConcurrency ? 256 : 16),
+    startsPerSecond:
+      options?.dialRatePerSec ??
+      options?.dial?.startsPerSecond ??
+      (highConcurrency ? 20_000 : 2000),
+    maxQueueBytes,
+  };
+  return {
+    maxIdle,
+    maxQueued,
+    maxQueueBytes,
+    maxQueueWaitMs: options?.dial?.maxQueueWaitMs ?? DEFAULT_DIAL_QUEUE_WAIT_MS,
+    dialMaxQueued,
+    dialLimits,
+  };
+}
 
 export function dialTargetKey(host: string, port: number): string {
   return `${host}\0${port}`;
@@ -44,7 +107,7 @@ export function createDialScheduler(maxQueued: number, limits: DialLimits = {}) 
     maxQueueBytes = 64 * 1024 * 1024,
   } = limits;
   if (
-    ![concurrency, startsPerSecond, maxQueueWaitMs, maxQueueBytes].every(
+    ![maxQueued, concurrency, startsPerSecond, maxQueueWaitMs, maxQueueBytes].every(
       (value) => Number.isSafeInteger(value) && value > 0,
     )
   ) {

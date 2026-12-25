@@ -94,7 +94,7 @@ export function createOutputBudgetClamper<Q extends OutputBoundQuote>(options: {
         requested_output_tokens: requestedOutputBound,
         minimum_output_tokens: minBound,
         ...minimumQuote(),
-        covers_input: zero === null || zero.customerAtoms <= maxCustomerAtoms,
+        covers_input: zero !== null && zero.customerAtoms <= maxCustomerAtoms,
       };
     }
 

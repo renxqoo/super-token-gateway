@@ -8,11 +8,10 @@ jobs:
       REDIS_URL: redis://127.0.0.1:56382
       PG_TOOLS_DIRECTORY: ${{ github.workspace }}/.local/toolchain/pg17/bin
       DURABILITY_REDIS_SERVER: ${{ github.workspace }}/.local/toolchain/redis74/bin/redis-server
-      MINIMAX_API_KEY: ""
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-        with: { bun-version: 1.4.5 }
+        with: { bun-version: 1.5.0 }
       - id: toolchain
         uses: actions/cache@v4
         with:
@@ -35,11 +34,28 @@ jobs:
           tar xzf redis-7.4.12.tar.gz
           (cd redis-7.4.12 && make -j"$(nproc)" && make PREFIX="$GITHUB_WORKSPACE/.local/toolchain/redis74" install)
       - run: bun install --frozen-lockfile
-      - name: Build native Wasmtime plugin runtime
-        run: cargo build --locked --release --manifest-path native/plugin-wasmtime/Cargo.toml
       - run: bun run infra:up
       - run: bun run verify
       - if: always()
         run: bun run infra:down
+      - name: Install Playwright Chromium for frontend tests
+        run: bun run --cwd apps/front-admin test:browser:install
+      - name: Verify console-ui
+        run: |
+          bun run --cwd packages/console-ui typecheck
+          bun run --cwd packages/console-ui lint
+          bun run --cwd packages/console-ui format:check
+      - name: Verify front-client
+        run: |
+          bun run --cwd apps/front-client typecheck
+          bun run --cwd apps/front-client lint
+          bun run --cwd apps/front-client test
+          bun run --cwd apps/front-client build
+      - name: Verify front-admin
+        run: |
+          bun run --cwd apps/front-admin typecheck
+          bun run --cwd apps/front-admin lint
+          bun run --cwd apps/front-admin test
+          bun run --cwd apps/front-admin build
       - uses: actions/upload-artifact@v4
         with: { name: gateway-artifacts, path: dist }

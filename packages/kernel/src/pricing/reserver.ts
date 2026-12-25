@@ -14,12 +14,18 @@ import {
   type CompiledSnapshot,
 } from "./evaluator.ts";
 import {
+  ceilRational,
   compareRational,
   isDecimalString,
   isNonNegIntString,
+  multiplyRational,
   parseDecimalToRational,
   quantizeQuantity,
+  ZERO_RATIONAL,
 } from "./rational.ts";
+import { scaleMajorRationalToAtoms } from "./formula-eval.ts";
+import { evaluateFormulaReservationMajor } from "./formula-interval.ts";
+import { scaleAtomsToMajorRational } from "./formula-guardrails.ts";
 import type {
   PricingSnapshot,
   SnapshotReservationMeasurement,
@@ -56,9 +62,6 @@ function buildBaseUpperUsage(
   measurement: SnapshotReservationMeasurement,
   outputBound: ReservationOutputBound,
 ): Usage {
-  if (outputBound !== "zero" && (!Number.isSafeInteger(outputBound) || outputBound < 0)) {
-    throw new DomainError("billing_ceiling", "outputBound must be a nonnegative safe integer");
-  }
   const { snapshot, card } = compiled;
   if (snapshot.basis === "REQUEST_COMPLETION") {
     const reqCeil = card.raw.ceilings.requests;
@@ -86,17 +89,6 @@ function buildBaseUpperUsage(
       }
     }
     return { characters: chars, requests: "1" };
-  }
-
-  if (
-    (card.activeDimensions.includes("input_tokens") ||
-      card.cliff?.driver.includes("input_tokens")) &&
-    exceedsVisibleInputCeiling(card.raw.ceilings.input_tokens, measurement.visibleInputTokens)
-  ) {
-    throw new DomainError(
-      "input_reservation_ceiling",
-      "Visible input estimate exceeds the configured input token ceiling",
-    );
   }
 
   const usage: Usage = {};
@@ -242,8 +234,91 @@ export function quoteCompiledSnapshotReservation(
   measurement: SnapshotReservationMeasurement,
   outputBound: ReservationOutputBound,
 ): SnapshotReservationQuote {
+  const { card, snapshot } = compiled;
+  if (outputBound !== "zero" && (!Number.isSafeInteger(outputBound) || outputBound < 0)) {
+    throw new DomainError("billing_ceiling", "outputBound must be a nonnegative safe integer");
+  }
+  if (
+    snapshot.basis === "PROVIDER_USAGE" &&
+    (card.formula !== null ||
+      card.activeDimensions.includes("input_tokens") ||
+      (card.cliff?.driver.includes("input_tokens") ?? false)) &&
+    exceedsVisibleInputCeiling(card.raw.ceilings.input_tokens, measurement.visibleInputTokens)
+  ) {
+    throw new DomainError(
+      "input_reservation_ceiling",
+      "Visible input estimate exceeds the configured input token ceiling",
+    );
+  }
+  if (
+    snapshot.basis === "PROVIDER_USAGE" &&
+    outputBound !== "zero" &&
+    outputBound > 0 &&
+    (card.formula !== null ||
+      card.activeDimensions.includes("output_tokens") ||
+      (card.cliff?.driver.includes("output_tokens") ?? false)) &&
+    card.raw.ceilings.output_tokens !== undefined &&
+    BigInt(outputBound) > BigInt(card.raw.ceilings.output_tokens)
+  ) {
+    throw new DomainError("billing_ceiling", "Output bound exceeds reservation ceiling");
+  }
+  if (card.formula !== null) {
+    let supplierReserveMajor = undefined;
+    if (card.formula.usesSupplierCost) {
+      if (!compiled.baselineSupplier) {
+        throw new DomainError(
+          "tariff_unavailable",
+          "Baseline supplier pricing snapshot is required for supplier_cost reservation",
+        );
+      }
+      const supQuote = quoteCompiledSnapshotReservation(
+        compiled.baselineSupplier,
+        measurement,
+        outputBound,
+      );
+      supplierReserveMajor = scaleAtomsToMajorRational(
+        { numerator: BigInt(supQuote.amount_atoms), denominator: 1n },
+        snapshot.base_currency,
+        compiled.baseCurrencyDecimals,
+      );
+    }
+    const reserveMajor = evaluateFormulaReservationMajor({
+      formula: card.formula,
+      ceilings: card.raw.ceilings,
+      measurement,
+      outputBound,
+      runtimeContext: snapshot.formula_context,
+      supplierReserveMajor,
+    });
+    const clampedMajor = reserveMajor.numerator < 0n ? ZERO_RATIONAL : reserveMajor;
+    const totalBaseAtoms = scaleMajorRationalToAtoms(
+      clampedMajor,
+      snapshot.base_currency,
+      compiled.baseCurrencyDecimals,
+    );
+    const finalRational = multiplyRational(totalBaseAtoms, compiled.combinedMultiplier);
+    let totalAtoms = ceilRational(finalRational);
+    if (
+      compiled.effectiveMinChargeAtoms !== null &&
+      totalAtoms < compiled.effectiveMinChargeAtoms
+    ) {
+      totalAtoms = compiled.effectiveMinChargeAtoms;
+    }
+    if (
+      compiled.effectiveMaxChargeAtoms !== null &&
+      totalAtoms > compiled.effectiveMaxChargeAtoms
+    ) {
+      totalAtoms = compiled.effectiveMaxChargeAtoms;
+    }
+    return {
+      currency: snapshot.currency,
+      rate_card_id: snapshot.rate_card_id,
+      amount_atoms: totalAtoms.toString(),
+      matched_cliff_tier_index: null,
+      worst_case_usage: {},
+    };
+  }
   const baseUsage = buildBaseUpperUsage(compiled, measurement, outputBound);
-  const { card } = compiled;
 
   const tightened = canTightenTextInput(compiled, baseUsage, measurement.estimatedInputTokens);
   const candidateUsages: Usage[] = [];

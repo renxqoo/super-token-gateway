@@ -1,8 +1,8 @@
 import type { SubmitEvent } from 'react'
+import { ConfirmDialog } from '@gateway/console-ui/chrome/confirm-dialog'
 import { describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
-import { ConfirmDialog } from '../confirm-dialog'
 
 describe('ConfirmDialog', () => {
   it('renders title, description, and default buttons', async () => {

@@ -1,34 +1,34 @@
+import { cn } from '@gateway/console-ui/lib/utils'
 import { SearchIcon } from 'lucide-react'
-import { cn } from '@/lib/utils'
 import { useSearch } from '@/context/search-provider'
-import { Button } from './ui/button'
 
 export function Search({
   className = '',
-  placeholder = 'Search',
+  placeholder = '搜索页面、模型、组织或命令…',
   ...props
 }: React.ComponentProps<'button'> & { placeholder?: string }) {
   const { setOpen } = useSearch()
   return (
-    <Button
+    <button
       {...props}
-      variant='outline'
+      type='button'
       className={cn(
-        'group relative h-8 w-full flex-1 justify-start rounded-md bg-muted/25 text-sm font-normal text-muted-foreground shadow-none hover:bg-accent sm:w-40 sm:pe-12 md:flex-none lg:w-52 xl:w-64',
+        'flex h-9 w-44 items-center justify-between gap-2 rounded-lg border border-transparent bg-[var(--bg-surface-muted)] px-3 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:text-[var(--text-primary)] lg:w-64 xl:w-72',
         className
       )}
       aria-keyshortcuts='Meta+K Control+K'
       onClick={() => setOpen(true)}
     >
-      <SearchIcon
-        aria-hidden='true'
-        className='absolute inset-s-1.5 top-1/2 -translate-y-1/2'
-        size={16}
-      />
-      <span className='ms-4'>{placeholder}</span>
-      <kbd className='pointer-events-none absolute inset-e-[0.3rem] top-[0.3rem] hidden h-5 items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium opacity-100 select-none group-hover:bg-accent sm:flex'>
-        <span className='text-xs'>⌘</span>K
+      <span className='flex min-w-0 items-center gap-2'>
+        <SearchIcon
+          aria-hidden='true'
+          className='size-3.5 shrink-0 text-[var(--text-muted)]'
+        />
+        <span className='truncate'>{placeholder}</span>
+      </span>
+      <kbd className='font-mono-tabular hidden shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] sm:inline-block'>
+        ⌘K
       </kbd>
-    </Button>
+    </button>
   )
 }

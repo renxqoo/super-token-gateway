@@ -22,6 +22,7 @@ interface StreamEncodeState extends StreamIdentity {
   target: Protocol;
   finish: Completion["finish"];
   usage: Usage | undefined;
+  estimatedInputTokens?: number | undefined;
   nextEvent: (type: string, body: Record<string, unknown>) => Uint8Array;
   bufferResponseTools?: boolean;
   responsesToolBindings?: ResponsesToolBindings | undefined;
@@ -35,7 +36,18 @@ interface StreamEncodeState extends StreamIdentity {
 
 export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
   if (state.target === "chat") return [encodeChatStreamChunk(state, { role: "assistant" })];
-  if (state.target === "messages")
+  if (state.target === "messages") {
+    const initialUsage: Usage =
+      state.usage?.input_tokens !== undefined
+        ? state.usage
+        : {
+            ...state.usage,
+            input_tokens:
+              state.estimatedInputTokens !== undefined && state.estimatedInputTokens > 0
+                ? String(state.estimatedInputTokens)
+                : "0",
+            output_tokens: state.usage?.output_tokens ?? "0",
+          };
     return [
       encodeSSE(
         {
@@ -48,15 +60,13 @@ export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
             content: [],
             stop_reason: null,
             stop_sequence: null,
-            usage: publicUsage(
-              state.usage ?? { input_tokens: "0", output_tokens: "0" },
-              "messages",
-            ),
+            usage: publicUsage(initialUsage, "messages"),
           },
         },
         "message_start",
       ),
     ];
+  }
   if (state.target === "responses")
     return [
       state.nextEvent("response.created", {
@@ -66,7 +76,10 @@ export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
           created_at: state.created,
           model: state.model,
           status: "in_progress",
+          error: null,
+          incomplete_details: null,
           output: [],
+          metadata: {},
         },
       }),
     ];
@@ -494,6 +507,7 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
         candidates: [
           {
             index: 0,
+            content: { role: "model", parts: [] },
             finishReason:
               state.finish === "content_filter"
                 ? "SAFETY"

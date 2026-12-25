@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { type ReasoningProfile, extractUsage, SSEParser, StreamTranslator } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
+import { type ReasoningProfile, extractUsage } from "../../index.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
 test("property: cross-protocol decoding cannot silently erase encrypted reasoning history", () => {

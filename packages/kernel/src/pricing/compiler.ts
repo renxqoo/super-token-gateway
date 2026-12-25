@@ -1,7 +1,13 @@
 import { dimensions, type Dimension } from "@gateway/ai/values";
+import {
+  currencyDecimals,
+  scaleRationalByDecimalsDiff,
+  type CurrencyDecimalsMap,
+} from "../money.ts";
 import { parseDecimalToRational, parseRational } from "./rational.ts";
 import { compileTimeWindow, parseIsoTimestampMs, type CompiledTimeWindow } from "./time.ts";
 import { validateFxRateVersion, validatePriceModifier, validateRateCard } from "./validate.ts";
+import { compileFormulaSpec, type CompiledFormulaSpec } from "./formula-ast.ts";
 import type {
   ExactRational,
   FxRateVersion,
@@ -43,6 +49,7 @@ export type CompiledRateCard = {
   minChargeAtoms: bigint | null;
   maxChargeAtoms: bigint | null;
   activeDimensions: readonly Dimension[];
+  formula: CompiledFormulaSpec | null;
 };
 
 export type CompiledModifier = {
@@ -57,8 +64,17 @@ export type CompiledModifier = {
 export type CompiledFxRate = {
   raw: FxRateVersion;
   rate: ExactRational;
+  atomRate: ExactRational;
   fromMs: number | null;
   toMs: number | null;
+};
+
+export type CompileRatingPlanInput = {
+  rateCards: readonly RateCard[];
+  modifiers?: readonly PriceModifier[];
+  fxRates?: readonly FxRateVersion[];
+  currencyDecimals?: CurrencyDecimalsMap;
+  requireCeilings?: boolean;
 };
 
 export type CompiledRatingPlan = {
@@ -67,6 +83,7 @@ export type CompiledRatingPlan = {
   modifiersBySideModel: Record<PricingSide, Map<string, CompiledModifier[]>>;
   wildcardModifiersBySide: Record<PricingSide, CompiledModifier[]>;
   fxByQuote: Map<string, CompiledFxRate[]>;
+  currencyDecimals?: CurrencyDecimalsMap | undefined;
 };
 
 function compileRatesMap(
@@ -130,6 +147,12 @@ export function compileRateCard(card: RateCard): CompiledRateCard {
   if (reasoningRate !== null || (cliff?.tiers.some((t) => t.reasoningRate !== null) ?? false)) {
     dimSet.add("output_tokens");
   }
+  const formula = card.formula ? compileFormulaSpec(card.formula, card.side) : null;
+  if (formula) {
+    for (const d of formula.expr.referencedDimensions) {
+      if ((dimensions as readonly string[]).includes(d)) dimSet.add(d as Dimension);
+    }
+  }
   return {
     raw: card,
     rates,
@@ -140,15 +163,11 @@ export function compileRateCard(card: RateCard): CompiledRateCard {
     minChargeAtoms: card.min_charge_atoms !== undefined ? BigInt(card.min_charge_atoms) : null,
     maxChargeAtoms: card.max_charge_atoms !== undefined ? BigInt(card.max_charge_atoms) : null,
     activeDimensions: [...dimSet],
+    formula,
   };
 }
 
-export function compileRatingPlan(input: {
-  rateCards: readonly RateCard[];
-  modifiers?: readonly PriceModifier[];
-  fxRates?: readonly FxRateVersion[];
-  requireCeilings?: boolean;
-}): CompiledRatingPlan {
+export function compileRatingPlan(input: CompileRatingPlanInput): CompiledRatingPlan {
   const cardsBySideModel: Record<PricingSide, Map<string, RateCard[]>> = {
     CUSTOMER: new Map(),
     SUPPLIER: new Map(),
@@ -221,9 +240,13 @@ export function compileRatingPlan(input: {
   const fxByQuote = new Map<string, CompiledFxRate[]>();
   for (const fx of input.fxRates ?? []) {
     validateFxRateVersion(fx);
+    const nominalRate = parseRational(fx.rate);
+    const baseDecimals = currencyDecimals(fx.base_currency, input.currencyDecimals);
+    const quoteDecimals = currencyDecimals(fx.quote_currency, input.currencyDecimals);
     const compiledFx: CompiledFxRate = {
       raw: fx,
-      rate: parseRational(fx.rate),
+      rate: nominalRate,
+      atomRate: scaleRationalByDecimalsDiff(nominalRate, baseDecimals, quoteDecimals),
       fromMs: fx.effective_from !== undefined ? parseIsoTimestampMs(fx.effective_from) : null,
       toMs: fx.effective_to !== undefined ? parseIsoTimestampMs(fx.effective_to) : null,
     };
@@ -241,5 +264,6 @@ export function compileRatingPlan(input: {
     modifiersBySideModel,
     wildcardModifiersBySide,
     fxByQuote,
+    currencyDecimals: input.currencyDecimals,
   };
 }

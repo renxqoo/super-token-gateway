@@ -71,75 +71,73 @@ export function upstreamProtocolFor(
   if (!isConversationalOperation(clientOp)) return null;
   if (protocolOverride) return protocolOverride;
   const dialect = resolved.config.base_dialect;
-  if (resolved.kind === "DECLARATIVE") {
-    const { config } = resolved;
-    const { endpoints } = config;
-    const endpoint = endpoints[clientOp] ?? endpoints.default;
-    function address(
-      operation: Operation,
-      streaming: boolean,
-      override?: ProviderAdapterOverrides["path_override"],
-      preserveSelectors = false,
-    ) {
-      const url = renderEndpointUrl({
-        baseUrl: "https://provider.invalid",
-        config,
-        operation,
+  const { config } = resolved;
+  const { endpoints } = config;
+  const endpoint = endpoints[clientOp] ?? endpoints.default;
+  function address(
+    operation: Operation,
+    streaming: boolean,
+    override?: ProviderAdapterOverrides["path_override"],
+    preserveSelectors = false,
+  ) {
+    const url = renderEndpointUrl({
+      baseUrl: "https://provider.invalid",
+      config,
+      operation,
+      upstreamModel,
+      isStream: streaming,
+      pathOverride: override,
+    });
+    for (const [key, value] of Object.entries(extraQuery ?? {})) {
+      if (!preserveSelectors || !url.searchParams.has(key)) url.searchParams.set(key, value);
+    }
+    url.searchParams.sort();
+    return url.pathname + url.search;
+  }
+  function matchesDeclaredAddress(actual: string, operation: Operation, streaming: boolean) {
+    try {
+      return actual === address(operation, streaming, undefined, true);
+    } catch {
+      return false;
+    }
+  }
+  function declaredProtocol(template: typeof endpoint, streaming: boolean) {
+    return streaming
+      ? (template?.stream_protocol ?? (template?.stream_path ? undefined : template?.protocol))
+      : template?.protocol;
+  }
+  const protocol = declaredProtocol(endpoint, isStream);
+  if (pathOverride !== undefined || Object.keys(extraQuery ?? {}).length) {
+    const actual = address(clientOp, isStream, pathOverride);
+    if (protocol && matchesDeclaredAddress(actual, clientOp, isStream)) return protocol;
+    for (const operation of protocols) {
+      for (const streaming of [isStream, !isStream]) {
+        const candidate = declaredProtocol(endpoints[operation], streaming);
+        if (candidate && matchesDeclaredAddress(actual, operation, streaming)) return candidate;
+      }
+    }
+  } else if (protocol) return protocol;
+  if (dialect === "openai_chat" || dialect === "openai_responses") {
+    const path = endpointPathname(
+      resolveEndpointPath(endpoint, {
+        operation: clientOp,
         upstreamModel,
-        isStream: streaming,
-        pathOverride: override,
-      });
-      for (const [key, value] of Object.entries(extraQuery ?? {})) {
-        if (!preserveSelectors || !url.searchParams.has(key)) url.searchParams.set(key, value);
+        isStream,
+        pathOverride,
+      }),
+    );
+    if (path && /\/responses\/?$/.test(path)) return "responses";
+    if (path && /\/chat\/completions\/?$/.test(path)) return "chat";
+    if (dialect === "openai_chat" && clientOp === "responses" && endpoints.responses) {
+      if (endpoints.chat ?? endpoints.default) {
+        const responses = address(clientOp, isStream, pathOverride);
+        if (
+          matchesDeclaredAddress(responses, "chat", false) ||
+          matchesDeclaredAddress(responses, "chat", true)
+        )
+          return "chat";
       }
-      url.searchParams.sort();
-      return url.pathname + url.search;
-    }
-    function matchesDeclaredAddress(actual: string, operation: Operation, streaming: boolean) {
-      try {
-        return actual === address(operation, streaming, undefined, true);
-      } catch {
-        return false;
-      }
-    }
-    function declaredProtocol(template: typeof endpoint, streaming: boolean) {
-      return streaming
-        ? (template?.stream_protocol ?? (template?.stream_path ? undefined : template?.protocol))
-        : template?.protocol;
-    }
-    const protocol = declaredProtocol(endpoint, isStream);
-    if (pathOverride !== undefined || Object.keys(extraQuery ?? {}).length) {
-      const actual = address(clientOp, isStream, pathOverride);
-      if (protocol && matchesDeclaredAddress(actual, clientOp, isStream)) return protocol;
-      for (const operation of protocols) {
-        for (const streaming of [isStream, !isStream]) {
-          const candidate = declaredProtocol(endpoints[operation], streaming);
-          if (candidate && matchesDeclaredAddress(actual, operation, streaming)) return candidate;
-        }
-      }
-    } else if (protocol) return protocol;
-    if (dialect === "openai_chat" || dialect === "openai_responses") {
-      const path = endpointPathname(
-        resolveEndpointPath(endpoint, {
-          operation: clientOp,
-          upstreamModel,
-          isStream,
-          pathOverride,
-        }),
-      );
-      if (path && /\/responses\/?$/.test(path)) return "responses";
-      if (path && /\/chat\/completions\/?$/.test(path)) return "chat";
-      if (dialect === "openai_chat" && clientOp === "responses" && endpoints.responses) {
-        if (endpoints.chat ?? endpoints.default) {
-          const responses = address(clientOp, isStream, pathOverride);
-          if (
-            matchesDeclaredAddress(responses, "chat", false) ||
-            matchesDeclaredAddress(responses, "chat", true)
-          )
-            return "chat";
-        }
-        return "responses";
-      }
+      return "responses";
     }
   }
   if (dialect === "anthropic_messages") return "messages";
@@ -147,14 +145,6 @@ export function upstreamProtocolFor(
   if (dialect === "openai_chat") return "chat";
   if (dialect === "openai_responses") return "responses";
   return null;
-}
-
-function usesClientRequestInput(resolved: ResolvedProvider): boolean {
-  return (
-    resolved.kind === "WASM" &&
-    resolved.config.request_input === "client" &&
-    resolved.config.base_dialect !== "passthrough"
-  );
 }
 
 function capCompletionOutput(body: Record<string, unknown>, bound: number): void {
@@ -237,11 +227,7 @@ export function normalizeProviderRequestParameters(
   if (!isConversationalOperation(operation)) return;
   const rules = profile?.request_aliases?.[operation];
   if (!rules?.length) return;
-  if (
-    !upstreamProtocol ||
-    usesClientRequestInput(resolved) ||
-    resolved.config.base_dialect === "passthrough"
-  ) {
+  if (!upstreamProtocol || resolved.config.base_dialect === "passthrough") {
     throw new ModelError(
       422,
       "unsupported_capability",
@@ -300,7 +286,6 @@ export function prepareProviderPayload(options: {
   let thinkingDisplay: ThinkingDisplay | undefined;
   let payload: Record<string, unknown>;
   let ruleHeaders: Record<string, string> | undefined;
-  const clientWire = usesClientRequestInput(resolved);
   const profile = merged.modelProfile;
   const reasoningProfile =
     (upstreamProtocol && profile?.reasoning_by_protocol?.[upstreamProtocol]) || profile?.reasoning;
@@ -328,7 +313,7 @@ export function prepareProviderPayload(options: {
       ),
     );
   let reasoningOff = normalizedParameters?.reasoningOff ?? false;
-  if (!clientWire && isConversationalOperation(operation) && upstreamProtocol) {
+  if (isConversationalOperation(operation) && upstreamProtocol) {
     if (operation === upstreamProtocol) {
       payload =
         options.canMutateClientBody && !needsOriginalClientBody
@@ -352,13 +337,12 @@ export function prepareProviderPayload(options: {
           : profile?.input_audio_formats?.[upstreamProtocol];
       if (audioFormats) conversion.audioInputFormats = audioFormats;
       if (outputBound !== undefined) conversion.defaultMaxTokens = outputBound;
-      if (resolved.kind === "DECLARATIVE" && resolved.config.reasoning_field) {
+      if (resolved.config.reasoning_field) {
         conversion.reasoningField = resolved.config.reasoning_field;
       }
       const messagesCompat =
         operation === "messages" &&
         upstreamProtocol === "chat" &&
-        resolved.kind === "DECLARATIVE" &&
         merged.messages_compat &&
         merged.chatReasoningPath?.length === 1
           ? resolveMessagesCompatibility(clientBody, merged.messages_compat)
@@ -391,35 +375,9 @@ export function prepareProviderPayload(options: {
       options.canMutateClientBody && !needsOriginalClientBody
         ? clientBody
         : copyExact(clientBody, { ...clientBody });
-    if (
-      clientWire &&
-      isConversationalOperation(operation) &&
-      upstreamProtocol &&
-      operation !== upstreamProtocol
-    ) {
-      if (operation === "messages") {
-        const display = optionalObject(clientBody.thinking).display;
-        if (display === "summarized" || display === "omitted") thinkingDisplay = display;
-        if (streamMessageTools && Array.isArray(clientBody.tools)) {
-          for (const rawTool of clientBody.tools) {
-            const tool = optionalObject(rawTool);
-            if (tool.eager_input_streaming === true && typeof tool.name === "string" && tool.name) {
-              (eagerInputTools ??= new Set()).add(tool.name);
-            }
-          }
-        }
-      } else if (operation === "gemini") {
-        const gen = optionalObject(clientBody.generationConfig ?? clientBody.generation_config);
-        const tc = optionalObject(gen.thinkingConfig ?? gen.thinking_config);
-        if (tc.includeThoughts === false || tc.include_thoughts === false) {
-          thinkingDisplay = "omitted";
-        }
-      }
-    }
   }
 
   if (
-    !clientWire &&
     upstreamProtocol === "chat" &&
     reasoningProfile?.kind === "effort" &&
     reasoningProfile.chat_disable_via &&
@@ -443,84 +401,70 @@ export function prepareProviderPayload(options: {
       : undefined;
   const hasTransforms = merged.request_transforms.length > 0;
   const protocol = upstreamProtocol ?? (isConversationalOperation(operation) ? operation : null);
-  if (
-    !clientWire &&
-    options.outputBound !== undefined &&
-    protocol &&
-    (hasTransforms || !upstreamProtocol)
-  ) {
+  if (options.outputBound !== undefined && protocol && (hasTransforms || !upstreamProtocol)) {
     capKnownOutput(payload, protocol, options.outputBound);
   }
-  const requestUsage =
-    resolved.kind === "DECLARATIVE" ? resolved.config.include_stream_usage_option : undefined;
-  if (
-    isStream &&
-    upstreamProtocol === "chat" &&
-    (requestUsage ?? (!clientWire && operation !== upstreamProtocol))
-  ) {
+  const requestUsage = resolved.config.include_stream_usage_option;
+  if (isStream && upstreamProtocol === "chat" && (requestUsage ?? operation !== upstreamProtocol)) {
     payload.stream_options = { ...optionalObject(payload.stream_options), include_usage: true };
   }
-  if (resolved.kind === "DECLARATIVE") {
-    const cfg = resolved.config;
-    if (cfg.model_field === null) {
-      delete payload.model;
-    } else {
-      const modelField = cfg.model_field ?? "model";
-      payload[modelField] = upstreamModel;
-      if (modelField !== "model") delete payload.model;
-    }
-    if (cfg.stream_field === null) {
-      delete payload.stream;
-    } else if (typeof cfg.stream_field === "string" && cfg.stream_field !== "stream") {
-      payload[cfg.stream_field] = isStream;
-      delete payload.stream;
-    }
-    if (hasTransforms) {
-      payload = applyBodyTransforms(payload, merged.request_transforms);
-    }
-    if (merged.backfill_missing_reasoning_on_tool_turns) {
-      backfillMissingReasoningOnToolTurns(payload, upstreamProtocol, cfg.reasoning_field);
-    }
-    if (merged.strip_custom_tool_type) {
-      stripCustomToolType(payload, upstreamProtocol);
-    }
-    if (merged.binary_response) {
-      prepareProviderBinaryRequest(merged.binary_response, operation, clientBody, payload);
-    }
-    if (merged.requestRules) {
-      if (options.outputBound !== undefined && protocol)
-        capKnownOutput(payload, protocol, options.outputBound);
-      const result = applyProviderRequestRules(
-        payload,
-        merged.requestRules,
-        operation,
-        upstreamModel,
-      );
-      if (merged.binary_response && result.payload !== payload) {
-        prepareProviderBinaryRequest(merged.binary_response, operation, clientBody, result.payload);
-      }
-      if (
-        result.payload !== payload &&
-        ["model", cfg.model_field ?? "model", "stream", cfg.stream_field ?? "stream"].some(
-          (field) => result.payload[field] !== payload[field],
-        )
-      )
-        throw new ModelError(
-          422,
-          "conversion_loss",
-          "A conditional provider rule changed the model or stream binding",
-        );
-      payload = result.payload;
-      ruleHeaders = result.headers;
-    }
-  } else if (!clientWire && hasTransforms) {
+  const cfg = resolved.config;
+  if (cfg.model_field === null) {
+    delete payload.model;
+  } else {
+    const modelField = cfg.model_field ?? "model";
+    payload[modelField] = upstreamModel;
+    if (modelField !== "model") delete payload.model;
+  }
+  if (cfg.stream_field === null) {
+    delete payload.stream;
+  } else if (typeof cfg.stream_field === "string" && cfg.stream_field !== "stream") {
+    payload[cfg.stream_field] = isStream;
+    delete payload.stream;
+  }
+  if (hasTransforms) {
     payload = applyBodyTransforms(payload, merged.request_transforms);
   }
+  if (merged.backfill_missing_reasoning_on_tool_turns) {
+    backfillMissingReasoningOnToolTurns(payload, upstreamProtocol, cfg.reasoning_field);
+  }
+  if (merged.strip_custom_tool_type) {
+    stripCustomToolType(payload, upstreamProtocol);
+  }
+  if (merged.binary_response) {
+    prepareProviderBinaryRequest(merged.binary_response, operation, clientBody, payload);
+  }
+  if (merged.requestRules) {
+    if (options.outputBound !== undefined && protocol)
+      capKnownOutput(payload, protocol, options.outputBound);
+    const result = applyProviderRequestRules(
+      payload,
+      merged.requestRules,
+      operation,
+      upstreamModel,
+    );
+    if (merged.binary_response && result.payload !== payload) {
+      prepareProviderBinaryRequest(merged.binary_response, operation, clientBody, result.payload);
+    }
+    if (
+      result.payload !== payload &&
+      ["model", cfg.model_field ?? "model", "stream", cfg.stream_field ?? "stream"].some(
+        (field) => result.payload[field] !== payload[field],
+      )
+    )
+      throw new ModelError(
+        422,
+        "conversion_loss",
+        "A conditional provider rule changed the model or stream binding",
+      );
+    payload = result.payload;
+    ruleHeaders = result.headers;
+  }
 
-  if (!clientWire && options.outputBound !== undefined && upstreamProtocol) {
+  if (options.outputBound !== undefined && upstreamProtocol) {
     capKnownOutput(payload, upstreamProtocol, options.outputBound);
   }
-  if (!clientWire && options.outputBound !== undefined && operation === "completions") {
+  if (options.outputBound !== undefined && operation === "completions") {
     capCompletionOutput(payload, options.outputBound);
   }
   let pricingInput: Record<string, unknown> | undefined;
@@ -551,26 +495,4 @@ export function prepareProviderPayload(options: {
       },
     }),
   };
-}
-
-export function prepareWasmProviderPayload(
-  resolved: ResolvedProvider,
-  merged: MergedProviderOverrides,
-  body: Record<string, unknown>,
-  operation: Operation,
-  protocol: Protocol | null,
-  outputBound?: number,
-): Record<string, unknown> {
-  const payload = usesClientRequestInput(resolved)
-    ? applyBodyTransforms(body, merged.request_transforms)
-    : body;
-  if (outputBound !== undefined && protocol) capKnownOutput(payload, protocol, outputBound);
-  if (
-    outputBound !== undefined &&
-    operation === "completions" &&
-    resolved.config.base_dialect !== "passthrough"
-  ) {
-    capCompletionOutput(payload, outputBound);
-  }
-  return payload;
 }

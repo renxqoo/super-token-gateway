@@ -1,12 +1,6 @@
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+import { UsageMonitorPage } from '@/features/usage-monitor/usage-monitor-page'
 
 export const Route = createFileRoute('/_authenticated/usage-monitor')({
-  validateSearch: (search: Record<string, unknown>) => search,
-  beforeLoad: ({ search }) => {
-    throw redirect({
-      to: '/ops/health',
-      search: { ...search, tab: 'usage-monitor' } as never,
-      replace: true,
-    })
-  },
+  component: UsageMonitorPage,
 })

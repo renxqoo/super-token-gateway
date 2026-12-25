@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { decodeResponse, encodeResponse } from "../response.ts";
 import type { Protocol, UsageDialect } from "../../values/vocabulary.ts";
-import { formatProtocolSseError, SSEParser, StreamTranslator } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
+import { formatProtocolSseError } from "../../index.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 import { publicUsage } from "../response.ts";
 

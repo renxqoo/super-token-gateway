@@ -49,6 +49,7 @@ export class StreamConverter {
     private readonly eagerInputTools: ReadonlySet<string> | undefined,
     private readonly includeChatUsage: boolean,
     private readonly responsesToolBindings: ResponsesToolBindings | undefined,
+    private readonly estimatedInputTokens?: number | undefined,
   ) {}
 
   private get identity() {
@@ -172,6 +173,7 @@ export class StreamConverter {
       target: this.target,
       finish: this.finish,
       usage: this.metering.usage,
+      estimatedInputTokens: this.estimatedInputTokens,
       nextEvent: (type, body) => this.event(type, body),
     });
   }

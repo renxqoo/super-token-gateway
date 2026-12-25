@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import type { ClientRequest, IncomingMessage } from "node:http";
 import { createServer } from "node:net";
 import { gzipSync } from "node:zlib";
+import { handleNodeIncomingResponse } from "../http-response-decode.ts";
 import { createTransport } from "../network.ts";
 
 test("bun HTTP/1.1 transport rejects Unicode-to-Latin1 CRLF injection without leaking connection slots", async () => {
@@ -227,6 +230,175 @@ test("bun HTTP/1.1 fetchFast buffers single-packet chunked and Content-Length SS
       expect(decoder.decode(r5.body)).toBe("ok");
     }
     expect(connections).toBe(2);
+  } finally {
+    transport.close();
+    server.close();
+  }
+});
+
+test("symptom: Node streaming fallback hangs or leaks slot when upstream closes socket mid-body on small Content-Length", async () => {
+  let reqNum = 0;
+  const server = createServer((socket) => {
+    let reqBuf = "";
+    socket.on("data", (chunk) => {
+      reqBuf += chunk.toString("latin1");
+      if (!reqBuf.includes("\r\n0\r\n\r\n")) return;
+      reqBuf = "";
+      reqNum++;
+      if (reqNum === 1) {
+        socket.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial");
+        setTimeout(() => {
+          socket.end();
+        }, 15);
+      } else {
+        socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const transport = createTransport(1);
+  try {
+    const url = new URL(`http://127.0.0.1:${port}/stream-upload`);
+    const startedAt = performance.now();
+    await expect(
+      transport.fetch(
+        url,
+        {
+          method: "POST",
+          body: new Blob(["streamed request payload"]).stream(),
+          signal: AbortSignal.timeout(1500),
+        },
+        true,
+      ),
+    ).rejects.toThrow("Upstream closed connection prematurely");
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+
+    const followUp = await transport.fetch(
+      url,
+      {
+        method: "POST",
+        body: new Blob(["second payload"]).stream(),
+        signal: AbortSignal.timeout(1500),
+      },
+      true,
+    );
+    expect(followUp.status).toBe(200);
+    expect(await followUp.text()).toBe("ok");
+  } finally {
+    transport.close();
+    server.close();
+  }
+});
+
+test("symptom: small buffered Node response emits close with complete=false without error and hangs while leaking listeners", async () => {
+  const emitter = new EventEmitter();
+  const fakeResponse = Object.assign(emitter, {
+    statusCode: 200,
+    rawHeaders: ["Content-Length", "64"],
+    complete: false,
+    destroy() {},
+    resume() {},
+  }) as unknown as IncomingMessage;
+  let destroyed = 0;
+  const fakeRequest = {
+    destroy() {
+      destroyed += 1;
+    },
+  } as unknown as ClientRequest;
+
+  const outcome = new Promise<Response>((resolve, reject) => {
+    handleNodeIncomingResponse({
+      request: fakeRequest,
+      response: fakeResponse,
+      method: "POST",
+      bufferedBodies: new WeakMap(),
+      sseFraming: new WeakMap(),
+      resolve,
+      reject,
+    });
+  });
+
+  emitter.emit("data", Buffer.from("partial"));
+  emitter.emit("close");
+
+  await expect(outcome).rejects.toThrow("Upstream closed connection prematurely");
+  expect(destroyed).toBe(1);
+  expect(emitter.listenerCount("data")).toBe(0);
+  expect(emitter.listenerCount("end")).toBe(0);
+  expect(emitter.listenerCount("error")).toBe(0);
+  expect(emitter.listenerCount("aborted")).toBe(0);
+  expect(emitter.listenerCount("close")).toBe(0);
+});
+
+test("symptom: upstream responses with more than 3 Content-Encoding layers are accepted instead of rejected with 502", async () => {
+  const { brotliCompressSync, deflateSync } = await import("node:zlib");
+  const tripleBody = deflateSync(brotliCompressSync(gzipSync(Buffer.from("triple-ok"))));
+  let mode: "quad" | "triple" | "ok" = "quad";
+  const server = createServer((socket) => {
+    socket.on("data", () => {
+      if (mode === "quad") {
+        socket.end(
+          "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, gzip, gzip, gzip\r\nContent-Length: 4\r\n\r\ntest",
+        );
+      } else if (mode === "triple") {
+        socket.write(
+          `HTTP/1.1 200 OK\r\nContent-Encoding: gzip, br, deflate\r\nContent-Length: ${tripleBody.byteLength}\r\nConnection: close\r\n\r\n`,
+        );
+        socket.end(tripleBody);
+      } else {
+        socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const transport = createTransport(1);
+  try {
+    const url = new URL(`http://127.0.0.1:${port}/`);
+    mode = "quad";
+    await expect(
+      transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: "upstream_invalid_encoding",
+    });
+
+    await expect(
+      transport.fetch(
+        url,
+        {
+          method: "POST",
+          body: new Blob(["streamed"]).stream(),
+          signal: AbortSignal.timeout(1500),
+        },
+        true,
+      ),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: "upstream_invalid_encoding",
+    });
+
+    mode = "triple";
+    const tripleBuffered = await transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true);
+    expect(await tripleBuffered.text()).toBe("triple-ok");
+
+    const tripleStreamed = await transport.fetch(
+      url,
+      {
+        method: "POST",
+        body: new Blob(["streamed"]).stream(),
+        signal: AbortSignal.timeout(1500),
+      },
+      true,
+    );
+    expect(await tripleStreamed.text()).toBe("triple-ok");
+
+    mode = "ok";
+    const after = await transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true);
+    expect(await after.text()).toBe("ok");
   } finally {
     transport.close();
     server.close();
